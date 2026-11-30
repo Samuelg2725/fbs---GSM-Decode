@@ -219,6 +219,7 @@ def dsss_tx(psdu, rate=1, fs=DSSS_RATE):
 # ---------------------------------------------------------------------------------------- OFDM (802.11a/g)
 
 OFDM_RATE = 20e6
+OFDM_DETECT = 0.45                     # preamble detection: short-training autocorrelation (about SNR -1 dB)
 # long training sequence, subcarriers -32..31 (gr-ieee802-11's table, which matches the standard)
 LONG = np.array([0, 0, 0, 0, 0, 0, 1, 1, -1, -1, 1, 1, -1, 1, -1, 1, 1, 1, 1, 1, 1, -1, -1, 1, 1, -1, 1, -1, 1, 1,
                  1, 1, 0, 1, -1, -1, 1, 1, -1, 1, -1, 1, -1, -1, -1, -1, -1, 1, 1, -1, -1, 1, -1, 1, -1, 1, 1, 1, 1,
@@ -326,64 +327,69 @@ def _demap(z, nbpsc, w):
 
 
 class _Packet(object):
-    """One OFDM packet: timing, frequency offset and channel from its preamble."""
+    """One OFDM packet: timing, frequency offset and channel from its preamble, on one or more antennas (the
+    antennas share the radio's clock, so one timing and offset; each has its own channel and noise, and their
+    subcarriers are combined by maximum-ratio combining)."""
 
-    def __init__(self, x, r, fs):
+    def __init__(self, xs, r, fs):
         self.ok = False
-        seg = x[r:r + 520]
-        if len(seg) < 520:
+        self.xs, self.r, self.fs = xs, r, fs
+        segs = [x[r:r + 520] for x in xs]
+        if any(len(g) < 520 for g in segs):
             return
-        prod = seg[:-16] * np.conj(seg[16:])
-        ac = prod[16:120].sum()
+        ac = sum((g[:-16] * np.conj(g[16:]))[16:120].sum() for g in segs)      # channel phase cancels
         f_c = -np.angle(ac) * fs / (2 * np.pi * 16)
-        n = np.arange(len(seg))
-        y = seg * np.exp(-2j * np.pi * f_c * n / fs)
-        cr = np.abs(np.correlate(y[100:420], LTF_TIME, mode="valid"))
+        rot = np.exp(-2j * np.pi * f_c * np.arange(520) / fs)
+        ys = [g * rot for g in segs]
+        cr = sum(np.abs(np.correlate(y[100:420], LTF_TIME, mode="valid")) for y in ys)
         if len(cr) <= 64:
             return
         both = cr[:-64] + cr[64:]
         t = 100 + int(np.argmax(both))
-        v = np.sum(y[t:t + 64] * np.conj(y[t + 64:t + 128]))
-        f_f = -np.angle(v) * fs / (2 * np.pi * 64)
-        self.cfo = f_c + f_f
-        self.x, self.r, self.fs = x, r, fs
+        v = sum(np.sum(y[t:t + 64] * np.conj(y[t + 64:t + 128])) for y in ys)
+        self.cfo = f_c - np.angle(v) * fs / (2 * np.pi * 64)
         self.t = r + t - 2                         # FFT window 2 samples early (inside the cyclic prefix)
-        y1, y2 = self._fft(self.t), self._fft(self.t + 64)
-        if y1 is None or y2 is None:
-            return
         ub = _bins(USED_K)
         lk = _LONG_BY_BIN[ub]
-        self.H = np.zeros(64, np.complex128)
-        self.H[ub] = (y1[ub] + y2[ub]) / 2 * lk
-        noise = np.mean(np.abs(y1[ub] - y2[ub]) ** 2) / 2 + 1e-20
-        self.noise = noise
-        self.snr_db = 10 * np.log10(np.mean(np.abs(self.H[ub]) ** 2) / noise + 1e-12)
-        if np.any(np.abs(self.H[ub]) < 1e-9):
+        self.H, self.noise = [], []
+        for a in range(len(xs)):
+            y1, y2 = self._fft(a, self.t), self._fft(a, self.t + 64)
+            if y1 is None or y2 is None:
+                return
+            h = np.zeros(64, np.complex128)
+            h[ub] = (y1[ub] + y2[ub]) / 2 * lk
+            self.H.append(h)
+            self.noise.append(np.mean(np.abs(y1[ub] - y2[ub]) ** 2) / 2 + 1e-20)
+        self.den = sum(np.abs(h) ** 2 / n for h, n in zip(self.H, self.noise))      # combined SNR per subcarrier
+        self.snr_db = 10 * np.log10(np.mean(self.den[ub]) + 1e-12)
+        if np.any(self.den[ub] <= 0):
             return
         self.ok = True
 
-    def _fft(self, start):
-        if start < 0 or start + 64 > len(self.x):
+    def _fft(self, a, start):
+        x = self.xs[a]
+        if start < 0 or start + 64 > len(x):
             return None
         n = np.arange(start, start + 64)
-        seg = self.x[start:start + 64] * np.exp(-2j * np.pi * self.cfo * (n - self.r) / self.fs)
-        return np.fft.fft(seg)
+        return np.fft.fft(x[start:start + 64] * np.exp(-2j * np.pi * self.cfo * (n - self.r) / self.fs))
 
     def symbol(self, i, nbpsc):
         """Soft bits of OFDM symbol i after the long training (0 = SIGNAL), de-interleaved."""
-        y = self._fft(self.t + 128 + 80 * i + 16)
-        if y is None:
-            return None
-        z = y / np.where(self.H == 0, 1, self.H)
+        num = np.zeros(64, np.complex128)
+        for a in range(len(self.xs)):
+            y = self._fft(a, self.t + 128 + 80 * i + 16)
+            if y is None:
+                return None
+            num += np.conj(self.H[a]) * y / self.noise[a]
+        den = np.where(self.den == 0, 1, self.den)
+        z = num / den
         pil = z[_bins(PILOT_K)] * PILOT_V * POLARITY[i % 127]
         c0 = np.angle(np.sum(pil))
         res = np.angle(pil * np.exp(-1j * c0))
         b = float(np.sum(res * PILOT_K) / np.sum(PILOT_K ** 2))
         zd = z[_bins(DATA_K)] * np.exp(-1j * (c0 + b * DATA_K))
-        w = np.abs(self.H[_bins(DATA_K)]) ** 2 / self.noise
-        llr = _demap(zd, nbpsc, w)
-        ncbps = 48 * nbpsc
-        return llr[_perm(ncbps, nbpsc)]
+        llr = _demap(zd, nbpsc, self.den[_bins(DATA_K)])
+        return llr[_perm(48 * nbpsc, nbpsc)]
 
     def signal(self):
         llr = self.symbol(0, 1)
@@ -405,10 +411,10 @@ class _Packet(object):
             nsym = min(nsym, -(-(16 + 8 * prefix_bytes + 48) // ndbps))
         llrs = []
         for i in range(nsym):
-            s = self.symbol(i + 1, nbpsc)
-            if s is None:
+            s_ = self.symbol(i + 1, nbpsc)
+            if s_ is None:
                 return None
-            llrs.append(s)
+            llrs.append(s_)
         llr = np.concatenate(llrs)
         nbits = nsym * ndbps
         la, lb = _depuncture(llr, cr, nbits)
@@ -422,19 +428,33 @@ class _Packet(object):
         return bits_to_bytes(d[16:16 + 8 * n])
 
 
-def ofdm_decode(x, fs=OFDM_RATE, want=None):
+def ofdm_decode(x, fs=OFDM_RATE, want=None, stats=None):
     """802.11a/g frames in a recording (20 Msps) -> list of {psdu, start, rate, snr_db, level_db, cfo_hz, kind}.
-    want(first_bytes) -> bool: decode the whole frame only when its first bytes pass (e.g. beacons only)."""
-    x = np.asarray(x, np.complex64)
-    if len(x) < 2000:
+    x: one antenna's samples, or a list of antennas (same radio, combined per packet).
+    want(first_bytes) -> bool: decode the whole frame only when its first bytes pass (e.g. beacons only).
+    stats (dict, optional) is filled with counts: packets (Wi-Fi preambles found), signal (their header
+    decoded), wanted (beacons / probe responses), decoded (checksum correct) - to tell 'nothing on this channel'
+    from 'Wi-Fi here but too weak'."""
+    xs = [np.asarray(v, np.complex64) for v in (x if isinstance(x, (list, tuple)) else [x])]
+    n0 = min(len(v) for v in xs)
+    xs = [v[:n0] for v in xs]
+    if stats is not None:
+        for k in ("packets", "signal", "wanted", "decoded"):
+            stats.setdefault(k, 0)
+        stats.setdefault("snr", [])
+    if n0 < 2000:
         return []
-    prod = x[:-16] * np.conj(x[16:])
-    a = _windowed_sum(prod.astype(np.complex128), 48)
-    p = _windowed_sum((np.abs(x[16:]) ** 2).astype(np.float64), 48)
-    n = min(len(a), len(p))
-    a, p = a[:n], p[:n]
-    floor = np.median(p) + 1e-20
-    good = (np.abs(a) > 0.6 * p) & (p > 1.6 * floor)
+    asum = psum = fsum = None
+    for v in xs:
+        prod = v[:-16] * np.conj(v[16:])
+        a = np.abs(_windowed_sum(prod.astype(np.complex128), 48))
+        p = _windowed_sum((np.abs(v[16:]) ** 2).astype(np.float64), 48)
+        n = min(len(a), len(p))
+        a, p = a[:n], p[:n]
+        asum = a if asum is None else asum + a
+        psum = p if psum is None else psum + p
+        fsum = np.median(p) if fsum is None else fsum + np.median(p)
+    good = (asum > OFDM_DETECT * psum) & (psum > 1.6 * (fsum + 1e-20))
     # runs of the short-training pattern at least 64 samples long
     edges = np.diff(np.concatenate([[0], good.astype(np.int8), [0]]))
     starts, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
@@ -443,12 +463,17 @@ def ofdm_decode(x, fs=OFDM_RATE, want=None):
     for s0, e0 in zip(starts, ends):
         if e0 - s0 < 64 or s0 < busy_until:
             continue
-        pk = _Packet(x, int(s0), fs)
+        pk = _Packet(xs, int(s0), fs)
         if not pk.ok:
             continue
+        if stats is not None:
+            stats["packets"] += 1
+            stats["snr"].append(float(pk.snr_db))
         sig = pk.signal()
         if sig is None:
             continue
+        if stats is not None:
+            stats["signal"] += 1
         rate, length = sig
         mbps, nbpsc, ndbps, cr = OFDM_RATES[rate]
         nsym = -(-(16 + 8 * length + 6) // ndbps)
@@ -457,10 +482,14 @@ def ofdm_decode(x, fs=OFDM_RATE, want=None):
             head = pk.data(rate, length, prefix_bytes=min(length, 10))
             if head is None or not want(head):
                 continue
+        if stats is not None:
+            stats["wanted"] += 1
         psdu = pk.data(rate, length)
         if psdu is None or not crc_ok(psdu):
             continue
-        seg = x[int(s0):int(busy_until)]
+        if stats is not None:
+            stats["decoded"] += 1
+        seg = xs[0][int(s0):int(busy_until)]
         frames.append({"kind": "OFDM", "psdu": psdu, "start": int(s0), "rate": mbps, "snr_db": float(pk.snr_db),
                        "level_db": 10 * np.log10(float(np.mean(np.abs(seg) ** 2)) + 1e-20), "cfo_hz": pk.cfo})
     return frames

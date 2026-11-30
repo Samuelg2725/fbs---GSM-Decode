@@ -155,37 +155,44 @@ def capture(args, band, freq_mhz, rate):
 
 # --------------------------------------------------------------------------------------------- decoding
 
-def decode_frames(x, rate, band):
-    """Beacons / probe responses in one antenna's recording -> list of frame dicts (start in samples at rate)."""
+def decode_frames(xs, rate, band, stats=None):
+    """Beacons / probe responses in a channel's recording (one or two antennas) -> list of frame dicts (start in
+    samples at rate, 'ant' = the antennas it was decoded from). 802.11b: each antenna on its own (it decodes far
+    below the noise already); OFDM (802.11a/g): both antennas combined per packet (maximum-ratio combining)."""
     out = []
     if band == "2.4":
-        out += W.dsss_decode(x, rate)
+        for ant, x in enumerate(xs):
+            for fr in W.dsss_decode(x, rate):
+                fr["ant"] = {ant}
+                out.append(fr)
         from scipy.signal import resample_poly
-        y = resample_poly(x, 10, 11).astype(np.complex64) if abs(rate - 22e6) < 1 else x
-        for fr in W.ofdm_decode(y, W.OFDM_RATE, want=W.is_beacon_start):
-            fr["start"] = int(round(fr["start"] * rate / W.OFDM_RATE))
-            out.append(fr)
+        ys = [resample_poly(x, 10, 11).astype(np.complex64) for x in xs] if abs(rate - 22e6) < 1 else xs
     else:
-        out += W.ofdm_decode(x, rate, want=W.is_beacon_start)
+        ys = xs
+    for fr in W.ofdm_decode(ys, W.OFDM_RATE, want=W.is_beacon_start, stats=stats):
+        fr["start"] = int(round(fr["start"] * rate / W.OFDM_RATE))
+        fr["ant"] = set(range(len(xs)))
+        out.append(fr)
     return out
 
 
 def process(args, band, ch, freq, rate, xs, t0, aps, pcap, n_sweep):
     """Decode one channel's recording(s) and add what was heard to aps. Returns the number of beacons."""
     found = {}
-    for ant, x in enumerate(xs):
-        for fr in decode_frames(x, rate, band):
-            info = W.parse_mgmt(fr["psdu"])
-            if info is None:
-                continue
-            key = (info["bssid"], info["tsf"])
-            fr["ant"] = {ant}
-            if key in found:                                   # the same beacon on both antennas
-                found[key][0]["ant"] |= fr["ant"]
-                if fr["snr_db"] > found[key][0]["snr_db"]:
-                    found[key] = (dict(fr, ant=found[key][0]["ant"]), info)
-            else:
-                found[key] = (fr, info)
+    st = {}
+    for fr in decode_frames(xs, rate, band, stats=st):
+        info = W.parse_mgmt(fr["psdu"])
+        if info is None:
+            continue
+        key = (info["bssid"], info["tsf"])
+        if key in found:                                       # the same beacon on both antennas
+            found[key][0]["ant"] |= fr["ant"]
+            if fr["snr_db"] > found[key][0]["snr_db"]:
+                found[key] = (dict(fr, ant=found[key][0]["ant"]), info)
+        else:
+            found[key] = (fr, info)
+    args._activity[(band, ch)] = (st.get("packets", 0), st.get("signal", 0), len(found),
+                                  float(np.median(st["snr"])) if st.get("snr") else None)
     for fr, info in sorted(found.values(), key=lambda v: v[0]["start"]):
         t = t0 + fr["start"] / rate
         b = info["bssid"]
@@ -244,6 +251,28 @@ def show(aps, title):
                time.strftime("%H:%M:%S", time.gmtime(ap["last"])), ap.get("device", "")])
     t.show(title)
     same_name(aps)
+
+
+def activity(args):
+    """Per band: channels with Wi-Fi (OFDM) packets heard, and whether any beacon decoded there - so an empty
+    band can be told apart: nothing transmitting, or Wi-Fi there but too weak to decode (antenna / distance)."""
+    for band in args.bands:
+        rows = [(ch, v) for (b, ch), v in sorted(args._activity.items()) if b == band]
+        busy = [(ch, v) for ch, v in rows if v[0]]
+        g = args._gain.get(band, [None])
+        gains = "gain RX1 %s" % g[0] + (", RX2 %s" % g[1] if args.dual else "")
+        if not busy:
+            C.info("  %s GHz: no Wi-Fi (OFDM) packets heard on any channel (%s)%s" % (
+                band, gains, " - 802.11b beacons above" if band == "2.4" else
+                " - nothing transmitting near, or the antenna does not cover 5 GHz"))
+            continue
+        weak = [(ch, v) for ch, v in busy if not v[2]]
+        txt = ", ".join("ch %d: %d packets%s" % (ch, v[0], (" (SNR %.0f dB)" % v[3]) if v[3] is not None else "")
+                        for ch, v in busy)
+        C.info("  %s GHz Wi-Fi packets heard (%s): %s" % (band, gains, txt))
+        if weak:
+            C.warn("  %s GHz: Wi-Fi heard on ch %s but no beacon decoded there - too weak (antenna, or move "
+                   "closer)" % (band, ", ".join(str(ch) for ch, _v in weak)))
 
 
 def same_name(aps):
@@ -306,30 +335,32 @@ def selftest(args):
         rate = 22e6 if band == "2.4" else 20e6
         n = int(0.25 * rate)
         nv = 1e-4
-        xs = []
-        for ant in range(2 if args.dual else 1):
-            x = ((rng.standard_normal(n) + 1j * rng.standard_normal(n)) * np.sqrt(nv / 2)).astype(np.complex64)
-            slots = [(int(0.02 * rate) + k * int(0.025 * rate) + rep * int(0.1024 * rate)) for k in range(len(nets))
-                     for rep in range(2)]
-            for j in range(25):                                   # other traffic on the channel (not on a beacon)
-                g = W.with_fcs(b"\x88\x41" + bytes(rng.integers(0, 256, 400, dtype=np.uint8)))
-                y = W.ofdm_tx(g, 54)
-                if band == "2.4":
+        # what is on the air (the same for both antennas): other traffic, then the beacons
+        air = np.zeros(n, np.complex64)
+        slots = [(int(0.02 * rate) + k * int(0.025 * rate) + rep * int(0.1024 * rate)) for k in range(len(nets))
+                 for rep in range(2)]
+        for j in range(25):                                       # other traffic on the channel (not on a beacon)
+            g = W.with_fcs(b"\x88\x41" + bytes(rng.integers(0, 256, 400, dtype=np.uint8)))
+            y = W.ofdm_tx(g, 54)
+            if band == "2.4":
+                y = resample_poly(y, 11, 10).astype(np.complex64)
+            st = int(rng.integers(0, n - len(y)))
+            if all(abs(st - s0) > int(0.004 * rate) for s0 in slots):
+                air[st:st + len(y)] += y * np.sqrt(nv * 100 / np.mean(np.abs(y) ** 2))
+        for k, (kind, mb, ssid, bssid, akm, snr, wps) in enumerate(nets):
+            for rep in range(2):                                  # beacons 102.4 ms apart
+                f = W.beacon_frame(bssid, ssid, ch, akm=akm, tsf=1000000 + rep * 102400, wps_name=wps)
+                y = W.dsss_tx(f, mb) if kind == "DSSS" else W.ofdm_tx(f, mb)
+                if kind == "OFDM" and band == "2.4":
                     y = resample_poly(y, 11, 10).astype(np.complex64)
-                st = int(rng.integers(0, n - len(y)))
-                if all(abs(st - s0) > int(0.004 * rate) for s0 in slots):
-                    x[st:st + len(y)] += y * np.sqrt(nv * 100 / np.mean(np.abs(y) ** 2))
-            for k, (kind, mb, ssid, bssid, akm, snr, wps) in enumerate(nets):
-                for rep in range(2):                              # beacons 102.4 ms apart
-                    f = W.beacon_frame(bssid, ssid, ch, akm=akm, tsf=1000000 + rep * 102400, wps_name=wps)
-                    y = W.dsss_tx(f, mb) if kind == "DSSS" else W.ofdm_tx(f, mb)
-                    if kind == "OFDM" and band == "2.4":
-                        y = resample_poly(y, 11, 10).astype(np.complex64)
-                    nn = np.arange(len(y))
-                    y = y * np.exp(2j * np.pi * rng.uniform(-50e3, 50e3) * nn / rate)
-                    st = int(0.02 * rate) + k * int(0.025 * rate) + rep * int(0.1024 * rate)
-                    x[st:st + len(y)] += y * np.sqrt(nv * 10 ** (snr / 10) / np.mean(np.abs(y) ** 2))
-            xs.append(x)
+                nn = np.arange(len(y))
+                y = y * np.exp(2j * np.pi * rng.uniform(-50e3, 50e3) * nn / rate)
+                st = int(0.02 * rate) + k * int(0.025 * rate) + rep * int(0.1024 * rate)
+                air[st:st + len(y)] += y * np.sqrt(nv * 10 ** (snr / 10) / np.mean(np.abs(y) ** 2))
+        xs = []
+        for ant in range(2 if args.dual else 1):                  # each antenna: its own channel and noise
+            x = ((rng.standard_normal(n) + 1j * rng.standard_normal(n)) * np.sqrt(nv / 2)).astype(np.complex64)
+            xs.append((x + air * np.exp(1j * rng.uniform(0, 2 * np.pi))).astype(np.complex64))
         process(args, band, ch, ch_freq(band, ch), rate, xs, time.time(), aps, None, 1)
         for kind, mb, ssid, bssid, akm, snr, wps in nets:
             ap = aps.get(bssid)
@@ -362,6 +393,7 @@ def main():
     pcap_out.add_args(ap)
     args = ap.parse_args()
     args._gain = {b: [args.gain, args.gain] for b in ("2.4", "5", "6")}
+    args._activity = {}
     if args.selftest:
         return selftest(args)
     import lte_decode as L
@@ -404,6 +436,7 @@ def main():
             now = {b: a for b, a in aps.items() if n_sweep in a["sweeps"]}
             show(now, "Sweep %d: %d access points (%d beacons) in %.0f s" % (n_sweep, len(now), heard,
                                                                             time.time() - t_sweep))
+            activity(args)
             write_csv(aps, n_sweep)
             if not args.loop:
                 break
