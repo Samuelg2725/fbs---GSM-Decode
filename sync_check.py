@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Modem and SDR on the same cell at the same time, with the full output of both on screen.
 
+By default the modem is NOT locked or restarted: it scans the band(s) of the EARFCNs again and again (as
+modem_scan.py does) and only the cells on the EARFCNs asked for are printed, each with its Cell ID - while the SDR
+decodes those EARFCNs. --lock uses the older way (lock the modem to each EARFCN, camp, restart at the end).
+With --loop the SDR keeps decoding the EARFCNs and the modem keeps scanning until Ctrl-C; then one comparison table.
+
   sudo python3 sync_check.py --cells 6300:21 6400:1 223:21 9360:236     # exact cells (EARFCN:PCI)
   sudo python3 sync_check.py --earfcn 6300 6400 223 9360                 # whole carriers
   sudo python3 sync_check.py --cells 9360:236 --dual                     # any lte_decode.py option is passed on
@@ -45,6 +50,7 @@ from modem_probe import open_port, command          # noqa: E402
 OUT = os.path.join(M.FIELD, "sync_check.csv")
 PCAP_PARTS = []          # the SDR's pcap file of each target, joined into one at the end
 PCAP_DIR = os.path.join(M.FIELD, "pcap")
+SDR_ROWS = []            # every SDR result of the run (also when stopped with Ctrl-C)
 SDR_LOG = os.path.join(M.FIELD, "sync_check_sdr.log")
 HCSQ_RE = re.compile(r'\^HCSQ:\s*(?:\d+\s*,\s*\d+\s*,\s*)?"LTE"\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)')
 PRINT = threading.Lock()
@@ -138,6 +144,122 @@ class GsmModemJob(threading.Thread):
         say("modem", "scan done in %.0f s: ARFCN %d  %s  LAC %d  BSIC %d  %s  |  RSSI %d dBm  (%d other GSM cells)" % (
             self.secs, self.arfcn, C.c("Cell ID %d" % c["cell_id"], "green+bold"), c["tac"], c["bsic"],
             M.operator(c["plmn"]), c["level"], len(self.others)), "yellow")
+
+
+class ModemScanner(threading.Thread):
+    """LTE, no lock: the modem scans the band(s) of the target EARFCNs again and again; only cells on those
+    EARFCNs are printed (new cells, and a cell whose Cell ID changes), with what it measures around them."""
+
+    def __init__(self, fd, earfcns, raw):
+        super().__init__(daemon=True)
+        self.fd, self.raw = fd, raw
+        self.targets = set(earfcns)
+        self.bands = sorted({M.band_of(e) for e in earfcns if M.band_of(e)})
+        self.seen, self.neigh = {}, {}
+        self.scans = {b: 0 for b in self.bands}
+        self.stop = threading.Event()
+
+    def run(self):
+        if not self.bands:
+            say("modem", "no LTE band known for EARFCN %s" % ", ".join(map(str, sorted(self.targets))), "yellow")
+            return
+        say("modem", "scanning LTE band %s again and again (no lock, no restart) - showing only EARFCN %s" % (
+            ", ".join(map(str, self.bands)), ", ".join(map(str, sorted(self.targets)))), "yellow")
+        while not self.stop.is_set():
+            for band in self.bands:
+                if self.stop.is_set():
+                    break
+                t0 = time.time()
+                lines = M.scan(self.fd, M.RAT["lte"], band, 300, quiet=True)
+                self.scans[band] += 1
+                mine = [c for c in M.parse(lines) if c["rat"] == "LTE" and c["freq"] in self.targets]
+                for c in mine:
+                    self.add(c)
+                try:
+                    for n in M.neighbours(self.fd):
+                        if n["freq"] in self.targets:
+                            self.neigh[(n["freq"], n["pci"])] = n
+                except OSError:
+                    pass
+                say("modem", "band %d scan %d done in %.0f s: %s" % (
+                    band, self.scans[band], time.time() - t0, ", ".join(
+                        "%d:%d %s" % (c["freq"], c["pci"], c["cell_id"]) for c in mine) or
+                    "none of the EARFCNs asked for in this scan"), "grey")
+
+    def add(self, c):
+        key = (c["freq"], c["pci"])
+        s = self.seen.get(key)
+        line = "EARFCN %d  PCI %d  %s (eNB %d, sector %d)  TAC %d  %s  RSRP %d dBm" % (
+            c["freq"], c["pci"], C.c("Cell ID %d" % c["cell_id"], "green+bold"), c["enb"], c["sector"], c["tac"],
+            M.operator(c["plmn"]), c["level"])
+        if s is None:
+            self.seen[key] = {"ids": {c["cell_id"]: 1}, "tac": {c["cell_id"]: c["tac"]}, "plmn": c["plmn"],
+                              "rsrp": c["level"], "count": 1}
+            say("modem", line, "yellow")
+            return
+        s["count"] += 1
+        s["rsrp"] = c["level"]
+        if c["cell_id"] not in s["ids"]:
+            say("modem", C.c("!! EARFCN %d PCI %d now has Cell ID %d (before: %s)" % (
+                c["freq"], c["pci"], c["cell_id"], ", ".join(map(str, s["ids"]))), "red+bold") + "  " + line, "yellow")
+        s["ids"][c["cell_id"]] = s["ids"].get(c["cell_id"], 0) + 1
+        s["tac"][c["cell_id"]] = c["tac"]
+
+
+def scan_compare(scanner, rows):
+    """Final table, EARFCN and PCI by PCI: what the modem's scans saw vs what the SDR decoded."""
+    sdr = {}
+    for r in rows:
+        try:
+            key = (int(r["earfcn"]), int(r["pci"]))
+        except (KeyError, ValueError, TypeError):
+            continue
+        d = sdr.setdefault(key, {"ids": {}, "status": None})
+        if r.get("cell_id"):
+            d["ids"][int(r["cell_id"])] = r
+        elif not d["status"]:
+            d["status"] = r.get("status")
+    keys = sorted(set(scanner.seen) | set(sdr) | set(scanner.neigh))
+    t = C.Table(["EARFCN", "PCI", "Modem Cell ID", "TAC", "Operator", "RSRP", "Modem scans", "SDR Cell ID", "SDR TAC",
+                 "Result"], align={k: "right" for k in ("EARFCN", "PCI", "Modem Cell ID", "TAC", "RSRP", "SDR Cell ID",
+                                                       "SDR TAC")})
+    out = []
+    for key in keys:
+        m, d, n = scanner.seen.get(key), sdr.get(key), scanner.neigh.get(key)
+        mids = set(m["ids"]) if m else set()
+        sids = set(d["ids"]) if d else set()
+        if len(sids) > 1:
+            res = ("SDR: %d cells on this PCI" % len(sids), "red+bold")
+        elif len(mids) > 1:
+            res = ("modem saw %d Cell IDs" % len(mids), "red+bold")
+        elif mids and sids:
+            res = ("same Cell ID", "green") if mids == sids else ("DIFFERENT Cell ID", "red+bold")
+        elif mids:
+            res = ("modem only" + (" (SDR: %s)" % d["status"] if d and d["status"] else ""), "yellow")
+        elif sids:
+            res = ("SDR only" + (" (modem measures it, no ID)" if n else ""), "cyan")
+        elif n:
+            res = ("modem measures it (no ID); SDR: %s" % ((d or {}).get("status") or "not found"), "yellow")
+        else:
+            res = ("SDR: %s" % ((d or {}).get("status") or "-"), "grey")
+        mi = sorted(mids) or [None]
+        si = sorted(sids) or [None]
+        for i in range(max(len(mi), len(si))):
+            mc = mi[i] if i < len(mi) else None
+            sc = si[i] if i < len(si) else None
+            t.add([key[0] if i == 0 else "", key[1] if i == 0 else "",
+                   (mc, "green+bold") if mc else "-", m["tac"][mc] if mc else "-",
+                   C.op_cell(M.operator(m["plmn"])) if m and i == 0 else "-",
+                   ("%d dBm" % m["rsrp"]) if (m and i == 0) else (("%.0f dBm" % n["rsrp"]) if (n and i == 0) else "-"),
+                   ("%d" % m["count"]) if m and i == 0 else "-", (sc, "green+bold") if sc else "-",
+                   d["ids"][sc].get("tac") if sc else "-", res if i == 0 else ""])
+            out.append([C.utc_iso(), key[0], key[1], mc or "", m["tac"][mc] if mc else "",
+                        m["rsrp"] if m else (n["rsrp"] if n else ""), "", "", sc or "",
+                        d["ids"][sc].get("operator", "") if sc else "", (d or {}).get("status") or "", "", "", res[0]])
+    t.show("Modem scans vs SDR, EARFCN %s  (modem: %s)" % (
+        ", ".join(map(str, sorted(scanner.targets))),
+        ", ".join("band %d x%d" % kv for kv in sorted(scanner.scans.items()))))
+    return out
 
 
 class GsmLoopJob(threading.Thread):
@@ -287,6 +409,9 @@ def run_sdr(earfcn, pci, extra, quiet, gsm=False):
     elif gsm:
         what = ["--arfcn", str(earfcn), "--scan"]
         cmd = [sys.executable, "-u", os.path.join(HERE, "gsm_arfcn_fast.py")] + what + ["--csv", tmp, "--dwell", "6"]
+    elif isinstance(earfcn, (list, tuple)):
+        what = ["--earfcn"] + [str(e) for e in earfcn]
+        cmd = [sys.executable, "-u", os.path.join(HERE, "lte_decode.py")] + what + ["--csv", tmp] + extra
     else:
         what = ["--cells", "%d:%d" % (earfcn, pci), "--only"] if pci is not None else ["--earfcn", str(earfcn)]
         cmd = [sys.executable, "-u", os.path.join(HERE, "lte_decode.py")] + what + ["--csv", tmp] + extra
@@ -304,24 +429,43 @@ def run_sdr(earfcn, pci, extra, quiet, gsm=False):
                              stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, bufsize=1, text=True, errors="replace")
         tables = False
-        for line in p.stdout:
-            log.write(ANSI.sub("", line))
-            line = line.rstrip("\n")
-            plain = ANSI.sub("", line).strip()
-            # its end tables and pcap line repeat what the comparison box shows: kept in the log only
-            if plain.startswith(("== LTE cells decoded", "== Not decoded", "== Cell list check", "== GSM cells found")):
-                tables = True
-            if (quiet or tables or not plain or plain.startswith("==") or "sync_check_tmp.csv" in plain
-                    or "saved to" in plain):
-                continue
-            say("SDR", line.strip(), "cyan")
-        p.wait()
+        stopped = False
+        try:
+            for line in p.stdout:
+                log.write(ANSI.sub("", line))
+                line = line.rstrip("\n")
+                plain = ANSI.sub("", line).strip()
+                # its end tables and pcap line repeat what the comparison shows: kept in the log only
+                if plain.startswith(("== LTE cells decoded", "== Not decoded", "== Cell list check",
+                                     "== GSM cells found")):
+                    tables = True
+                if plain.startswith("pass ") and " done" in plain:
+                    tables = False                   # --loop: the next pass starts
+                if (quiet or tables or not plain or plain.startswith("==") or "sync_check_tmp.csv" in plain
+                        or "saved to" in plain):
+                    continue
+                say("SDR", line.strip(), "cyan")
+        except KeyboardInterrupt:
+            stopped = True
+            say("SDR", "stopping - the SDR is saving its results...", "cyan")
+            try:
+                for line in p.stdout:
+                    log.write(ANSI.sub("", line))
+            except KeyboardInterrupt:
+                p.kill()
+        try:
+            p.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            p.kill()
     rows = []
     if os.path.exists(tmp):
         with open(tmp) as fh:
             rows = list(csv.DictReader(fh))
         os.remove(tmp)
     M.give_back(SDR_LOG)
+    SDR_ROWS.extend(rows)
+    if stopped:
+        raise KeyboardInterrupt
     return rows, time.time() - t0
 
 
@@ -407,7 +551,9 @@ def main():
     ap.add_argument("--arfcn", type=int, nargs="+", help="2G: GSM channels (ARFCN)")
     ap.add_argument("--gsm-all", action="store_true", help="2G: every GSM cell, modem and SDR compared")
     ap.add_argument("--cells", nargs="+", metavar="EARFCN:PCI,PCI", help="exact cells")
-    ap.add_argument("--secs", type=float, default=15, help="seconds the modem may take to camp (default 15)")
+    ap.add_argument("--lock", action="store_true",
+                    help="lock the modem to each EARFCN and camp (older way; restarts the modem at the end)")
+    ap.add_argument("--secs", type=float, default=15, help="--lock: seconds the modem may take to camp (default 15)")
     ap.add_argument("--port", help="modem AT port (default: find it)")
     ap.add_argument("--quiet-sdr", action="store_true", help="hide the SDR's own lines, show only the results")
     ap.add_argument("--raw", action="store_true", help="print the modem's AT commands and answers")
@@ -422,13 +568,32 @@ def main():
     fd = open_port(port)
     command(fd, "ATE0", 2)
     C.info("modem on %s; SDR output also kept in %s" % (port, SDR_LOG))
-    C.info("the modem has no SIM: it camps on the cell and reads it ('limited service') but does not register")
+    if args.lock:
+        C.info("the modem has no SIM: it camps on the cell and reads it ('limited service') but does not register")
     summary = C.Table(["Target", "Time", "Modem Cell ID", "Modem signal", "Modem s", "SDR Cell ID", "SDR result",
                        "SDR s", "Result"],
                       align={k: "right" for k in ("Modem Cell ID", "Modem s", "SDR Cell ID", "SDR s")})
     lines = []
+    scanner = None
     try:
-        for earfcn, pci in targets:
+        if targets and not args.lock:
+            scanner = ModemScanner(fd, sorted({e for e, _p in targets}), args.raw)
+            scanner.start()
+            if "--loop" in extra:
+                C.heading("EARFCN %s - modem scanning and SDR decoding until Ctrl-C" % ", ".join(
+                    str(e) for e in sorted({e for e, _p in targets})))
+                run_sdr(sorted({e for e, _p in targets}), None, extra, args.quiet_sdr)
+            else:
+                for earfcn, pci in targets:
+                    C.heading("EARFCN %d (band %s) - SDR decoding, modem scanning" % (earfcn, M.band_of(earfcn) or "?"))
+                    run_sdr(earfcn, pci, extra, args.quiet_sdr)
+                # let the modem finish one scan of every band before comparing
+                t_wait = time.time()
+                while any(v == 0 for v in scanner.scans.values()) and time.time() - t_wait < 300:
+                    C.status("  waiting for the modem's scan to finish (%.0f s)..." % (time.time() - t_wait))
+                    time.sleep(1)
+                C.clear_status()
+        for earfcn, pci in (targets if args.lock else []):
             label = "%d" % earfcn + (":%d" % pci if pci is not None else "")
             C.heading("%s  (band %s) - modem and SDR start now" % (
                 "EARFCN %d PCI %d" % (earfcn, pci) if pci is not None else "EARFCN %d" % earfcn,
@@ -447,7 +612,11 @@ def main():
                           job.cell["tac"] if job.cell else "", s.get("rsrp", ""), s.get("rsrq", ""), s.get("sinr", ""),
                           sid or "", (row or {}).get("operator", ""), (row or {}).get("status", ""),
                           "%.1f" % job.secs, "%.1f" % sdr_secs, res[0]])
-        if targets and (args.arfcn or args.gsm_all):
+        if scanner is not None and (args.arfcn or args.gsm_all):
+            scanner.stop.set()
+            C.info("waiting for the modem's LTE scan to end before GSM...")
+            scanner.join(300)
+        if targets and args.lock and (args.arfcn or args.gsm_all):
             # the LTE lock must go before scanning GSM
             C.info("removing the LTE lock before the GSM targets...")
             command(fd, "AT^CELLLOCK=0", 5)
@@ -476,7 +645,16 @@ def main():
         print("")
         C.clear_status()
     finally:
-        if targets:
+        if scanner is not None:
+            scanner.stop.set()
+            if scanner.is_alive():
+                C.info("waiting for the modem's current scan to end (Ctrl-C again to skip)...")
+                try:
+                    scanner.join(300)
+                except KeyboardInterrupt:
+                    pass
+            lines += scan_compare(scanner, SDR_ROWS)
+        if targets and args.lock:
             C.info("removing the lock and restarting the modem (back to normal)...")
             try:
                 command(fd, "AT^CELLLOCK=0", 5)
