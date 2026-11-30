@@ -333,7 +333,9 @@ def pick_sdr(rows, pci, modem_cell):
         return next((r for r in mine if r.get("cell_id")), mine[0] if mine else None)
     if modem_cell:
         return next((r for r in rows if r.get("cell_id") and int(r["cell_id"]) == modem_cell), None)
-    return None
+    # the modem did not camp: show the SDR's decoded cell (the strongest when several)
+    dec = [r for r in rows if r.get("cell_id")]
+    return dec[0] if dec else None
 
 
 def compare_block(label, job, row, rows, sdr_secs):
