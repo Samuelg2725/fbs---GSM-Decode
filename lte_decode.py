@@ -193,6 +193,10 @@ def _cli_raw(freq_hz, rate, secs, gain, dual, gain2=None):
                 % (SC16, n)]
     p = _bladerf_cli(cmd + ["-e", "rx start", "-e", "rx wait %d" % int(secs * 3000 * chans + 15000)])
     size = os.path.getsize(SC16) if os.path.exists(SC16) else 0
+    if size:
+        # the file was last written when the last sample arrived: the first sample was on air the recording's
+        # length before that (bladeRF-cli's start-up time, which varies, is not counted)
+        CAPTURE_T[0] = os.stat(SC16).st_mtime_ns / 1e9 - size // (4 * chans) / float(rate)
     if size < n * 4 * chans * 0.9:
         C.warn("  capture failed (%d of %d bytes); bladeRF-cli said: %s" % (
             size, n * 4 * chans, p.stdout.decode(errors="replace")[-300:]))
@@ -269,6 +273,7 @@ class LibRadio(object):
             try:
                 self._ok(lib.bladerf_sync_rx(dev, buf.ctypes.data_as(ct.c_void_p), n * nch, None,
                                              int(secs * 1000 + 5000)), "receive")
+                CAPTURE_T[0] = time.time() - n / float(rate)     # the last sample has just arrived
             finally:
                 for ch in self.chans:
                     lib.bladerf_enable_module(dev, ch, False)
@@ -283,6 +288,7 @@ class LibRadio(object):
             self.dev = None
 
 
+CAPTURE_T = [None]       # on-air time (Pi clock) of the last capture's first sample
 RADIO = [None]           # a LibRadio when the radio is kept open, else bladeRF-cli is used
 LAST_RAW = [None]        # int16 samples of the last capture (tuning transient removed), for saving
 KEEP_RAW = [False]       # lte_track.py sets this; lte_decode.py does not need the raw copy
@@ -291,6 +297,7 @@ KEEP_RAW = [False]       # lte_track.py sets this; lte_decode.py does not need t
 def capture_raw(freq_hz, rate, secs, gain, dual, gain2=None):
     """One capture -> int16 array [I1, Q1(, I2, Q2)] per row, tuning transient removed, or None.
     gain2: RX2's gain when it differs from RX1's (the two antennas have independent gains)."""
+    CAPTURE_T[0] = None
     if RADIO[0] is not None:
         raw = RADIO[0].raw(freq_hz, rate, secs, gain, gain2)
     else:
@@ -298,6 +305,8 @@ def capture_raw(freq_hz, rate, secs, gain, dual, gain2=None):
     if raw is None:
         return None
     raw = raw[int(rate * 0.01):]
+    if CAPTURE_T[0] is not None:
+        CAPTURE_T[0] += int(rate * 0.01) / float(rate)          # the tuning transient dropped above
     LAST_RAW[0] = raw if KEEP_RAW[0] else None
     return raw
 
@@ -934,13 +943,17 @@ def record(args, freq_mhz, rate):
         except OSError:
             args._capture_t = time.time()
         return read_file(args), None
-    args._capture_t = time.time()
+    args._capture_t = time.time()                # replaced below by when the samples actually arrived
     lif = args.low_if_mhz * 1e6
     if args.dual:
         pair = capture_dual(freq_mhz * 1e6, rate, args.secs, args.gain_now, lif,
                             getattr(args, "gain_now2", args.gain_now))
-        return pair if pair else (None, None)
-    return capture(freq_mhz * 1e6, rate, args.secs, args.gain_now, lif), None
+        out = pair if pair else (None, None)
+    else:
+        out = capture(freq_mhz * 1e6, rate, args.secs, args.gain_now, lif), None
+    if CAPTURE_T[0] is not None:
+        args._capture_t = CAPTURE_T[0]
+    return out
 
 
 def better_gain(gain, peak):

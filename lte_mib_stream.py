@@ -15,8 +15,10 @@ A cell sends its MIB (PBCH) in subframe 0 of every 10 ms radio frame. For each r
      actually received;
   3. each MIB gets its time: the moment the recording started + the sample position of that frame's subframe 0.
 Timing: between MIBs, and between cells, exact to one sample (65 ns at 15.36 Msps). The absolute time comes from
-the Pi's clock when the recording started (accurate to its NTP sync, typically a few ms); the recordings are not
-continuous with --loop (the gaps are the processing time).
+the Pi's clock at the moment the recording's last sample arrived, minus the recording's length (so the radio's
+start-up time does not count): about a millisecond plus the Pi clock's own error (NTP: check `timedatectl`
+says "System clock synchronized: yes"). With --loop each recording is checked against the cell's own frame count
+("timing check" line). The recordings are not continuous (the gaps are the processing time).
 
 Output: one line per MIB (time to the microsecond, PCI, SFN, MIB bytes), the frame timing of each cell relative to
 the first, ~/field/lte_mib_stream.csv, and every MIB in ~/field/pcap/lte_mib_<time>.pcapng with its exact time.
@@ -150,6 +152,26 @@ def rescue(x1, x2, rate, cell, got):
     return best
 
 
+def clock_check(args, all_rows):
+    """The cell's frames are exactly 10 ms apart and numbered (SFN, 0..1023), so between two recordings the number
+    of frames that really passed is known exactly; the Pi clock's timestamps should agree. The difference is how
+    much the timestamps of the two recordings disagree (radio latency + Pi clock drift)."""
+    ok = [r for r in all_rows if r[3] is not None]
+    if not ok:
+        return
+    t, c, _k, sfn = ok[0][:4]
+    prev = args._clock.get(c["pci"])
+    args._clock[c["pci"]] = (t, sfn)
+    if prev is None:
+        return
+    elapsed = t - prev[0]
+    frames = (sfn - prev[1]) % 1024
+    frames += 1024 * int(round((elapsed / 0.010 - frames) / 1024.0))
+    err = elapsed - frames * 0.010
+    C.info("  timing check (PCI %d): %.2f s since the last recording by the cell's own frame count; the Pi clock's "
+           "timestamps differ from that by %+.3f ms" % (c["pci"], frames * 0.010, err * 1e3))
+
+
 def utc_us(t):
     return time.strftime("%H:%M:%S", time.gmtime(t)) + ".%06d" % int(round((t % 1) * 1e6) % 1000000)
 
@@ -168,7 +190,7 @@ def one_recording(args, dargs, freq_mhz, pcap, csvfh, n_rec):
     if x1 is None:
         C.warn("recording failed")
         return 0
-    t0 = getattr(dargs, "_capture_t", time.time()) + 0.010   # the radio's first 10 ms are dropped
+    t0 = getattr(dargs, "_capture_t", time.time())     # when the first sample was on air (Pi clock)
     # identify the cells on the first 0.5 s only (enough to find them, their timing and identity; the heavy
     # searching and interference cancellation then take a quarter of the time); every MIB is read from all of it
     n_id = min(len(x1), int(rate * 0.5))
@@ -280,6 +302,7 @@ def one_recording(args, dargs, freq_mhz, pcap, csvfh, n_rec):
                ("%d of %d frames" % (ok, n), "green" if ok == n else ("yellow" if ok else "red")),
                "%+.3f us" % (frame_s * 1e6 if frame_s < 0.005 else (frame_s - 0.010) * 1e6), "%.1f dB" % snr])
     t.show("EARFCN %d: MIBs per cell (every frame demodulated on its own)" % args.earfcn)
+    clock_check(args, all_rows)
     return sum(s[2] for s in stats)
 
 
@@ -320,6 +343,7 @@ def main():
         C.warn("could not keep the radio open (%s) - using bladeRF-cli" % e)
     dargs = decoder_args(args)
     args._known = {}
+    args._clock = {}
     pcap = pcap_out.open_from_args(args, "lte_mib_%d" % args.earfcn)
     os.makedirs(os.path.dirname(CSV), exist_ok=True)
     new = not os.path.exists(CSV)

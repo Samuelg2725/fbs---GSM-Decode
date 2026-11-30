@@ -334,6 +334,11 @@ no combining across frames). Each MIB is printed with its time to the microsecon
 sample (65 ns at 15.36 Msps) and the absolute time is as good as the Pi's clock (NTP, a few ms). A cell under a
 stronger one is read again with the others removed (interference cancellation) when MIBs are missed. The table
 per recording gives MIBs decoded per cell and each cell's frame timing relative to the first.
+Each MIB's time is taken from when the radio's samples actually arrived (the radio's start-up time is not
+counted). After each `--loop` recording a "timing check" line compares the Pi clock with the cell's own frame
+count (frames are exactly 10 ms apart): a few tenths of a millisecond is normal. Larger and growing usually means
+the Pi clock is still being corrected by NTP: `timedatectl` should say "System clock synchronized: yes".
+
 With `--loop`, the first recording finds the cells with the full decoder. After that, only the known cells' frame
 timing is found again from their sync signals, which is quicker and works when a single MIB is too weak to find
 the cell. A full search for new cells runs every 5th recording (`--full-every N`).
