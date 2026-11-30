@@ -562,7 +562,7 @@ def parse_mgmt(psdu):
     info = {"type": "beacon" if fc == 0x80 else "probe response", "bssid": mac(psdu[16:22]),
             "tsf": int.from_bytes(body[0:8], "little"), "interval_tu": int.from_bytes(body[8:10], "little"),
             "ssid": None, "channel": None, "country": None, "rates": [], "std": set(), "akm": [], "wpa1": False,
-            "wps": {}}
+            "wps": {}, "width": 20}
     cap = int.from_bytes(body[10:12], "little")
     info["privacy"] = bool(cap & 0x10)
     i = 12
@@ -579,8 +579,14 @@ def parse_mgmt(psdu):
             info["channel"] = v[0]
         elif eid == 7 and ln >= 2:
             info["country"] = v[:2].decode("ascii", "replace")
-        elif eid == 61 and ln >= 1 and info["channel"] is None:
-            info["channel"] = v[0]
+        elif eid == 61 and ln >= 2:
+            if info["channel"] is None:
+                info["channel"] = v[0]
+            if (v[1] & 0x03) in (1, 3) and v[1] & 0x04:     # secondary channel above/below, 40 MHz allowed
+                info["width"] = max(info["width"], 40)
+        elif eid == 192 and ln >= 3 and v[0] == 1:          # VHT operation: 80 MHz or more
+            seg0, seg1 = v[1], v[2]
+            info["width"] = max(info["width"], 160 if (seg1 and abs(seg1 - seg0) == 8) else 80)
         elif eid == 45:
             info["std"].add("n")
         elif eid == 191:

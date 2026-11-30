@@ -364,4 +364,8 @@ illegal to intercept). The radio is kept open between channels (`--radio cli` to
 Output: a NEW line per access point, a table per sweep, ~/field/wifi_aps.csv, and
 ~/field/pcap/wifi_<time>.pcapng (802.11 + radiotap: Wireshark shows channel, rate, SNR and decodes every beacon;
 the packet comment gives the UTC time). The 2750 MHz low-pass filter blocks 5 GHz - use an unfiltered antenna.
+The table also gives each access point's channel width (20/40/80/160 MHz) and maker (from its MAC address, with
+the IEEE list: `sudo apt install ieee-data`, part of setup_ubuntu.sh; random MACs are marked - extra networks and
+phone hotspots), reveals hidden network names when a probe response is heard, and warns when one network name
+is used by access points with different security.
 Files: `wifi_decode.py` (sweep, tables), `wifi_phy.py` (the 802.11b and 802.11a/g receivers, beacon parsing).

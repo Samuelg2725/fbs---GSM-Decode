@@ -15,7 +15,7 @@ step() { printf '\n\033[1;36m== %s\033[0m\n' "$*"; }
 step "1/6 System packages"
 sudo apt-get update
 sudo apt-get install -y git build-essential cmake pkg-config wget usbutils \
-    python3 python3-numpy python3-scipy \
+    python3 python3-numpy python3-scipy ieee-data \
     libusb-1.0-0-dev libncurses-dev libedit-dev libcurl4-openssl-dev \
     libfftw3-dev libmbedtls-dev libboost-program-options-dev libconfig++-dev libsctp-dev
 

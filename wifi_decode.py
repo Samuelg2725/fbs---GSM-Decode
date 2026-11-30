@@ -64,10 +64,54 @@ def standards(info, band):
     return "/".join(names) + (" (%s)" % top if top else "")
 
 
-def device(info):
+OUI = {}
+
+
+def load_oui():
+    """MAC address prefix -> maker, from the IEEE registry (Ubuntu package ieee-data). Empty if not installed."""
+    if OUI:
+        return OUI
+    import csv
+    for name in ("mam.csv", "oui.csv"):               # 28-bit prefixes first, then 24-bit
+        try:
+            with open("/usr/share/ieee-data/" + name, newline="", encoding="utf-8", errors="replace") as fh:
+                for row in csv.reader(fh):
+                    if len(row) >= 3 and row[0] in ("MA-L", "MA-M"):
+                        OUI.setdefault(row[1].upper(), short_org(row[2]))
+        except OSError:
+            pass
+    if not OUI:
+        OUI[""] = ""                                   # looked: not installed
+    return OUI
+
+
+def short_org(name):
+    import re
+    n = re.sub(r"[,.]?\s*\b(co\.?,?\s*ltd\.?|ltd\.?|limited|inc\.?|incorporated|corp\.?|corporation|gmbh|"
+               r"llc|plc|s\.?a\.?s?|b\.?v\.?|ag|technologies|technology|tech|electronics|communications|"
+               r"international|group|holdings?)\b\.?", "", name, flags=re.I).strip(" ,.-")
+    words = n.split()
+    n = " ".join(words[:2]) if words else name.strip()
+    return n.title() if n.isupper() and len(n) > 8 else n
+
+
+def vendor(bssid):
+    """Maker of an access point from its MAC address, or a note when the address is a random (local) one."""
+    b = bssid.replace(":", "").upper()
+    if int(b[:2], 16) & 0x02:
+        return "random MAC (extra network / hotspot)"
+    table = load_oui()
+    v = table.get(b[:7]) or table.get(b[:6]) or ""
+    return "" if v.startswith("IEEE Registration") else v
+
+
+def device(info, bssid=None):
     w = info.get("wps") or {}
     parts = [w.get("manufacturer"), w.get("model"), w.get("device_name")]
+    v = vendor(bssid) if bssid else ""
     seen, out = set(), []
+    if v and not (w.get("manufacturer") and w["manufacturer"].lower().startswith(v.split()[0].lower())):
+        parts = [v] + parts
     for p in parts:
         if p and p.lower() not in seen:
             seen.add(p.lower())
@@ -149,10 +193,13 @@ def process(args, band, ch, freq, rate, xs, t0, aps, pcap, n_sweep):
         if ap is None:
             ap = aps[b] = {"bssid": b, "first": t, "beacons": 0, "snr": [], "ant": set(), "heard_on": set(),
                            "sweeps": set()}
-        ap.update({"ssid": info["ssid"] if info["ssid"] is not None else ap.get("ssid"),
+        if info["ssid"] == "":
+            ap["hidden"] = True                            # its beacons hide the name
+        ap.update({"ssid": info["ssid"] if info["ssid"] else (ap.get("ssid") or info["ssid"]),
+                   "width": max(info.get("width") or 20, ap.get("width") or 20),
                    "channel": info["channel"] or ap.get("channel") or ch, "band": band, "security": info["security"],
                    "std": standards(info, band), "country": info["country"] or ap.get("country"),
-                   "device": device(info) or ap.get("device", ""), "last": t, "rate": fr["rate"],
+                   "device": device(info, b) or ap.get("device", ""), "last": t, "rate": fr["rate"],
                    "kind": fr["kind"], "interval": info["interval_tu"]})
         ap["beacons"] += 1
         ap["snr"] = (ap["snr"] + [fr["snr_db"]])[-20:]
@@ -178,21 +225,44 @@ def process(args, band, ch, freq, rate, xs, t0, aps, pcap, n_sweep):
 
 def name(ap):
     s = ap.get("ssid")
-    return "(hidden)" if not s else s
+    if not s:
+        return "(hidden)"
+    return s + (" (hidden; name from a probe response)" if ap.get("hidden") else "")
 
 
 def show(aps, title):
-    t = C.Table(["Band", "Ch", "Network (SSID)", "BSSID (MAC)", "Security", "Standards", "SNR", "Beacons",
-                 "Last heard (UTC)", "Device"],
-                align={"Ch": "right", "SNR": "right", "Beacons": "right"})
+    t = C.Table(["Band", "Ch", "Width", "Network (SSID)", "BSSID (MAC)", "Security", "Standards", "SNR", "Beacons",
+                 "Last heard (UTC)", "Maker / device"],
+                align={"Ch": "right", "Width": "right", "SNR": "right", "Beacons": "right"})
     for ap in sorted(aps.values(), key=lambda a: (float(a["band"]), a["channel"] or 0, -max(a["snr"]))):
         snr = float(np.median(ap["snr"]))
         sec = ap["security"]
-        t.add([ap["band"] + " GHz", ap["channel"], (name(ap), "grey" if not ap.get("ssid") else None), ap["bssid"],
+        t.add([ap["band"] + " GHz", ap["channel"], "%d MHz" % (ap.get("width") or 20),
+               (name(ap), "grey" if not ap.get("ssid") else None), ap["bssid"],
                (sec, "red" if sec in ("Open", "WEP") else None), ap["std"],
                ("%.0f dB" % snr, "green" if snr >= 15 else ("yellow" if snr >= 6 else "red")), ap["beacons"],
                time.strftime("%H:%M:%S", time.gmtime(ap["last"])), ap.get("device", "")])
     t.show(title)
+    same_name(aps)
+
+
+def same_name(aps):
+    """Network names used by more than one access point; different security under one name is flagged."""
+    groups = {}
+    for ap in aps.values():
+        if ap.get("ssid"):
+            groups.setdefault(ap["ssid"], []).append(ap)
+    for ssid, group in sorted(groups.items()):
+        if len(group) < 2:
+            continue
+        secs = sorted({a["security"] for a in group})
+        detail = ", ".join("%s %s ch %s" % (a["bssid"], a["security"], a["channel"]) for a in group)
+        if len(secs) > 1:
+            C.warn("  '%s' on %d access points with DIFFERENT security (%s): %s" % (ssid, len(group),
+                                                                                  " / ".join(secs), detail))
+        else:
+            C.info("  '%s' on %d access points (%s - normal for a router with 2.4 + 5 GHz, mesh or several "
+                   "access points)" % (ssid, len(group), secs[0]))
 
 
 def write_csv(aps, n_sweep):
@@ -200,7 +270,7 @@ def write_csv(aps, n_sweep):
     os.makedirs(os.path.dirname(CSV), exist_ok=True)
     with open(CSV, "a") as fh:
         if new:
-            fh.write("time_utc,sweep,band_ghz,channel,ssid,bssid,security,standards,country,snr_db,beacons,"
+            fh.write("time_utc,sweep,band_ghz,channel,width_mhz,ssid,bssid,security,standards,country,snr_db,beacons,"
                      "first_seen_utc,last_seen_utc,device\n")
         for ap in aps.values():
             if n_sweep not in ap["sweeps"]:
@@ -210,7 +280,8 @@ def write_csv(aps, n_sweep):
                 v = "" if v is None else str(v)
                 return '"%s"' % v.replace('"', '""') if ("," in v or '"' in v) else v
             fh.write(",".join(q(v) for v in (
-                time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()), n_sweep, ap["band"], ap["channel"], name(ap),
+                time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()), n_sweep, ap["band"], ap["channel"],
+                ap.get("width") or 20, name(ap),
                 ap["bssid"], ap["security"], ap["std"], ap.get("country") or "", "%.1f" % np.median(ap["snr"]),
                 ap["beacons"], time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ap["first"])),
                 time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ap["last"])), ap.get("device", ""))) + "\n")
