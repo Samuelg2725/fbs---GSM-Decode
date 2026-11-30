@@ -134,7 +134,9 @@ def one_recording(args, dargs, freq_mhz, pcap, csvfh, n_rec):
     if known.get("gain") is not None:
         dargs.gain_now = float(known["gain"])
         dargs.gain_now2 = float(known.get("gain2", known["gain"]))
+    L.SHOW_LEVELS[0] = args.verbose
     x1, x2 = L.auto_gain(dargs, freq_mhz, rate, *L.record(dargs, freq_mhz, rate))
+    L.SHOW_LEVELS[0] = True
     if x1 is None:
         C.warn("recording failed")
         return 0
@@ -142,13 +144,21 @@ def one_recording(args, dargs, freq_mhz, pcap, csvfh, n_rec):
     # identify the cells on the first 0.5 s only (enough to find them, their timing and identity; the heavy
     # searching and interference cancellation then take a quarter of the time); every MIB is read from all of it
     n_id = min(len(x1), int(rate * 0.5))
-    C.info("  finding the cells (first %.1f s of the recording)..." % (n_id / rate))
-    cells = [c for c in L._decode_capture(dargs, freq_mhz, rate, x1[:n_id], None if x2 is None else x2[:n_id])
-             if (c.get("mib") or c.get("ident")) and c.get("start") is not None]
+    C.status("  recording %d: finding the cells and where their frames start..." % n_rec)
+    import contextlib
+    import io
+    quiet = io.StringIO()
+    with (contextlib.nullcontext() if args.verbose else contextlib.redirect_stdout(quiet)):
+        found = L._decode_capture(dargs, freq_mhz, rate, x1[:n_id], None if x2 is None else x2[:n_id])
+    C.clear_status()
+    cells = [c for c in found if (c.get("mib") or c.get("ident")) and c.get("start") is not None]
+    missed = [c for c in found if c not in cells and c.get("pci") is not None]
+    if missed and not args.verbose:
+        C.info("  also heard but no MIB: %s" % ", ".join("PCI %d" % c["pci"] for c in missed))
     if args.pci:
         cells = [c for c in cells if c["pci"] in args.pci]
     if not cells:
-        C.warn("no cell whose MIB decodes on EARFCN %d in this recording" % args.earfcn)
+        C.warn("recording %d: no cell whose MIB decodes on EARFCN %d (signal too weak this time)" % (n_rec, args.earfcn))
         return 0
     for c in cells:
         if not c.get("mib"):
@@ -225,6 +235,8 @@ def main():
     ap.add_argument("--no-cancel", action="store_true",
                     help="read each cell's MIBs without first removing the other cells (faster, fewer MIBs)")
     ap.add_argument("--show-missed", action="store_true", help="also a line for frames whose MIB did not decode")
+    ap.add_argument("--verbose", action="store_true",
+                    help="show the cell finding step in full (the normal decoder's output) and the recording levels")
     pcap_out.add_args(ap)
     ap.add_argument("--no-color", action="store_true", help="plain text output")
     args = ap.parse_args()
