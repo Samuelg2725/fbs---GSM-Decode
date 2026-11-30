@@ -399,7 +399,9 @@ class _Packet(object):
         b = viterbi(la, lb, terminated=True)
         if np.any(b[18:]) or (int(b[:17].sum()) & 1) != int(b[17]):
             return None
-        rate, length = _val(b[:4]), _val(b[5:17])
+        # RATE is sent R1 first = most significant bit first (6 Mbps: 1101 -> 0x0D); LENGTH least significant first
+        rate = (int(b[0]) << 3) | (int(b[1]) << 2) | (int(b[2]) << 1) | int(b[3])
+        length = _val(b[5:17])
         if rate not in OFDM_RATES or length < 14:
             return None
         return rate, length
@@ -536,7 +538,8 @@ def ofdm_tx(psdu, mbps=6, seed=0x5D):
     stf = np.fft.ifft(stf_f)
     stf = np.tile(stf, 3)[:160]
     ltf = np.concatenate([LTF_TIME[-32:], LTF_TIME, LTF_TIME])
-    sig_bits = np.array([(rate >> i) & 1 for i in range(4)] + [0] + [(length >> i) & 1 for i in range(12)], np.uint8)
+    sig_bits = np.array([(rate >> (3 - i)) & 1 for i in range(4)] + [0] + [(length >> i) & 1 for i in range(12)],
+                        np.uint8)
     sig_bits = np.concatenate([sig_bits, [int(sig_bits.sum()) & 1], np.zeros(6, np.uint8)])
     syms = [ofdm_sym(encode(sig_bits), 1, 0)]
     nsym = -(-(16 + 8 * length + 6) // ndbps)

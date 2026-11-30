@@ -267,12 +267,12 @@ def activity(args):
                 " - nothing transmitting near, or the antenna does not cover 5 GHz"))
             continue
         weak = [(ch, v) for ch, v in busy if not v[2]]
-        txt = ", ".join("ch %d: %d packets%s" % (ch, v[0], (" (SNR %.0f dB)" % v[3]) if v[3] is not None else "")
-                        for ch, v in busy)
+        txt = ", ".join("ch %d: %d packets, %d headers read, %d beacons%s" % (
+            ch, v[0], v[1], v[2], (" (SNR %.0f dB)" % v[3]) if v[3] is not None else "") for ch, v in busy)
         C.info("  %s GHz Wi-Fi packets heard (%s): %s" % (band, gains, txt))
         if weak:
-            C.warn("  %s GHz: Wi-Fi heard on ch %s but no beacon decoded there - too weak (antenna, or move "
-                   "closer)" % (band, ", ".join(str(ch) for ch, _v in weak)))
+            C.warn("  %s GHz: Wi-Fi heard on ch %s but no beacon decoded there (weak, or only data traffic "
+                   "in this recording)" % (band, ", ".join(str(ch) for ch, _v in weak)))
 
 
 def same_name(aps):
