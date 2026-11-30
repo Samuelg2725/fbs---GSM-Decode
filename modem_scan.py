@@ -105,7 +105,22 @@ def num(text):
         return int(text, 16)                         # some firmwares print TAC / Cell ID in hex
 
 
-def find_port(given):
+def load_driver():
+    """The CALYX's serial ports need the 'option' driver told about it (once per boot). Needs root."""
+    if os.geteuid() != 0:
+        return False
+    import subprocess
+    subprocess.run(["modprobe", "option"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        with open("/sys/bus/usb-serial/drivers/option1/new_id", "w") as fh:
+            fh.write("1d12 0101\n")
+    except OSError:
+        pass                                         # already known to the driver
+    time.sleep(3)                                    # the ttyUSB ports appear
+    return True
+
+
+def find_port(given, _retry=True):
     if given:
         return given
     ports = sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*"))
@@ -120,7 +135,12 @@ def find_port(given):
                 return p
         finally:
             os.close(fd)
-    sys.exit("No modem AT port found. Is the CALYX plugged in? Load the driver (see --help) and run with sudo.")
+    if _retry and load_driver():
+        C.info("no modem port yet - loaded the modem's serial driver, looking again...")
+        return find_port(given, _retry=False)
+    sys.exit("No modem AT port found. Is the CALYX plugged in (USB)? Check with: lsusb | grep -i 1d12\n"
+             "Load the driver by hand: sudo modprobe option && echo 1d12 0101 | "
+             "sudo tee /sys/bus/usb-serial/drivers/option1/new_id")
 
 
 def scan(fd, rat, band, timeout, quiet=False):
