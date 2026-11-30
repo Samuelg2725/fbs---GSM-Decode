@@ -23,7 +23,8 @@ ARFCN is compared with the SDR's: Cell ID, LAC, operator. The SDR uses one anten
 again and again (every cell any of its scans saw is kept); then one table, ARFCN by ARFCN: both / modem only /
 SDR only / different Cell ID.
 --quiet-sdr hides the SDR's own lines (only the results). Results: ~/field/sync_check.csv; the SDR's output is
-also kept in ~/field/sync_check_sdr.log. The modem is restarted at the end to remove the lock.
+also kept in ~/field/sync_check_sdr.log; every message the SDR decoded (all targets, 2G and 4G) is in one
+~/field/pcap/sync_check_<time>.pcapng for Wireshark. The modem is restarted at the end to remove the lock.
 """
 import argparse
 import csv
@@ -42,6 +43,8 @@ import modem_lock as ML                              # noqa: E402
 from modem_probe import open_port, command          # noqa: E402
 
 OUT = os.path.join(M.FIELD, "sync_check.csv")
+PCAP_PARTS = []          # the SDR's pcap file of each target, joined into one at the end
+PCAP_DIR = os.path.join(M.FIELD, "pcap")
 SDR_LOG = os.path.join(M.FIELD, "sync_check_sdr.log")
 HCSQ_RE = re.compile(r'\^HCSQ:\s*(?:\d+\s*,\s*\d+\s*,\s*)?"LTE"\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)')
 PRINT = threading.Lock()
@@ -290,6 +293,10 @@ def run_sdr(earfcn, pci, extra, quiet, gsm=False):
     user = os.environ.get("SUDO_USER")
     if user and user != "root":
         cmd = ["sudo", "-u", user, "env", "LD_LIBRARY_PATH=/usr/local/lib", "STATUS_LINES=1"] + cmd
+    if "--no-pcap" not in extra and "--pcap" not in extra:
+        part = os.path.join(PCAP_DIR, ".sync_part_%d_%d.pcapng" % (os.getpid(), len(PCAP_PARTS)))
+        PCAP_PARTS.append(part)
+        cmd += ["--pcap", part]
     t0 = time.time()
     with open(SDR_LOG, "a") as log:
         log.write("\n=== %s %s\n" % (C.utc_iso(), " ".join(what)))
@@ -406,7 +413,9 @@ def main():
     targets = ML.parse_targets(args, ap) if (args.earfcn or args.cells or not (args.arfcn or args.gsm_all)) else []
     if os.geteuid() != 0:
         sys.exit("Run with sudo (the modem port needs it); the SDR part runs as your normal user.")
-    os.makedirs(M.FIELD, exist_ok=True)
+    os.makedirs(PCAP_DIR, exist_ok=True)
+    M.give_back(M.FIELD)
+    M.give_back(PCAP_DIR)
     port = M.find_port(args.port)
     fd = open_port(port)
     command(fd, "ATE0", 2)
@@ -484,7 +493,28 @@ def main():
         w.writerows(lines)
     M.give_back(OUT)
     C.info("results added to %s" % OUT)
+    join_pcaps()
     return 0
+
+
+def join_pcaps():
+    """All the SDR's decoded messages of this run (every target, 2G and 4G) in one pcapng file."""
+    parts = [p for p in PCAP_PARTS if os.path.exists(p)]
+    if not parts:
+        return
+    import pcap_out
+    path = os.path.join(PCAP_DIR, "sync_check_%s.pcapng" % time.strftime("%Y%m%d_%H%M%S"))
+    n = pcap_out.merge(parts, path)
+    for p in parts:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    M.give_back(path)
+    C.info("%d decoded message(s) from the SDR saved to %s (open with Wireshark)" % (n, path))
+    if n:
+        C.info("Wireshark: each packet's comment gives its UTC time, channel and cell. For clock times in the "
+               "Time column: View > Time Display Format > UTC Date and Time of Day")
 
 
 if __name__ == "__main__":

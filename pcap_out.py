@@ -191,6 +191,35 @@ def mib_sfn(payload):
     return ((v >> 10) & 0xff) * 4
 
 
+def merge(paths, out):
+    """Join pcapng files written by PcapWriter (one link type) into one file, packets in on-air time order.
+    -> number of packets."""
+    blocks, linktype = [], 1
+    for p in paths:
+        try:
+            with open(p, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            continue
+        i = 0
+        while i + 12 <= len(data):
+            btype, blen = struct.unpack_from("<II", data, i)
+            if blen < 12 or i + blen > len(data):
+                break
+            if btype == 1:
+                linktype = struct.unpack_from("<H", data, i + 8)[0]
+            elif btype == 6:
+                hi, lo = struct.unpack_from("<II", data, i + 12)
+                blocks.append(((hi << 32) | lo, len(blocks), data[i:i + blen]))
+            i += blen
+    w = PcapWriter(out, linktype=linktype)
+    for _ts, _n, blk in sorted(blocks):
+        w.fh.write(blk)
+    w.count = len(blocks)
+    w.fh.close()
+    return len(blocks)
+
+
 def add_args(ap):
     ap.add_argument("--pcap", default=None, metavar="FILE",
                     help="pcap file for the decoded messages (default ~/field/pcap/<tool>_<time>.pcap)")
