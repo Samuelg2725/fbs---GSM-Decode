@@ -122,6 +122,34 @@ def stream_cell(sig, rate, cell):
     return rows
 
 
+def rescue(x1, x2, rate, cell, got):
+    """Most MIBs failed although the cell was found: usually the frame timing is half a frame (5 ms) out - the sync
+    signal repeats every 5 ms and only the MIB is in subframe 0 - or the radio's frequency has drifted since the
+    cell's offset was measured (it moves while the radio warms up). Each is tried on the first 0.3 s, and the MIB's
+    own check (CRC) decides. Returns the better {start, offset} or None."""
+    half = int(round(rate * 0.005))
+    n = int(rate * 0.3)
+    off0 = float(cell.get("offset") or 0.0)
+    best, best_score = None, got
+    for dstart in (0, half, -half):
+        st = int(cell["start"]) + dstart
+        if st < 0 or st + n > len(x1):
+            continue
+        for doff in (0, 150, -150, 300, -300, 500, -500, 800, -800):
+            if dstart == 0 and doff == 0:
+                continue
+            trial = dict(cell, start=st, offset=off0 + doff)
+            sl = slice(0, st + n)
+            sig, crate = cell_signal(x1[sl], None if x2 is None else x2[sl], rate, trial)
+            rows = stream_cell(sig, crate, trial)
+            score = sum(1 for r in rows if r[1] is not None) / max(1, len(rows))
+            if score > best_score + 0.1:
+                best, best_score = {"start": st, "offset": off0 + doff}, score
+            if best_score >= 0.9:
+                return best
+    return best
+
+
 def utc_us(t):
     return time.strftime("%H:%M:%S", time.gmtime(t)) + ".%06d" % int(round((t % 1) * 1e6) % 1000000)
 
@@ -191,10 +219,21 @@ def one_recording(args, dargs, freq_mhz, pcap, csvfh, n_rec):
     ref = min(cells, key=lambda c: c["start"])
     all_rows, stats = [], []
     for c in sorted(cells, key=lambda c: c["pci"]):
-        C.status("  PCI %d: demodulating every MIB..." % c["pci"])
+        C.status("  PCI %d: demodulating every MIB (checking frame timing and frequency if they fail)..." % c["pci"])
         sig, crate = cell_signal(x1, x2, rate, c)
         rows = stream_cell(sig, crate, c)
         n_ok = sum(1 for r in rows if r[1] is not None)
+        if rows and n_ok < 0.5 * len(rows):
+            better = rescue(x1, x2, rate, c, n_ok / len(rows))
+            if better:
+                c.update(better)
+                if c["pci"] in known:
+                    known[c["pci"]]["offset"] = c["offset"]
+                sig, crate = cell_signal(x1, x2, rate, c)
+                rows2 = stream_cell(sig, crate, c)
+                if sum(1 for r in rows2 if r[1] is not None) > n_ok:
+                    rows = rows2
+                    n_ok = sum(1 for r in rows if r[1] is not None)
         if len(cells) > 1 and not args.no_cancel and rows and n_ok < 0.9 * len(rows):
             # MIBs missed: read them again with the other cells removed, keep whichever got more
             C.status("  PCI %d: %d of %d MIBs - again with the other %d cell%s removed..." % (
