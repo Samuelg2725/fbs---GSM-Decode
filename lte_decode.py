@@ -741,6 +741,8 @@ def _decode_cell_once(samples, rate, hit, args, freq_mhz, aligned=None):
             return text
 
         known = KNOWN.get((getattr(args, "_earfcn_now", None), pci))
+        if hit.get("fresh") or pci in getattr(args, "_twin_pcis", set()):
+            known = None                         # two cells on this PCI: always decode in full
         if (known and not getattr(args, "always_decode", False)
                 and time.time() - known["time"] < 60 * getattr(args, "full_every", 10)
                 and abs(out["offset"] - known["offset"]) < 500):
@@ -820,7 +822,9 @@ def _decode_cell_once(samples, rate, hit, args, freq_mhz, aligned=None):
     out["mib_hex"] = next((h for kind, h in pdus if kind == "bch"), None)
     out["sib1_hex"] = next((h for kind, h in pdus if kind == "dlsch"), None) if out["ident"] else None
     write_pcap(args, pci, rate, out, pdus)
-    if out["ident"]:
+    if out["ident"] and hit.get("fresh"):
+        out["status"] = "decoded"
+    elif out["ident"]:
         out["status"] = "decoded"
         KNOWN[(getattr(args, "_earfcn_now", None), pci)] = {
             "ident": out["ident"], "mib": out["mib"], "ports": ports, "sib1_hex": out["sib1_hex"],
@@ -1229,6 +1233,110 @@ def _decode_capture(args, freq_mhz, rate, x1, x2):
     return results
 
 
+def _second_cells(args, freq_mhz, rate, res1, res2, results, found, known, twin_tried, show):
+    """A PCI already found that is found AGAIN after its cell was removed from the recording: a second
+    transmitter using the same PCI (e.g. a test or fake cell copying a real one). It is decoded in full on its own
+    (the first cell removed) and kept as a separate cell when its frame timing or identity differs.
+    -> number of second cells added."""
+    frame = int(round(rate * 0.01))
+    tol = rate * 3e-6                            # 3 us: the same transmitter within measurement accuracy
+    added = 0
+    for k in known:
+        pci = k["pci"]
+        firsts = [x for x in results if x["pci"] == pci and x.get("start") is not None and (x["ident"] or x["mib"])]
+        if not firsts or pci in twin_tried or len(twin_tried) >= 6:
+            continue
+        twin_tried.add(pci)
+        C.status("  PCI %d removed - looking for a second cell on PCI %d (whole recording)..." % (pci, pci))
+        off = float(k.get("offset") or 0.0)
+        if res2 is not None:
+            w1, w2, share = cell_weights(res1, res2, rate, pci, off)
+            sig = (w1 * res1 + w2 * res2).astype(np.complex64)
+        else:
+            sig, share = res1, None
+        aligned = _twin_align(sig, rate, pci, off, [x["start"] for x in firsts])
+        if aligned is None:
+            C.clear_status()
+            continue
+        hh = {"pci": pci, "offset_hz": off, "pss_ratio": 0.0, "fresh": True, "width": k.get("mib"),
+              "ports": k.get("ports")}
+        C.status("  possible second cell on PCI %d - decoding it..." % pci)
+        r = decode_cell(sig, rate, hh, args, freq_mhz, aligned=aligned)
+        if share is not None:
+            r["rx"] = "RX1 %.0f%% / RX2 %.0f%%" % (100 * share, 100 * (1 - share))
+        C.clear_status()
+        r.pop("aligned", None)
+        if r.get("start") is None or not (r["ident"] or r["mib"]):
+            continue
+        diffs = [min((r["start"] - x["start"]) % frame, (x["start"] - r["start"]) % frame) for x in firsts]
+        dt = min(diffs)
+        other_id = r["ident"] and all(x["ident"] and (x["ident"]["cell_id"], x["ident"]["tac"]) !=
+                                      (r["ident"]["cell_id"], r["ident"]["tac"]) for x in firsts)
+        if dt <= tol and not other_id:
+            continue                             # what was left of the same cell
+        a = firsts[0]
+        r["how"] = "SECOND cell on PCI %d" % pci
+        r["twin_of"] = pci
+        r["twin_dt_us"] = ((r["start"] - a["start"]) % frame) / rate * 1e6
+        results.append(r)
+        show(r)
+        ida = ("Cell ID %d TAC %d" % (a["ident"]["cell_id"], a["ident"]["tac"])) if a["ident"] else "MIB only"
+        idb = ("Cell ID %d TAC %d" % (r["ident"]["cell_id"], r["ident"]["tac"])) if r["ident"] else "MIB only"
+        print(C.c("  !! TWO cells on PCI %d: frame timing %.1f us apart  (first: %s, second: %s)" % (
+            pci, r["twin_dt_us"] if r["twin_dt_us"] < 5000 else r["twin_dt_us"] - 10000, ida, idb), "red+bold"),
+            flush=True)
+        if not hasattr(args, "_twin_pcis"):
+            args._twin_pcis = set()
+        args._twin_pcis.add(pci)
+        KNOWN.pop((getattr(args, "_earfcn_now", None), pci), None)
+        added += 1
+    return added
+
+
+def _twin_align(samples, rate, pci, cfo_hz, first_starts, min_ratio=2.5):
+    """Frame timing of a SECOND cell on this PCI, in a recording the first one(s) were removed from: this PCI's sync
+    signal is added up over every 5 ms of the whole recording (much more sensitive than the cell search), the
+    timing of the cells already known is skipped, and what stands out clearly (min_ratio x the background) is
+    taken; the SSS tells subframe 0 from 5. -> recording aligned on its subframe 0, or None."""
+    import lte_sync as S
+    from lte_pci_search import resample_to_lte
+    from lte_sync import sss_freq
+    from lte_cellid import symbol_useful_offset
+    wide = derotate(samples, cfo_hz, rate)
+    x = np.asarray(resample_to_lte(wide, rate), dtype=np.complex128)
+    nid2, nid1 = pci % 3, pci // 3
+    tpl = S.pss_time(nid2)
+    tpl = tpl / np.linalg.norm(tpl)
+    nf = 1 << (len(x) + len(tpl) - 2).bit_length()
+    mag = np.abs(np.fft.ifft(np.fft.fft(x, nf) * np.conj(np.fft.fft(tpl, nf)))[:len(x)])
+    period = S._PERIOD
+    folded = np.zeros(period)
+    for k in range(len(mag) // period):
+        folded += mag[k * period:(k + 1) * period]
+    for st in first_starts:                       # the known cells' own timing (what is left of them)
+        ph = (int(round(st * 1.92e6 / rate)) + symbol_useful_offset(6)) % period
+        for d in range(-6, 7):
+            folded[(ph + d) % period] = 0.0
+    phase = int(np.argmax(folded))
+    if folded[phase] < min_ratio * np.median(folded):
+        return None
+    times = [phase + k * period for k in range(len(mag) // period + 1)
+             if S.SYMBOL <= phase + k * period and phase + k * period + S.FFT_SIZE <= len(x)]
+    if len(times) < 2:
+        return None
+    groups = ([], [])
+    for i, t in enumerate(times):
+        seq = S._extract_seq(x, t - S.SYMBOL, 0.0)
+        if seq is not None:
+            groups[i % 2].append(seq)
+    scored = []
+    for swap in (False, True):
+        sc = [S._mean_match(groups[g], sss_freq(nid1, nid2, (g == 1) != swap)) for g in (0, 1) if groups[g]]
+        scored.append((sum(sc) / max(1, len(sc)), swap))
+    scored.sort(reverse=True)
+    return _narrow_start(wide, rate, times, scored[0][1], nid2)
+
+
 def mark_synchronised(results, rate):
     """Note cells that were not decoded but whose frames start (within 10 us) where a decoded cell's do. In a
     frame-synchronised network such a cell's MIB, control channel and SIB1 slot sit exactly on top of the decoded
@@ -1270,13 +1378,14 @@ def _after_cancelling(args, freq_mhz, rate, x1, x2, results, tried, show, rounds
             return None
         if r.get("mib") != n_rb:
             return None                          # the cell is wider than this recording
-        key = r["pci"]
+        key = (r["pci"], r.get("start"))
         if key not in grids_cache:
             grids_cache[key] = regen_sib1(regen, r["pci"], n_rb, r.get("ports") or 2, r["mib_hex"], r["sib1_dci"],
                                           r["sib1_hex"])
         return grids_cache[key]
     own_rb = {7680000: 25, 15360000: 50, 23040000: 75, 30720000: 100}.get(int(round(rate)), 50)
     t0 = time.time()
+    twin_tried = set()
     for rnd in range(rounds):
         known = sorted([r for r in results if r.get("start") is not None and (r["ident"] or r["mib"])],
                        key=lambda r: -(r.get("strength") or 0))
@@ -1293,7 +1402,7 @@ def _after_cancelling(args, freq_mhz, rate, x1, x2, results, tried, show, rounds
                       sib1_grids=sib1_grids(r, n_rb))
             c1 = cancel_crs(res1, **kw)
             c2 = cancel_crs(res2, **kw) if res2 is not None else None
-            if not r["ident"]:
+            if not r["ident"] and not r.get("twin_of"):
                 own_part[r["pci"]] = (res1 - c1, None if c2 is None else res2 - c2)
             res1, res2 = c1, c2
         hits = list(search_cells(res1, rate, args)["hits"])
@@ -1302,10 +1411,13 @@ def _after_cancelling(args, freq_mhz, rate, x1, x2, results, tried, show, rounds
             hits += [h for h in search_cells(res2, rate, args)["hits"] if h["pci"] not in have]
         decoded = {r["pci"] for r in results if r["ident"]} | set(getattr(args, "_done_pcis", ()))
         found = {int(h["pci"]): h for h in hits}
-        todo = [r["pci"] for r in results if not r["ident"]]
+        twins = _second_cells(args, freq_mhz, rate, res1, res2, results, found, known, twin_tried, show)
+        todo = list(dict.fromkeys(r["pci"] for r in results if not r["ident"] and not r.get("twin_of")))
         todo += [p for p in found if p not in decoded and p not in todo and (not only or p in args._targets_now)]
         new_found = [p for p in todo if p not in tried]
         C.clear_status()
+        if not todo and twins:
+            continue                             # a second cell on a PCI: remove it too, search again
         if not todo:
             C.info("  interference cancellation (%.1f s): no further cells under PCI %s" % (
                 time.time() - t0, ", ".join(str(r["pci"]) for r in known)))
