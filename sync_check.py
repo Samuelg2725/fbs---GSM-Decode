@@ -6,6 +6,7 @@
   sudo python3 sync_check.py --cells 9360:236 --dual                     # any lte_decode.py option is passed on
   sudo python3 sync_check.py --arfcn 13 114                               # 2G: GSM channels (ARFCN)
   sudo python3 sync_check.py --arfcn 13 --earfcn 6300                     # 2G and 4G in one run
+  sudo python3 sync_check.py --gsm-all                                    # 2G: every GSM cell, both compared
 
 For each target both start together:
   modem | the CALYX locks onto the cell or carrier, camps, and reports the Cell ID, TAC, eNB, sector and its
@@ -17,6 +18,10 @@ Then a side-by-side block for the target, and the next target starts. At the end
 2G (--arfcn): the modem's firmware cannot lock to, or scan, a single GSM channel, so the modem scans all of GSM
 (AT^NETSCAN=0, about a minute) while the SDR scans the ARFCN (gsm_arfcn_fast.py); the modem's answer for that
 ARFCN is compared with the SDR's: Cell ID, LAC, operator. The SDR uses one antenna for GSM.
+
+--gsm-all: the SDR scans every GSM channel (900 and 1800, several minutes) while the modem scans all of GSM
+again and again (every cell any of its scans saw is kept); then one table, ARFCN by ARFCN: both / modem only /
+SDR only / different Cell ID.
 --quiet-sdr hides the SDR's own lines (only the results). Results: ~/field/sync_check.csv; the SDR's output is
 also kept in ~/field/sync_check_sdr.log. The modem is restarted at the end to remove the lock.
 """
@@ -132,6 +137,90 @@ class GsmModemJob(threading.Thread):
             M.operator(c["plmn"]), c["level"], len(self.others)), "yellow")
 
 
+class GsmLoopJob(threading.Thread):
+    """GSM: the modem scans all of GSM again and again until stopped; every cell seen is kept (ARFCN -> cell)."""
+
+    def __init__(self, fd, raw):
+        super().__init__(daemon=True)
+        self.fd, self.raw = fd, raw
+        self.cells, self.scans, self.stop = {}, 0, threading.Event()
+
+    def run(self):
+        while not self.stop.is_set():
+            t0 = time.time()
+            lines = M.scan(self.fd, M.RAT["gsm"], None, 300, quiet=True)
+            self.scans += 1
+            new = []
+            for c in M.parse(lines):
+                if c["rat"] != "GSM":
+                    continue
+                old = self.cells.get(c["freq"])
+                c["seen"] = (old or {}).get("seen", 0) + 1
+                if old is None:
+                    new.append(c)
+                if old is None or c["level"] > old["level"]:
+                    self.cells[c["freq"]] = c
+                else:
+                    old["seen"] = c["seen"]
+            say("modem", "GSM scan %d done in %.0f s: %d new cell%s%s - %d GSM cells so far" % (
+                self.scans, time.time() - t0, len(new), "" if len(new) == 1 else "s",
+                (" (ARFCN %s)" % ", ".join(str(c["freq"]) for c in sorted(new, key=lambda c: c["freq"])))
+                if new else "", len(self.cells)), "yellow")
+
+
+def gsm_all(fd, raw, quiet):
+    """Every GSM cell: modem looping all-GSM scans while the SDR scans both bands, then compared ARFCN by ARFCN."""
+    C.heading("All GSM (2G) - modem and SDR start now")
+    say("modem", "scanning all GSM channels again and again while the SDR scans (AT^NETSCAN=0)", "yellow")
+    job = GsmLoopJob(fd, raw)
+    job.start()
+    rows, sdr_secs = run_sdr(None, None, [], quiet, gsm=True)
+    job.stop.set()
+    say("modem", "SDR finished - waiting for the modem's current scan to end...", "yellow")
+    job.join(320)
+    sdr = {}
+    for r in rows:
+        try:
+            sdr[int(r["arfcn"])] = r
+        except (KeyError, ValueError, TypeError):
+            continue
+    t = C.Table(["ARFCN", "Modem Cell ID", "LAC", "BSIC", "Operator", "RSSI", "SDR Cell ID", "SDR LAC",
+                 "SDR operator", "Result"],
+                align={k: "right" for k in ("ARFCN", "Modem Cell ID", "LAC", "BSIC", "RSSI", "SDR Cell ID", "SDR LAC")})
+    counts = {}
+    out = []
+    for a in sorted(set(job.cells) | set(sdr)):
+        m, r = job.cells.get(a), sdr.get(a)
+        sid = int(r["cell_id"]) if r and r.get("cell_id") else None
+        if m and sid is not None:
+            res = ("both, same", "green") if (m["cell_id"] == sid and m["tac"] == int(r["lac"])) else \
+                ("DIFFERENT Cell ID / LAC", "red+bold")
+        elif m:
+            res = ("modem only", "yellow")
+        else:
+            res = ("SDR only", "cyan")
+        counts[res[0]] = counts.get(res[0], 0) + 1
+        t.add([a, (m["cell_id"], "green+bold") if m else "-", m["tac"] if m else "-", m["bsic"] if m else "-",
+               C.op_cell(M.operator(m["plmn"])) if m else "-", "%d dBm" % m["level"] if m else "-",
+               (sid, "green+bold") if sid is not None else "-", r["lac"] if r else "-",
+               C.op_cell(r.get("operator")) if r else "-", res])
+        out.append([C.utc_iso(), a, m["cell_id"] if m else "", m["tac"] if m else "", m["bsic"] if m else "",
+                    m["level"] if m else "", "" if sid is None else sid, r["lac"] if r else "",
+                    (r or {}).get("operator", ""), res[0]])
+    t.show("All GSM: modem (%d scans) %d cells, SDR %d cells (%.0f s)  -  %s" % (
+        job.scans, len(job.cells), len(sdr), sdr_secs, ", ".join("%s %d" % kv for kv in sorted(counts.items()))))
+    path = os.path.join(M.FIELD, "sync_check_gsm_all.csv")
+    new = not os.path.exists(path)
+    with open(path, "a") as fh:
+        w = csv.writer(fh)
+        if new:
+            w.writerow(["utc", "arfcn", "modem_cell_id", "modem_lac", "modem_bsic", "modem_rssi", "sdr_cell_id",
+                        "sdr_lac", "sdr_operator", "result"])
+        w.writerows(out)
+    M.give_back(path)
+    C.info("results added to %s" % path)
+
+
 class ModemJob(threading.Thread):
     """Lock, camp, read the cell and its signal - printing each step as it happens."""
 
@@ -189,7 +278,10 @@ def run_sdr(earfcn, pci, extra, quiet, gsm=False):
     tmp = os.path.join(M.FIELD, "sync_check_tmp.csv")
     if os.path.exists(tmp):
         os.remove(tmp)
-    if gsm:
+    if gsm and earfcn is None:
+        what = ["--band", "all"]
+        cmd = [sys.executable, "-u", os.path.join(HERE, "gsm_arfcn_fast.py")] + what + ["--csv", tmp]
+    elif gsm:
         what = ["--arfcn", str(earfcn), "--scan"]
         cmd = [sys.executable, "-u", os.path.join(HERE, "gsm_arfcn_fast.py")] + what + ["--csv", tmp, "--dwell", "6"]
     else:
@@ -304,13 +396,14 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     ap.add_argument("--earfcn", type=int, nargs="+", help="4G: whole carriers (EARFCN)")
     ap.add_argument("--arfcn", type=int, nargs="+", help="2G: GSM channels (ARFCN)")
+    ap.add_argument("--gsm-all", action="store_true", help="2G: every GSM cell, modem and SDR compared")
     ap.add_argument("--cells", nargs="+", metavar="EARFCN:PCI,PCI", help="exact cells")
     ap.add_argument("--secs", type=float, default=15, help="seconds the modem may take to camp (default 15)")
     ap.add_argument("--port", help="modem AT port (default: find it)")
     ap.add_argument("--quiet-sdr", action="store_true", help="hide the SDR's own lines, show only the results")
     ap.add_argument("--raw", action="store_true", help="print the modem's AT commands and answers")
     args, extra = ap.parse_known_args()
-    targets = ML.parse_targets(args, ap) if (args.earfcn or args.cells or not args.arfcn) else []
+    targets = ML.parse_targets(args, ap) if (args.earfcn or args.cells or not (args.arfcn or args.gsm_all)) else []
     if os.geteuid() != 0:
         sys.exit("Run with sudo (the modem port needs it); the SDR part runs as your normal user.")
     os.makedirs(M.FIELD, exist_ok=True)
@@ -343,7 +436,7 @@ def main():
                           job.cell["tac"] if job.cell else "", s.get("rsrp", ""), s.get("rsrq", ""), s.get("sinr", ""),
                           sid or "", (row or {}).get("operator", ""), (row or {}).get("status", ""),
                           "%.1f" % job.secs, "%.1f" % sdr_secs, res[0]])
-        if targets and args.arfcn:
+        if targets and (args.arfcn or args.gsm_all):
             # the LTE lock must go before scanning GSM
             C.info("removing the LTE lock before the GSM targets...")
             command(fd, "AT^CELLLOCK=0", 5)
@@ -366,6 +459,8 @@ def main():
                           job.cell["level"] if job.cell else "", "", "", "" if sid is None else sid,
                           (row or {}).get("operator", ""), "decoded" if sid is not None else "", "%.1f" % job.secs,
                           "%.1f" % sdr_secs, res[0]])
+        if args.gsm_all:
+            gsm_all(fd, args.raw, args.quiet_sdr)
     except KeyboardInterrupt:
         print("")
         C.clear_status()
@@ -378,7 +473,8 @@ def main():
                 os.close(fd)
             except OSError:
                 pass
-    summary.show("Modem and SDR, same cell, same time")
+    if summary.rows:
+        summary.show("Modem and SDR, same cell, same time")
     new = not os.path.exists(OUT)
     with open(OUT, "a") as fh:
         w = csv.writer(fh)
