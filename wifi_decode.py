@@ -87,6 +87,7 @@ def load_oui():
 
 def short_org(name):
     import re
+    name = re.sub(r"\([^)]*\)?", " ", name)            # "GL Technologies (Hong Kong) Limited" -> "GL Technologies"
     n = re.sub(r"[,.]?\s*\b(co\.?,?\s*ltd\.?|ltd\.?|limited|inc\.?|incorporated|corp\.?|corporation|gmbh|"
                r"llc|plc|s\.?a\.?s?|b\.?v\.?|ag|technologies|technology|tech|electronics|communications|"
                r"international|group|holdings?)\b\.?", "", name, flags=re.I).strip(" ,.-")
@@ -266,13 +267,18 @@ def activity(args):
                 band, gains, " - 802.11b beacons above" if band == "2.4" else
                 " - nothing transmitting near, or the antenna does not cover 5 GHz"))
             continue
-        weak = [(ch, v) for ch, v in busy if not v[2]]
+        # 2.4 GHz beacons are mostly 802.11b (counted above, not here); on 5 GHz a channel can carry the side parts
+        # of a neighbour's 40/80 MHz-wide channel, whose beacons are on its main channel - only flag channels with
+        # many readable headers and no access point decoded anywhere near
+        found_near = {ch for (b, ch), v in args._activity.items() if b == band and v[2]}
+        weak = [(ch, v) for ch, v in busy if band != "2.4" and not v[2] and v[1] >= 5
+                and not any(abs(ch - c) <= 12 for c in found_near)]
         txt = ", ".join("ch %d: %d packets, %d headers read, %d beacons%s" % (
             ch, v[0], v[1], v[2], (" (SNR %.0f dB)" % v[3]) if v[3] is not None else "") for ch, v in busy)
         C.info("  %s GHz Wi-Fi packets heard (%s): %s" % (band, gains, txt))
         if weak:
-            C.warn("  %s GHz: Wi-Fi heard on ch %s but no beacon decoded there (weak, or only data traffic "
-                   "in this recording)" % (band, ", ".join(str(ch) for ch, _v in weak)))
+            C.warn("  %s GHz: Wi-Fi traffic on ch %s but no access point decoded there or near - weak, or its beacons "
+                   "were missed this sweep (try --secs 0.5)" % (band, ", ".join(str(ch) for ch, _v in weak)))
 
 
 def same_name(aps):

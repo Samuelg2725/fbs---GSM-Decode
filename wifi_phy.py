@@ -142,7 +142,6 @@ def _dsss_burst(x, c, q, n, p0, sym, max_syms=20000):
         return None, end
     pos = np.concatenate(pos)
     s = np.concatenate(syms)
-    qv = np.concatenate(qs)
     if len(s) < 200:
         return None, end
     z = s[1:] * np.conj(s[:-1])                 # phase change between symbols (DBPSK: 0 or pi)
@@ -182,11 +181,19 @@ def _dsss_burst(x, c, q, n, p0, sym, max_syms=20000):
     psdu = bits_to_bytes(psdu_bits)
     if not crc_ok(psdu):
         return None, end
-    qm = float(np.clip(np.mean(qv[:min(len(qv), h + 48)]), 1e-3, 0.999))
+    # SNR from the despread symbols of the preamble and header (their bits are now known): remove the data and
+    # frequency-offset phase, then signal = |mean|^2, noise = spread around it; per chip (22 MHz) = / 11
+    k_end = min(len(s), h + 48 + 1)
+    ph = np.concatenate([[0.0], np.cumsum(np.pi * bits[:k_end - 1] + theta)])
+    r = s[:k_end] * np.exp(-1j * ph)
+    seg_r = r[max(0, k_end - 160):k_end]
+    mu = np.mean(seg_r)
+    var = np.mean(np.abs(seg_r - mu) ** 2) + 1e-20
+    snr_db = 10 * np.log10(max(abs(mu) ** 2 / var / 11.0, 1e-3))
     start = int(pos[min(h + 1, len(pos) - 1)]) - 144 * sym          # the long preamble + header take 192 us
     seg = x[max(0, int(pos[0])):int(pos[-1]) + sym]
     level = 10 * np.log10(float(np.mean(np.abs(seg) ** 2)) + 1e-20)
-    return {"kind": "DSSS", "psdu": psdu, "start": start, "rate": rate, "snr_db": 10 * np.log10(qm / (1 - qm)),
+    return {"kind": "DSSS", "psdu": psdu, "start": start, "rate": rate, "snr_db": snr_db,
             "level_db": level, "cfo_hz": theta / (2 * np.pi * 1e-6)}, end
 
 
