@@ -139,7 +139,11 @@ def one_recording(args, dargs, freq_mhz, pcap, csvfh, n_rec):
         C.warn("recording failed")
         return 0
     t0 = getattr(dargs, "_capture_t", time.time()) + 0.010   # the radio's first 10 ms are dropped
-    cells = [c for c in L._decode_capture(dargs, freq_mhz, rate, x1, x2)
+    # identify the cells on the first 0.5 s only (enough to find them, their timing and identity; the heavy
+    # searching and interference cancellation then take a quarter of the time); every MIB is read from all of it
+    n_id = min(len(x1), int(rate * 0.5))
+    C.info("  finding the cells (first %.1f s of the recording)..." % (n_id / rate))
+    cells = [c for c in L._decode_capture(dargs, freq_mhz, rate, x1[:n_id], None if x2 is None else x2[:n_id])
              if (c.get("mib") or c.get("ident")) and c.get("start") is not None]
     if args.pci:
         cells = [c for c in cells if c["pci"] in args.pci]
