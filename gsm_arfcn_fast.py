@@ -490,6 +490,8 @@ def main():
     ap.add_argument("--bw", type=float, default=None,
                     help="analog filter bandwidth in Hz (default 2e6). Narrow it (e.g. 300e3) when a strong "
                          "neighbouring channel overloads the radio")
+    ap.add_argument("--scan", action="store_true",
+                    help="with one --arfcn: scan it once (cell identity, then stop) instead of tracking it")
     ap.add_argument("--dwell", type=float, default=2.5, help="scan: longest wait per channel in s (default 2.5)")
     ap.add_argument("--sync-secs", type=float, default=1.2,
                     help="scan: leave a channel after this long without GSM sync (default 1.2)")
@@ -511,11 +513,12 @@ def main():
     stopped = stop_other_scanners()
     if stopped:
         C.warn("stopped another scanner that was using the radio (pid %s)" % " ".join(map(str, stopped)))
-    PCAP[0] = pcap_out.open_from_args(args, "gsm_scan" if (args.band or len(args.arfcn) > 1) else "gsm_track")
+    PCAP[0] = pcap_out.open_from_args(args, "gsm_scan" if (args.band or len(args.arfcn) > 1 or args.scan)
+                                     else "gsm_track")
     try:
         if args.band:
             return scan(args, BANDS[args.band])
-        if len(args.arfcn) == 1:
+        if len(args.arfcn) == 1 and not args.scan:
             return track(args, args.arfcn[0])
         return scan(args, args.arfcn)
     finally:
