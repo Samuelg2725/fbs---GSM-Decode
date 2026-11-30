@@ -46,15 +46,15 @@ class PcapWriter(object):
     Packets are kept until flush() (or close()), then written sorted by their on-air time: decoding finishes
     cell by cell, so without this a later-decoded cell's earlier messages would appear after later ones."""
 
-    def __init__(self, path, buffered=True):
+    def __init__(self, path, buffered=True, linktype=1):
         self.path = os.path.expanduser(path)
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         self.fh = open(self.path, "wb")
         # Section Header Block (byte order magic, version 1.0, section length unknown)
         shb = struct.pack("<IHHq", 0x1A2B3C4D, 1, 0, -1)
         self.fh.write(struct.pack("<II", 0x0A0D0D0A, 12 + len(shb)) + shb + struct.pack("<I", 12 + len(shb)))
-        # Interface Description Block: Ethernet, timestamps in microseconds (the default)
-        idb = struct.pack("<HHI", 1, 0, 65535)
+        # Interface Description Block: Ethernet (or e.g. 127 = 802.11 with radiotap), timestamps in microseconds
+        idb = struct.pack("<HHI", linktype, 0, 65535)
         self.fh.write(struct.pack("<II", 1, 12 + len(idb)) + idb + struct.pack("<I", 12 + len(idb)))
         self.fh.flush()
         self.count = 0
@@ -74,6 +74,26 @@ class PcapWriter(object):
             self.pending.append((ts, len(self.pending) + self.count, frame, text))
             if not self.buffered or len(self.pending) >= 2000:
                 self._write_pending()
+
+    def raw(self, frame, ts=None, comment=None):
+        """A packet as it is (its format given by the file's link type)."""
+        ts = time.time() if ts is None else ts
+        text = utc_text(ts) + (" | " + comment if comment else "")
+        with self.lock:
+            self.pending.append((ts, len(self.pending) + self.count, bytes(frame), text))
+            if not self.buffered or len(self.pending) >= 2000:
+                self._write_pending()
+
+    def wifi(self, psdu, ts=None, freq_mhz=0, rate_mbps=0, ofdm=True, snr_db=None, comment=None):
+        """An 802.11 frame (with its FCS) behind a radiotap header: Wireshark shows the channel, rate and SNR
+        and decodes the frame (beacon: network name, security, ...). Needs linktype=127."""
+        present = (1 << 1) | (1 << 2) | (1 << 3) | (1 << 12)       # flags, rate, channel, dB antenna signal
+        chflags = (0x0080 if freq_mhz < 3000 else 0x0100) | (0x0040 if ofdm else 0x0020)
+        snr = 0 if snr_db is None else int(max(0, min(255, round(snr_db))))
+        body = struct.pack("<BB", 0x10, int(round(rate_mbps * 2)) & 0xff)        # 0x10: the frame ends in its FCS
+        body += struct.pack("<HH", int(freq_mhz) & 0xffff, chflags) + struct.pack("<B", snr)
+        hdr = struct.pack("<BBHI", 0, 0, 8 + len(body), present) + body
+        self.raw(hdr + bytes(psdu), ts, comment)
 
     def _write_pending(self):
         for ts, _n, frame, text in sorted(self.pending, key=lambda p: (p[0], p[1])):

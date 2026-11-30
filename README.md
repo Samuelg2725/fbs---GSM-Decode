@@ -345,3 +345,23 @@ the cell. A full search for new cells runs every 5th recording (`--full-every N`
 
 Output: ~/field/lte_mib_stream.csv and ~/field/pcap/lte_mib_<earfcn>_<time>.pcapng (every MIB at its exact time).
 Build the helper with the srsRAN patch (setup step 3: `make ... mib_stream`).
+
+## Wi-Fi access points: `wifi_decode.py`
+
+    python3 wifi_decode.py                      # UK 2.4 GHz (ch 1-13) + 5 GHz channels, one sweep
+    python3 wifi_decode.py --loop --dual        # keep sweeping, both antennas (Ctrl-C to stop)
+    python3 wifi_decode.py --bands 2.4          # one band (2.4, 5, or 6 = the first 6 GHz channels)
+    python3 wifi_decode.py --channels 1 6 11    # only these channels
+    python3 wifi_decode.py --selftest           # check the decoders on made-up signals (no radio)
+
+Every access point broadcasts a beacon about 10 times a second, unencrypted: network name, MAC address (BSSID),
+channel, security (Open / WEP / WPA / WPA2 / WPA3 / Enterprise), country, supported standards (b/g/n/ac/ax)
+and often its make and model (WPS). Each channel is recorded for 0.25 s and searched for 802.11b frames
+(1-2 Mbps, used by nearly all 2.4 GHz beacons) and 802.11a/g frames (6-54 Mbps, every 5 GHz beacon). Only
+beacons and probe responses whose checksum is correct are kept; network traffic is not decoded (encrypted, and
+illegal to intercept). The radio is kept open between channels (`--radio cli` to use bladeRF-cli instead).
+
+Output: a NEW line per access point, a table per sweep, ~/field/wifi_aps.csv, and
+~/field/pcap/wifi_<time>.pcapng (802.11 + radiotap: Wireshark shows channel, rate, SNR and decodes every beacon;
+the packet comment gives the UTC time). The 2750 MHz low-pass filter blocks 5 GHz - use an unfiltered antenna.
+Files: `wifi_decode.py` (sweep, tables), `wifi_phy.py` (the 802.11b and 802.11a/g receivers, beacon parsing).
