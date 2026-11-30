@@ -279,8 +279,11 @@ def show(cells, sdr, neigh=()):
                    c["level"]])
         t.show("GSM cells the modem decoded: %d" % len(gsm))
     if todo:
-        C.info("Cells the SDR has not decoded yet - look for exactly these:")
-        print("  python3 lte_decode.py %s --only --loop" % " ".join(cells_arg(todo)), flush=True)
+        earfcns = sorted({c["freq"] for c in todo})
+        C.info("Cells the SDR has not decoded yet: %s - run the SDR on their EARFCN(s):" % ", ".join(
+            "%d:%d" % (c["freq"], c["pci"]) for c in todo))
+        print("  LD_LIBRARY_PATH=/usr/local/lib python3 lte_decode.py --earfcn %s --dual --loop" %
+              " ".join(map(str, earfcns)), flush=True)
     return todo
 
 
