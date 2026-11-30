@@ -325,7 +325,7 @@ updating the repository run the rebuild command there). How it decodes:
 ## Every MIB with its exact time: `lte_mib_stream.py`
 
     python3 lte_mib_stream.py --earfcn 1363                  # every cell on the carrier, 1 s = 100 MIBs each
-    python3 lte_mib_stream.py --earfcn 1363 --pci 21 199 --secs 2 --loop --dual
+    python3 lte_mib_stream.py --earfcn 6225 --loop --dual    # keep going until Ctrl-C
 
 Finds every cell on the EARFCN (lte_decode.py's decoder, Cell ID once from SIB1), lines each cell up on its own
 frame timing and demodulates the MIB of every 10 ms frame on its own (srsRAN PBCH via the `mib_stream` helper,
@@ -334,5 +334,9 @@ no combining across frames). Each MIB is printed with its time to the microsecon
 sample (65 ns at 15.36 Msps) and the absolute time is as good as the Pi's clock (NTP, a few ms). A cell under a
 stronger one is read again with the others removed (interference cancellation) when MIBs are missed. The table
 per recording gives MIBs decoded per cell and each cell's frame timing relative to the first.
+With `--loop`, the first recording finds the cells with the full decoder. After that, only the known cells' frame
+timing is found again from their sync signals, which is quicker and works when a single MIB is too weak to find
+the cell. A full search for new cells runs every 5th recording (`--full-every N`).
+
 Output: ~/field/lte_mib_stream.csv and ~/field/pcap/lte_mib_<earfcn>_<time>.pcapng (every MIB at its exact time).
 Build the helper with the srsRAN patch (setup step 3: `make ... mib_stream`).

@@ -144,17 +144,39 @@ def one_recording(args, dargs, freq_mhz, pcap, csvfh, n_rec):
     # identify the cells on the first 0.5 s only (enough to find them, their timing and identity; the heavy
     # searching and interference cancellation then take a quarter of the time); every MIB is read from all of it
     n_id = min(len(x1), int(rate * 0.5))
-    C.status("  recording %d: finding the cells and where their frames start..." % n_rec)
-    import contextlib
-    import io
-    quiet = io.StringIO()
-    with (contextlib.nullcontext() if args.verbose else contextlib.redirect_stdout(quiet)):
-        found = L._decode_capture(dargs, freq_mhz, rate, x1[:n_id], None if x2 is None else x2[:n_id])
-    C.clear_status()
-    cells = [c for c in found if (c.get("mib") or c.get("ident")) and c.get("start") is not None]
-    missed = [c for c in found if c not in cells and c.get("pci") is not None]
-    if missed and not args.verbose:
-        C.info("  also heard but no MIB: %s" % ", ".join("PCI %d" % c["pci"] for c in missed))
+    known = args._known                                  # cells identified in earlier recordings (pci -> cell)
+    cells = []
+    if known and (n_rec - 1) % args.full_every:
+        # quick path: the cells are known (width, antennas, identity) - only their frame timing is needed, from
+        # their sync signals (reliable even when a single MIB would not decode); no full decode
+        C.status("  recording %d: finding the frame timing of %s..." % (n_rec, ", ".join("PCI %d" % p for p in known)))
+        for pci, k in known.items():
+            start = None
+            for x in ([x1] if x2 is None else [x1, x2]):
+                al = L.align_wide(x[:n_id], rate, pci, float(k.get("offset") or 0.0))
+                if al is not None:
+                    start = n_id - len(al)
+                    break
+            if start is not None:
+                cells.append(dict(k, start=start))
+        C.clear_status()
+    if not cells:
+        C.status("  recording %d: finding the cells and where their frames start..." % n_rec)
+        import contextlib
+        import io
+        quiet = io.StringIO()
+        with (contextlib.nullcontext() if args.verbose else contextlib.redirect_stdout(quiet)):
+            found = L._decode_capture(dargs, freq_mhz, rate, x1[:n_id], None if x2 is None else x2[:n_id])
+        C.clear_status()
+        cells = [c for c in found if (c.get("mib") or c.get("ident")) and c.get("start") is not None]
+        missed = [c for c in found if c not in cells and c.get("pci") is not None]
+        if missed and not args.verbose:
+            C.info("  also heard but no MIB: %s" % ", ".join("PCI %d" % c["pci"] for c in missed))
+        for c in cells:
+            old = known.get(c["pci"], {})
+            known[c["pci"]] = {"pci": c["pci"], "mib": c.get("mib") or old.get("mib"),
+                               "ports": c.get("ports") or old.get("ports"), "ident": c.get("ident") or old.get("ident"),
+                               "offset": c.get("offset"), "mib_hex": c.get("mib_hex"), "strength": c.get("strength")}
     if args.pci:
         cells = [c for c in cells if c["pci"] in args.pci]
     if not cells:
@@ -235,6 +257,9 @@ def main():
     ap.add_argument("--no-cancel", action="store_true",
                     help="read each cell's MIBs without first removing the other cells (faster, fewer MIBs)")
     ap.add_argument("--show-missed", action="store_true", help="also a line for frames whose MIB did not decode")
+    ap.add_argument("--full-every", type=int, default=5,
+                    help="--loop: full search for new cells every N recordings (default 5); in between only the "
+                         "known cells' frame timing is found again (quicker, works on weaker recordings)")
     ap.add_argument("--verbose", action="store_true",
                     help="show the cell finding step in full (the normal decoder's output) and the recording levels")
     pcap_out.add_args(ap)
@@ -255,6 +280,7 @@ def main():
     except Exception as e:
         C.warn("could not keep the radio open (%s) - using bladeRF-cli" % e)
     dargs = decoder_args(args)
+    args._known = {}
     pcap = pcap_out.open_from_args(args, "lte_mib_%d" % args.earfcn)
     os.makedirs(os.path.dirname(CSV), exist_ok=True)
     new = not os.path.exists(CSV)
