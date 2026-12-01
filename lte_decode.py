@@ -129,6 +129,8 @@ UK_EARFCN = [
     76, 223, 347,                                    # band 1  2100 MHz
     2850, 3179, 3350,                                # band 7  2600 MHz
     9360,                                            # band 28  700 MHz: Three
+    1228, 1761, 1791,                                # band 3  more 1800 MHz carriers (from neighbour lists)
+    39250, 39448, 39075, 38475,                      # TDD 2.3-2.6 GHz (bands 38/40, from neighbour lists)
 ]
 
 
