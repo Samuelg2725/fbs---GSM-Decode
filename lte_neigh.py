@@ -113,13 +113,21 @@ def ranges(nums):
 
 def text(neigh, own_earfcn=None):
     """One readable line."""
+    return " | ".join(parts(neigh)) or "none listed"
+
+
+def parts(neigh):
+    """The neighbour list as short pieces (one per kind, long LTE lists split), for tables."""
     parts = []
     if neigh["intra"]:
         parts.append("same EARFCN: PCI %s" % ", ".join(map(str, sorted(neigh["intra"]))))
     if neigh["inter"]:
-        parts.append("LTE EARFCN " + ", ".join(
-            "%d%s" % (e, (" (PCI %s)" % ", ".join(map(str, sorted(p)))) if p else "")
-            for e, p in sorted(neigh["inter"].items())))
+        bare = [str(e) for e, p in sorted(neigh["inter"].items()) if not p]
+        if bare:
+            parts.append("LTE EARFCN " + ", ".join(bare))
+        for e, p in sorted(neigh["inter"].items()):
+            if p:
+                parts.append("LTE EARFCN %d: PCI %s" % (e, ", ".join(map(str, sorted(p)))))
     if neigh["utra"]:
         parts.append("3G UARFCN %s" % ", ".join(map(str, sorted(neigh["utra"]))))
     if neigh["geran"]:
@@ -128,4 +136,4 @@ def text(neigh, own_earfcn=None):
         parts.append("5G NR-ARFCN %s" % ", ".join(map(str, sorted(neigh["nr"]))))
     if neigh["intra_black"]:
         parts.append("black-listed PCI %s" % ", ".join(map(str, sorted(neigh["intra_black"]))))
-    return " | ".join(parts) or "none listed"
+    return parts

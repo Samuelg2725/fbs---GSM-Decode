@@ -1536,43 +1536,64 @@ def summary(rows, t_all):
 
 def neighbour_report(rows):
     """--neighbours: each decoded cell's neighbour list, then a check across all of them - cells the network lists
-    that were not decoded, and decoded cells that no other decoded cell lists."""
+    that were not decoded, and decoded cells that no other cell of their operator lists."""
     import lte_neigh
     have = [r for r in rows if r.get("ident") and r.get("neigh")]
     if not have:
         C.info("no neighbour lists decoded (SIB4/5/6/7 need a stronger signal than SIB1)")
         return
-    t = C.Table(["EARFCN", "PCI", "Cell ID", "Operator", "SIBs", "Neighbours"],
+    t = C.Table(["EARFCN", "PCI", "Cell ID", "Operator", "Lists", "Neighbours"],
                 align={"EARFCN": "right", "PCI": "right", "Cell ID": "right"})
-    listed = {}                                  # (earfcn, pci) -> cells that list it
+    listed = {}                                  # (earfcn, pci or None) -> {(earfcn, pci) of the cells listing it}
     for r in have:
-        x, nb = r["ident"], r["neigh"]
-        t.add([r["earfcn"], r["pci"], x["cell_id"], C.op_cell(x["operator"]), "/".join(sorted(nb["sibs"])),
-               lte_neigh.text(nb)])
+        x, nb, me = r["ident"], r["neigh"], (r["earfcn"], r["pci"])
+        parts = lte_neigh.parts(nb)
+        sibs = "/".join(sorted(nb["sibs"], key=lambda v: int(v[3:])))
+        for i, part in enumerate(parts or ["none listed"]):
+            first = i == 0
+            t.add([r["earfcn"] if first else "", r["pci"] if first else "", x["cell_id"] if first else "",
+                   C.op_cell(x["operator"]) if first else "", sibs if first else "", part])
         for p in nb["intra"]:
-            listed.setdefault((r["earfcn"], p), set()).add(r["pci"])
+            listed.setdefault((r["earfcn"], p), set()).add(me)
+        listed.setdefault((r["earfcn"], None), set()).add(me)       # its own EARFCN is known to its operator
         for e, ps in nb["inter"].items():
-            listed.setdefault((e, None), set()).add(r["pci"])
+            listed.setdefault((e, None), set()).add(me)
             for p in ps:
-                listed.setdefault((e, p), set()).add(r["pci"])
-    t.show("Neighbour lists (what each cell tells phones about the cells around it)")
+                listed.setdefault((e, p), set()).add(me)
+    t.show("Neighbour lists - what each cell tells phones about the cells around it")
     decoded = {(r["earfcn"], r["pci"]) for r in rows if r.get("ident")}
     scanned = {r["earfcn"] for r in rows}
-    missing = sorted(k for k in listed if k[1] is not None and k not in decoded)
+    missing = {}
+    for k in listed:
+        if k[1] is not None and k not in decoded:
+            missing.setdefault(k[0], []).append(k[1])
     if missing:
-        C.info("  listed by the network but not decoded here: " + ", ".join(
-            "EARFCN %d PCI %d" % k + ("" if k[0] in scanned else " (EARFCN not scanned)") for k in missing))
-    other_earfcns = sorted({k[0] for k in listed if k[1] is None and k[0] not in scanned})
-    if other_earfcns:
-        C.info("  EARFCNs the network lists that were not scanned: %s" % ", ".join(map(str, other_earfcns)))
-    if len(have) >= 2:
-        def listed_by_others(r):
-            e, p = r["earfcn"], r["pci"]
-            return (listed.get((e, p), set()) - {p}) or (listed.get((e, None), set()) - {p})
-        alone = [r for r in rows if r.get("ident") and not listed_by_others(r)]
-        if alone:
-            C.warn("  decoded but on no other cell's neighbour list (and its EARFCN listed by none): " + ", ".join(
-                "EARFCN %d PCI %d (Cell ID %d)" % (r["earfcn"], r["pci"], r["ident"]["cell_id"]) for r in alone))
+        C.info("  cells the network lists that were not decoded here (weak, or further away):")
+        for e in sorted(missing):
+            C.info("    EARFCN %-6d PCI %s%s" % (e, ", ".join(map(str, sorted(missing[e]))),
+                                                "" if e in scanned else "   (EARFCN not scanned)"))
+    other = sorted({k[0] for k in listed if k[1] is None and k[0] not in scanned})
+    if other:
+        C.info("  EARFCNs the network lists that were not scanned: %s" % ", ".join(map(str, other)))
+        C.info("    to try them:  python3 lte_decode.py --earfcn %s --dual" % " ".join(map(str, other)))
+    nr = sorted(set().union(*(r["neigh"]["nr"] for r in have)))
+    if nr:
+        C.info("  5G channels the network lists (NR-ARFCN): %s" % ", ".join(map(str, nr)))
+    # a real cell is listed by the other cells of its operator; one that none of them lists stands out
+    by_op = {}
+    for r in have:
+        by_op.setdefault(r["ident"].get("operator"), []).append(r)
+    for r in rows:
+        if not r.get("ident"):
+            continue
+        me = (r["earfcn"], r["pci"])
+        peers = [q for q in by_op.get(r["ident"].get("operator"), []) if (q["earfcn"], q["pci"]) != me]
+        if not peers:
+            continue                             # no other cell of its operator decoded: nothing to check against
+        listers = (listed.get(me, set()) | listed.get((r["earfcn"], None), set())) - {me}
+        if not listers & {(q["earfcn"], q["pci"]) for q in peers}:
+            C.warn("  EARFCN %d PCI %d (Cell ID %d, %s) is on none of its operator's other cells' lists" % (
+                r["earfcn"], r["pci"], r["ident"]["cell_id"], r["ident"].get("operator")))
     import csv
     path = os.path.expanduser("~/field/lte_neighbours.csv")
     os.makedirs(os.path.dirname(path), exist_ok=True)
