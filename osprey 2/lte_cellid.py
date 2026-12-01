@@ -760,8 +760,9 @@ def _refine_wide(samples, guess: int, reference, nfft: int) -> int:
     return best_at
 
 
-def _locate_wide(samples, pci: int, nfft: int):
-    """Subframe-0 start at the capture's own sample rate."""
+def _locate_wide(samples, pci: int, nfft: int, tdd: bool = False):
+    """Subframe-0 start at the capture's own sample rate. tdd: a TDD cell (PSS in symbol 2 of subframe 1/6,
+    SSS in the last symbol of subframe 0/5) instead of FDD (both at the end of slot 0 of subframe 0/5)."""
     from lte_sync import _pss_freq
     nid2 = int(pci) % 3
     nid1 = int(pci) // 3
@@ -775,9 +776,13 @@ def _locate_wide(samples, pci: int, nfft: int):
     fft_len = 1 << (size - 1).bit_length()
     corr = np.fft.ifft(np.fft.fft(samples, fft_len) * np.conj(np.fft.fft(template, fft_len)))
     mag = np.abs(corr[:len(samples)])
-    pss_at = _useful_wide(6, nfft)
-    gap = nfft + _cp_wide(6, nfft)
     sub = _subframe_wide(nfft)
+    if tdd:
+        pss_at = sub + _useful_wide(2, nfft)
+        gap = pss_at - _useful_wide(13, nfft)
+    else:
+        pss_at = _useful_wide(6, nfft)
+        gap = nfft + _cp_wide(6, nfft)
     frame = 10 * sub
     seen = []
     for peak in np.argsort(mag)[::-1][:8]:

@@ -53,6 +53,13 @@ ALLSI_CALL = "if ((sf_idx == 5 && (sfn % 2) == 0) || mch_table[sf_idx] == 1 || s
 ALLSI_COMBINE_OLD = "if (prog_args.rnti == SRSRAN_SIRNTI && srsran_sib1_combining_enabled()) {"
 ALLSI_COMBINE_NEW = ("if (prog_args.rnti == SRSRAN_SIRNTI && srsran_sib1_combining_enabled() && sf_idx == 5 &&\n"
                      "                    (sfn % 2) == 0) {")
+# TDD cells: in file mode pdsch_ue always assumes FDD; with SRSRAN_TDD=1 it uses TDD (with -G / -T for the
+# uplink/downlink and special subframe configuration)
+TDD_ANCHOR = "cell.nof_prb         = prog_args.file_nof_prb;"
+TDD_CALL = TDD_ANCHOR + """
+    if (getenv("SRSRAN_TDD") && getenv("SRSRAN_TDD")[0] == '1') {
+      cell.frame_type = SRSRAN_TDD; /* TDD cell (file mode) */
+    }"""
 PHICH_CALL = PHICH_ANCHOR + """
               {
                 /* file mode: use the PHICH settings the MIB reports (srsRAN starts from a fixed guess) */
@@ -123,6 +130,15 @@ def main():
         print("patched %s (all system information, SRSRAN_ALL_SI=1)" % pdsch)
     else:
         print("pdsch_ue.c already reads all system information")
+    # sixth hook: TDD cells
+    if "TDD cell (file mode)" not in text:
+        if TDD_ANCHOR not in text:
+            sys.exit("pdsch_ue.c has no file-mode cell setup to hook")
+        text = text.replace(TDD_ANCHOR, TDD_CALL, 1)
+        pdsch.write_text(text)
+        print("patched %s (TDD cells, SRSRAN_TDD=1)" % pdsch)
+    else:
+        print("pdsch_ue.c already handles TDD cells")
     # third hook: apply the MIB's PHICH settings
     if "use the PHICH settings the MIB reports" not in text:
         text = text.replace(PHICH_ANCHOR, PHICH_CALL, 1)

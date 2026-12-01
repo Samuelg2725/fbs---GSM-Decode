@@ -65,10 +65,10 @@ def confirm_sss_fast(samples, mag, anchor, offset_hz, nid2):
         if score > best_pss:
             best_pss, best_delta = score, delta
     R0, R1 = _refs(nid2)
-    best_nid1, best_sss = 0, -1.0
+    best_nid1, best_sss, best_gap = 0, -1.0, S.SYMBOL
     origin = times[0]
     slots = [int(round((t - origin) / float(S._PERIOD))) % 2 for t in times]
-    for gap in (S.SYMBOL, S._EXT_GAP):
+    for gap in (S.SYMBOL, S._EXT_GAP, getattr(S, "_TDD_GAP", S.SYMBOL)):
         for delta in (best_delta - 1, best_delta, best_delta + 1):
             seqs, ok = _seqs(samples, [t - gap + delta for t in times], offset_hz)
             par = np.array(slots)[ok]
@@ -87,7 +87,9 @@ def confirm_sss_fast(samples, mag, anchor, offset_hz, nid2):
             flat = sc.reshape(-1)                        # nid1-major, swap-minor = the original loop order
             k = int(np.argmax(flat))
             if flat[k] > best_sss:
-                best_sss, best_nid1 = float(flat[k]), k // 2
+                best_sss, best_nid1, best_gap = float(flat[k]), k // 2, gap
+    if hasattr(S, "LAST_TDD"):
+        S.LAST_TDD[0] = best_gap == getattr(S, "_TDD_GAP", None)
     return best_nid1, float(best_sss), float(best_pss)
 
 

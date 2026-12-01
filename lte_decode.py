@@ -456,7 +456,8 @@ def search_cells(samples, rate, args):
             if pci in have:
                 continue
             have.add(pci)
-            hits.append({"pci": pci, "pss_ratio": ratio, "sss_score": score, "offset_hz": offset, "weak": True})
+            hits.append({"pci": pci, "pss_ratio": ratio, "sss_score": score, "offset_hz": offset, "weak": True,
+                         "tdd": S.LAST_TDD[0]})
     hits.sort(key=lambda h: h["pss_ratio"], reverse=True)
     report = dict(report)
     report["hits"] = hits
@@ -478,15 +479,15 @@ def derotate(samples, cfo_hz, rate):
     return out
 
 
-def align_wide(samples, rate, pci, cfo_hz):
+def align_wide(samples, rate, pci, cfo_hz, tdd=False):
     """Start of subframe 0, found with the PSS/SSS at the capture's full rate (FFT size from the rate).
-    The first 40 ms are searched first (fast); the whole capture only if that fails."""
+    The first 40 ms are searched first (fast); the whole capture only if that fails. tdd: TDD sync positions."""
     from lte_cellid import _locate_wide
     corrected = derotate(samples, cfo_hz, rate)
     nfft = int(round(rate / 15000.0))
-    start = _locate_wide(corrected[:int(rate * 0.04)], pci, nfft)
+    start = _locate_wide(corrected[:int(rate * 0.04)], pci, nfft, tdd=bool(tdd))
     if start is None and len(corrected) > int(rate * 0.04):
-        start = _locate_wide(corrected, pci, nfft)
+        start = _locate_wide(corrected, pci, nfft, tdd=bool(tdd))
     if start is None:
         return None
     return np.asarray(corrected[start:], dtype=np.complex64)
@@ -595,7 +596,20 @@ def clean_leftovers():
                % (n, freed / 1e6))
 
 
-def run_pdsch(path, pci, n_prb, n_sf, timeout, ports=2, extra=(), mib_only=False):
+def run_pdsch_cell(path, pci, n_prb, n_sf, timeout, ports, extra, tdd):
+    """run_pdsch for an FDD cell, or for a TDD cell in TDD mode: its uplink/downlink configuration is only in its
+    SIB1 and changes where the control channel sits, so the usual ones are tried (2 first, common in the UK)."""
+    if not tdd:
+        return run_pdsch(path, pci, n_prb, n_sf, timeout, ports, extra)
+    text = ""
+    for cfg in (2, 1, 6, 0, 3, 4, 5):
+        text = run_pdsch(path, pci, n_prb, n_sf, timeout, ports, tuple(extra) + ("-G", str(cfg), "-T", "7"), tdd=True)
+        if SIB1_RE.search(text) or "Decoded MIB" not in text:
+            break
+    return text
+
+
+def run_pdsch(path, pci, n_prb, n_sf, timeout, ports=2, extra=(), mib_only=False, tdd=False):
     """srsRAN pdsch_ue on an aligned capture file; stopped as soon as it prints the SIB1 identity line
     (mib_only: as soon as it has decoded the MIB).
     ports: the cell's number of transmit antennas (1, 2 or 4) - in file mode srsRAN only tries this one."""
@@ -603,7 +617,13 @@ def run_pdsch(path, pci, n_prb, n_sf, timeout, ports=2, extra=(), mib_only=False
            "-n", str(n_sf)] + list(extra)
     if shutil.which("stdbuf"):
         cmd = ["stdbuf", "-oL", "-eL"] + cmd
-    env = dict(os.environ, SRSRAN_ALL_SI="1") if (NEIGH[0] and not mib_only) else None
+    env = None
+    if (NEIGH[0] and not mib_only) or tdd:
+        env = dict(os.environ)
+        if NEIGH[0] and not mib_only:
+            env["SRSRAN_ALL_SI"] = "1"
+        if tdd:
+            env["SRSRAN_TDD"] = "1"
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=_srsran_child, env=env)
     buf = b""
     deadline = time.time() + timeout
@@ -672,8 +692,9 @@ def _decode_cell_once(samples, rate, hit, args, freq_mhz, aligned=None):
     out = {"pci": pci, "strength": hit.get("pss_ratio", 0.0), "offset": float(hit.get("offset_hz") or 0.0),
            "mib": None, "mib_odd": False, "ident": None,
            "aligned": None}
+    out["tdd"] = bool(hit.get("tdd"))
     if aligned is None:
-        aligned = align_wide(samples, rate, pci, float(hit.get("offset_hz", 0.0)))
+        aligned = align_wide(samples, rate, pci, float(hit.get("offset_hz", 0.0)), tdd=out["tdd"])
     if aligned is None:
         cands = align_narrow(samples, rate, pci, float(hit.get("offset_hz", 0.0)), both=True)
         if cands and len(cands) > 1:
@@ -719,11 +740,11 @@ def _decode_cell_once(samples, rate, hit, args, freq_mhz, aligned=None):
                 small = path.with_name(path.stem + "_%d.cf32" % n_prb)
                 resample_poly(aligned, 1, int(round(k))).astype(np.complex64).tofile(small)
                 try:
-                    text = run_pdsch(small, pci, n_prb, n_sf, args.srsran_timeout, ports, extra)
+                    text = run_pdsch_cell(small, pci, n_prb, n_sf, args.srsran_timeout, ports, extra, out["tdd"])
                 finally:
                     small.unlink(missing_ok=True)
             else:
-                text = run_pdsch(path, pci, n_prb, n_sf, args.srsran_timeout, ports, extra)
+                text = run_pdsch_cell(path, pci, n_prb, n_sf, args.srsran_timeout, ports, extra, out["tdd"])
             C.clear_status()
             diag.update(diagnosis(text))
             for h in BCH_HEX_RE.findall(text):
@@ -1209,6 +1230,8 @@ def _decode_capture(args, freq_mhz, rate, x1, x2):
         else:
             r = decode_cell(x1, rate, h, args, freq_mhz)
         r["how"] = "weak-cell search" if h.get("weak") else ("RX2 only" if h.get("rx2_only") else "cell search")
+        if r.get("tdd"):
+            r["how"] += ", TDD"
         if r["ident"]:
             PPM.append(float(h.get("offset_hz", 0.0)) / (freq_mhz * 1e6))
         else:
@@ -1434,7 +1457,8 @@ def _after_cancelling(args, freq_mhz, rate, x1, x2, results, tried, show, rounds
     t0 = time.time()
     twin_tried = set()
     for rnd in range(rounds):
-        known = sorted([r for r in results if r.get("start") is not None and (r["ident"] or r["mib"])],
+        known = sorted([r for r in results if r.get("start") is not None and (r["ident"] or r["mib"])
+                        and not r.get("tdd")],
                        key=lambda r: -(r.get("strength") or 0))
         if not known:
             return results

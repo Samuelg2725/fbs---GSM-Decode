@@ -20,6 +20,10 @@ PSS_MIN_RATIO = 6.0
 SSS_MIN_SCORE = 0.55
 _PERIOD = 9600  # one PSS every 5 ms at 1.92 MHz
 _EXT_GAP = FFT_SIZE + 32  # extended cyclic prefix
+# TDD cells: the SSS is in the last symbol of subframe 0/5 and the PSS in symbol 2 of subframe 1/6, so the SSS is
+# 3 symbols before the PSS (128 + 138 + 137 + 9 samples between their useful parts at 1.92 MHz)
+_TDD_GAP = 412
+LAST_TDD = [False]        # set by _confirm_sss: the best SSS was found at the TDD spacing
 _COARSE_HZ = tuple(range(-50000, 50001, 5000))
 _FINE_HZ = tuple(range(-4000, 4001, 1000))
 
@@ -239,8 +243,9 @@ def _confirm_sss(samples: np.ndarray, mag: np.ndarray, anchor: int, offset_hz: f
 
     best_nid1 = 0
     best_sss = -1.0
+    best_gap = SYMBOL
     origin = times[0]
-    for gap in (SYMBOL, _EXT_GAP):
+    for gap in (SYMBOL, _EXT_GAP, _TDD_GAP):
         for delta in (best_delta - 1, best_delta, best_delta + 1):
             groups = ([], [])
             for at in times:
@@ -261,6 +266,8 @@ def _confirm_sss(samples: np.ndarray, mag: np.ndarray, anchor: int, offset_hz: f
                     if score > best_sss:
                         best_sss = score
                         best_nid1 = nid1
+                        best_gap = gap
+    LAST_TDD[0] = best_gap == _TDD_GAP
     return best_nid1, float(best_sss), float(best_pss)
 
 
@@ -353,6 +360,7 @@ def search_cell(samples: np.ndarray, max_cells: int = 6) -> dict:
                 "pss_seq": pss_seq,
                 "sss_score": score,
                 "offset_hz": offset,
+                "tdd": LAST_TDD[0],
             })
     hits.sort(key=lambda item: item["pss_ratio"], reverse=True)
     return {
