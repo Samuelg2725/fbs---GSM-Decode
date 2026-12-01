@@ -214,9 +214,19 @@ class Radio(object):
 
     def tune(self, freq):
         self.stop()
-        with C.quiet():
-            rx = Receiver(freq, self.args.gain, self.args.agc, self.args.bw)
-            rx.start()
+        self.n = getattr(self, "n", 0) + 1
+        if self.n % 100 == 0:                    # GNU Radio does not free old flowgraphs fully: recycle
+            self.close()
+        try:
+            with C.quiet():
+                rx = Receiver(freq, self.args.gain, self.args.agc, self.args.bw)
+                rx.start()
+        except Exception:                        # e.g. MemoryError after hundreds of channels: start afresh
+            self.close()
+            time.sleep(1)
+            with C.quiet():
+                rx = Receiver(freq, self.args.gain, self.args.agc, self.args.bw)
+                rx.start()
         self._old = self.rx
         self.rx = rx
         with C.quiet():
@@ -237,6 +247,8 @@ class Radio(object):
         with C.quiet():
             self.rx = None
             self._old = None
+        import gc
+        gc.collect()
 
 
 def downlink(arfcn):
@@ -315,9 +327,15 @@ def scan(args, channels):
     except KeyboardInterrupt:
         C.clear_status()
         print("")
+    except Exception as e:                       # never lose what was found
+        C.clear_status()
+        C.warn("scan stopped by an error (%s) - showing what was found" % e)
     finally:
         C.ignore_ctrl_c()
-        radio.close()
+        try:
+            radio.close()
+        except Exception:
+            pass
     t = C.Table(["ARFCN", "MHz", "Operator", "MCC-MNC", "LAC", "Cell ID", "Power", "Seen"],
                 align={"ARFCN": "right", "MHz": "right", "LAC": "right", "Cell ID": "right", "Power": "right",
                        "Seen": "right"})
