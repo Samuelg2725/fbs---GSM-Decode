@@ -453,7 +453,7 @@ def run_sdr(earfcn, pci, extra, quiet, gsm=False):
                 line = line.rstrip("\n")
                 plain = ANSI.sub("", line).strip()
                 # its end tables and pcap line repeat what the comparison shows: kept in the log only
-                if plain.startswith(("== LTE cells decoded", "== Not decoded", "== Cell list check",
+                if plain.startswith(("== LTE cells decoded", "== Not decoded", "== Cell list check", "== Neighbour lists",
                                      "== GSM cells found")):
                     tables = True
                 if plain.startswith("pass ") and " done" in plain:
