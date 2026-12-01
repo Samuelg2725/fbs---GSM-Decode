@@ -280,13 +280,24 @@ class GsmLoopJob(threading.Thread):
                 if c["rat"] != "GSM":
                     continue
                 old = self.cells.get(c["freq"])
-                c["seen"] = (old or {}).get("seen", 0) + 1
+                ident = (c["cell_id"], c["tac"], c["plmn"])
                 if old is None:
-                    new.append(c)
-                if old is None or c["level"] > old["level"]:
+                    c["seen"], c["ids"] = 1, {ident: 1}
                     self.cells[c["freq"]] = c
-                else:
-                    old["seen"] = c["seen"]
+                    new.append(c)
+                    continue
+                old["seen"] += 1
+                if ident not in old["ids"]:
+                    say("modem", C.c("!! ARFCN %d: this scan says Cell ID %d LAC %d %s, before: %s" % (
+                        c["freq"], c["cell_id"], c["tac"], M.operator(c["plmn"]), ", ".join(
+                            "Cell ID %d LAC %d %s" % (i[0], i[1], M.operator(i[2])) for i in old["ids"])),
+                        "red+bold"), "yellow")
+                old["ids"][ident] = old["ids"].get(ident, 0) + 1
+                # the identity reported most often is shown; the strongest level is kept
+                best = max(old["ids"], key=old["ids"].get)
+                old["cell_id"], old["tac"], old["plmn"] = best
+                if c["level"] > old["level"]:
+                    old["level"], old["bsic"] = c["level"], c["bsic"]
             say("modem", "GSM scan %d done in %.0f s: %d new cell%s%s - %d GSM cells so far" % (
                 self.scans, time.time() - t0, len(new), "" if len(new) == 1 else "s",
                 (" (ARFCN %s)" % ", ".join(str(c["freq"]) for c in sorted(new, key=lambda c: c["freq"])))
@@ -317,9 +328,15 @@ def gsm_all(fd, raw, quiet):
     for a in sorted(set(job.cells) | set(sdr)):
         m, r = job.cells.get(a), sdr.get(a)
         sid = int(r["cell_id"]) if r and r.get("cell_id") else None
-        if m and sid is not None:
+        multi = m is not None and len(m.get("ids", {})) > 1
+        if m and sid is not None and multi and any(i[0] == sid and i[1] == int(r["lac"]) for i in m["ids"]):
+            res = ("same as the SDR; modem also reported %s" % ", ".join(
+                "%d/%d (%dx)" % (i[0], i[1], n) for i, n in m["ids"].items() if i[0] != sid), "yellow")
+        elif m and sid is not None:
             res = ("both, same", "green") if (m["cell_id"] == sid and m["tac"] == int(r["lac"])) else \
                 ("DIFFERENT Cell ID / LAC", "red+bold")
+        elif multi:
+            res = ("modem only - %d different identities reported" % len(m["ids"]), "red+bold")
         elif m:
             res = ("modem only", "yellow")
         else:

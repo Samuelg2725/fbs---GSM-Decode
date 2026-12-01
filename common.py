@@ -45,6 +45,11 @@ def status(text):
             print(c(text.strip(), "grey"), flush=True)
         return
     if sys.stdout.isatty():
+        # never wider than the terminal: a wrapped line cannot be cleared and the next line would overlap it
+        import shutil
+        width = max(20, shutil.get_terminal_size((100, 24)).columns - 1)
+        if len(text) > width:
+            text = text[:width - 3] + "..."
         sys.stdout.write("\r\x1b[K" + c(text, "grey"))
         sys.stdout.flush()
         _STATUS[0] = True
