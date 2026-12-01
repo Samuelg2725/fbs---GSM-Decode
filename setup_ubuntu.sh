@@ -21,7 +21,21 @@ sudo apt-get install -y git build-essential cmake pkg-config wget usbutils \
 
 step "2/6 GNU Radio and gr-gsm (GSM decoding)"
 sudo apt-get install -y gnuradio gr-osmosdr || echo "!! GNU Radio packages failed - GSM tools will not work"
-sudo apt-get install -y gr-gsm || echo "!! gr-gsm is not packaged for this Ubuntu - GSM tools need it built from source"
+if ! python3 -c "from gnuradio import gsm" 2>/dev/null; then
+    sudo apt-get install -y gr-gsm 2>/dev/null || true
+fi
+if ! python3 -c "from gnuradio import gsm" 2>/dev/null; then
+    # not packaged for newer Ubuntu: build the GNU Radio 3.10 port from source
+    sudo apt-get install -y gnuradio-dev libosmocore-dev python3-pybind11 liborc-0.4-dev libvolk-dev doxygen \
+        || echo "!! packages for building gr-gsm failed"
+    rm -rf /tmp/gr-gsm-src && git clone --depth 1 https://github.com/bkerler/gr-gsm.git /tmp/gr-gsm-src \
+        && mkdir -p /tmp/gr-gsm-src/build && cd /tmp/gr-gsm-src/build && cmake .. >/dev/null \
+        && make -j"$JOBS" && sudo make install && sudo ldconfig || echo "!! gr-gsm build failed - GSM tools will not work"
+    cd "$REPO"
+    python3 -c "from gnuradio import gsm" 2>/dev/null || \
+        grep -q "dist-packages" "$HOME/.bashrc" || \
+        echo 'export PYTHONPATH=/usr/local/lib/python3/dist-packages:$PYTHONPATH' >> "$HOME/.bashrc"
+fi
 
 step "3/6 libbladeRF + bladeRF-cli (into /usr/local)"
 if [ ! -x /usr/local/bin/bladeRF-cli ]; then

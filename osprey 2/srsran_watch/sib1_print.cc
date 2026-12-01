@@ -63,6 +63,20 @@ extern "C" void srsran_sib1_print(const uint8_t* payload, uint32_t nbits)
   if (msg.msg.type() != asn1::rrc::bcch_dl_sch_msg_type_c::types::c1) {
     return;
   }
+  if (msg.msg.c1().type() == asn1::rrc::bcch_dl_sch_msg_type_c::c1_c_::types::sys_info) {
+    /* SIB2..SIB24 (neighbour lists in SIB4/5/6/7/24): the whole message as one line of JSON */
+    asn1::json_writer j;
+    msg.to_json(j);
+    std::string js = j.to_string();
+    for (auto& ch : js) {
+      if (ch == '\n' || ch == '\r') {
+        ch = ' ';
+      }
+    }
+    fprintf(stderr, "\nSI-JSON %s\n", js.c_str());
+    fflush(stderr);
+    return;
+  }
   if (msg.msg.c1().type() != asn1::rrc::bcch_dl_sch_msg_type_c::c1_c_::types::sib_type1) {
     return;
   }
@@ -341,4 +355,16 @@ extern "C" int srsran_sib1_decode(srsran_ue_dl_t*     q,
     pdsch_n = PDSCH_MAX_COMBINE; /* start afresh after a success */
   }
   return 1;
+}
+
+
+/* SRSRAN_ALL_SI=1: decode SI-RNTI in every subframe, for the other system information messages */
+extern "C" int srsran_all_si(void)
+{
+  static int v = -1;
+  if (v < 0) {
+    const char* e = getenv("SRSRAN_ALL_SI");
+    v = (e != NULL && e[0] == '1') ? 1 : 0;
+  }
+  return v;
 }

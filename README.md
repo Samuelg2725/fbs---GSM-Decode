@@ -369,3 +369,19 @@ the IEEE list: `sudo apt install ieee-data`, part of setup_ubuntu.sh; random MAC
 phone hotspots), reveals hidden network names when a probe response is heard, and warns when one network name
 is used by access points with different security.
 Files: `wifi_decode.py` (sweep, tables), `wifi_phy.py` (the 802.11b and 802.11a/g receivers, beacon parsing).
+
+## LTE neighbour lists: `lte_decode.py --neighbours`
+
+    python3 lte_decode.py --uk --dual --neighbours
+
+Each cell also tells phones about the cells around it (system information SIB4: other cells on the same
+EARFCN; SIB5: other LTE EARFCNs and their PCIs; SIB6: 3G; SIB7: GSM ARFCNs; SIB24: 5G). With --neighbours every
+system information message is read (1.5 s recording per carrier), a "neighbours:" line is shown under each decoded
+cell, and at the end a table of every cell's lists plus a check: cells the network lists that were not decoded,
+EARFCNs it lists that were not scanned, and decoded cells that no other cell lists. Results:
+~/field/lte_neighbours.csv; the SIBs are in the pcap file too. Needs the srsRAN patch re-applied once:
+`python3 "osprey 2/srsran_watch/print_sib1.py" && cd ~/srsRAN_4G/build && make -j$(nproc) pdsch_ue`.
+GSM neighbour lists: `gsm_neigh.py` (System Information 2/2bis/2ter).
+
+`--save-failed` keeps the recording (0.5 s, both antennas) of a carrier where a cell was found but not decoded,
+in ~/field/failed/, with a .json of what was found - send these to work out why a cell fails.

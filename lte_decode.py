@@ -110,6 +110,7 @@ def _why_not(r):
         head = "SIB1 not decoded in this recording"
     return head + " (" + ", ".join(parts) + ")"
 LAST_PEAK = [0.0]
+NEIGH = [False]          # --neighbours: read every system information message (neighbour lists), not just SIB1
 PCAP = [None]            # pcap_out.PcapWriter for the decoded MIB / SIB messages, or None
 BCH_HEX_RE = re.compile(r"BCCH-BCH hex ([0-9a-f]{6})")
 DLSCH_HEX_RE = re.compile(r"BCCH-DL-SCH hex ([0-9a-f]+)")
@@ -602,7 +603,8 @@ def run_pdsch(path, pci, n_prb, n_sf, timeout, ports=2, extra=(), mib_only=False
            "-n", str(n_sf)] + list(extra)
     if shutil.which("stdbuf"):
         cmd = ["stdbuf", "-oL", "-eL"] + cmd
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=_srsran_child)
+    env = dict(os.environ, SRSRAN_ALL_SI="1") if (NEIGH[0] and not mib_only) else None
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=_srsran_child, env=env)
     buf = b""
     deadline = time.time() + timeout
     mib_at = None
@@ -620,8 +622,8 @@ def run_pdsch(path, pci, n_prb, n_sf, timeout, ports=2, extra=(), mib_only=False
                 break
             buf += chunk
             text = buf.decode(errors="replace")
-            if SIB1_RE.search(text):
-                break
+            if SIB1_RE.search(text) and not NEIGH[0]:
+                break                            # (--neighbours: read the whole recording for the other SIBs)
             if mib_only and "Decoded MIB" in text:
                 if BCH_HEX_RE.search(text):
                     break
@@ -728,6 +730,11 @@ def _decode_cell_once(samples, rate, hit, args, freq_mhz, aligned=None):
                 pdus.setdefault(("bch", h), None)
             for h in DLSCH_HEX_RE.findall(text):
                 pdus.setdefault(("dlsch", h), None)
+            if NEIGH[0]:
+                import lte_neigh
+                nb = lte_neigh.from_text(text, out.get("neigh"))
+                if nb is not None:
+                    out["neigh"] = nb
             m = SIB1DCI_RE.search(text)
             if m and "sib1_dci" not in out:
                 out["sib1_dci"] = dict(zip(("cfi", "L", "ncce", "riv", "mode", "nprb1a", "ngap", "mcs"),
@@ -743,6 +750,8 @@ def _decode_cell_once(samples, rate, hit, args, freq_mhz, aligned=None):
         known = KNOWN.get((getattr(args, "_earfcn_now", None), pci))
         if hit.get("fresh") or pci in getattr(args, "_twin_pcis", set()):
             known = None                         # two cells on this PCI: always decode in full
+        if known and NEIGH[0] and not known.get("neigh"):
+            known = None                         # --neighbours: read this cell's system information once in full
         if (known and not getattr(args, "always_decode", False)
                 and time.time() - known["time"] < 60 * getattr(args, "full_every", 10)
                 and abs(out["offset"] - known["offset"]) < 500):
@@ -773,6 +782,8 @@ def _decode_cell_once(samples, rate, hit, args, freq_mhz, aligned=None):
                 out["ports"], out["diag"] = ports, diag
                 out["mib_hex"] = next((h for kind, h in pdus if kind == "bch"), None)
                 out["sib1_hex"] = known.get("sib1_hex")
+                if known.get("neigh"):
+                    out["neigh"] = known["neigh"]
                 write_pcap(args, pci, rate, out, pdus)
                 out["status"] = "decoded"
                 return out
@@ -828,7 +839,7 @@ def _decode_cell_once(samples, rate, hit, args, freq_mhz, aligned=None):
         out["status"] = "decoded"
         KNOWN[(getattr(args, "_earfcn_now", None), pci)] = {
             "ident": out["ident"], "mib": out["mib"], "ports": ports, "sib1_hex": out["sib1_hex"],
-            "sib1_dci": out.get("sib1_dci"), "offset": out["offset"], "time": time.time(),
+            "sib1_dci": out.get("sib1_dci"), "offset": out["offset"], "time": time.time(), "neigh": out.get("neigh"),
             "when": time.strftime("%H:%M:%S")}
     elif out["mib"]:
         out["status"] = "MIB only (%s MHz), no SIB1" % BW_MHZ.get(out["mib"], "?")
@@ -1176,6 +1187,12 @@ def _decode_capture(args, freq_mhz, rate, x1, x2):
             line = "  PCI %-3d %s" % (r["pci"], C.c(r["status"], "yellow" if "MIB only" in r["status"] else "red"))
         note = ", " + r["note"] if r.get("note") else ""
         print(line + C.c("   [%s%s%s]" % (r["how"], note, ", " + r["rx"] if r.get("rx") else ""), "grey"), flush=True)
+        if NEIGH[0] and r["ident"]:
+            import lte_neigh
+            nb = r.get("neigh")
+            print(C.c("          neighbours (%s): %s" % ("/".join(sorted(nb["sibs"])) or "-", lte_neigh.text(nb))
+                      if nb else "          neighbours: no SIB4/5/6/7 decoded (weak, or the cell does not "
+                      "send them in this recording)", "cyan" if nb else "grey"), flush=True)
         if not r["ident"] and why_not(r):
             print(C.c("          why: " + why_not(r), "grey"), flush=True)
 
@@ -1517,6 +1534,69 @@ def summary(rows, t_all):
         f.show("Not decoded")
 
 
+def neighbour_report(rows):
+    """--neighbours: each decoded cell's neighbour list, then a check across all of them - cells the network lists
+    that were not decoded, and decoded cells that no other decoded cell lists."""
+    import lte_neigh
+    have = [r for r in rows if r.get("ident") and r.get("neigh")]
+    if not have:
+        C.info("no neighbour lists decoded (SIB4/5/6/7 need a stronger signal than SIB1)")
+        return
+    t = C.Table(["EARFCN", "PCI", "Cell ID", "Operator", "SIBs", "Neighbours"],
+                align={"EARFCN": "right", "PCI": "right", "Cell ID": "right"})
+    listed = {}                                  # (earfcn, pci) -> cells that list it
+    for r in have:
+        x, nb = r["ident"], r["neigh"]
+        t.add([r["earfcn"], r["pci"], x["cell_id"], C.op_cell(x["operator"]), "/".join(sorted(nb["sibs"])),
+               lte_neigh.text(nb)])
+        for p in nb["intra"]:
+            listed.setdefault((r["earfcn"], p), set()).add(r["pci"])
+        for e, ps in nb["inter"].items():
+            listed.setdefault((e, None), set()).add(r["pci"])
+            for p in ps:
+                listed.setdefault((e, p), set()).add(r["pci"])
+    t.show("Neighbour lists (what each cell tells phones about the cells around it)")
+    decoded = {(r["earfcn"], r["pci"]) for r in rows if r.get("ident")}
+    scanned = {r["earfcn"] for r in rows}
+    missing = sorted(k for k in listed if k[1] is not None and k not in decoded)
+    if missing:
+        C.info("  listed by the network but not decoded here: " + ", ".join(
+            "EARFCN %d PCI %d" % k + ("" if k[0] in scanned else " (EARFCN not scanned)") for k in missing))
+    other_earfcns = sorted({k[0] for k in listed if k[1] is None and k[0] not in scanned})
+    if other_earfcns:
+        C.info("  EARFCNs the network lists that were not scanned: %s" % ", ".join(map(str, other_earfcns)))
+    if len(have) >= 2:
+        def listed_by_others(r):
+            e, p = r["earfcn"], r["pci"]
+            return (listed.get((e, p), set()) - {p}) or (listed.get((e, None), set()) - {p})
+        alone = [r for r in rows if r.get("ident") and not listed_by_others(r)]
+        if alone:
+            C.warn("  decoded but on no other cell's neighbour list (and its EARFCN listed by none): " + ", ".join(
+                "EARFCN %d PCI %d (Cell ID %d)" % (r["earfcn"], r["pci"], r["ident"]["cell_id"]) for r in alone))
+    import csv
+    path = os.path.expanduser("~/field/lte_neighbours.csv")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    new = not os.path.exists(path)
+    with open(path, "a", newline="") as fh:
+        w = csv.writer(fh)
+        if new:
+            w.writerow(["utc", "earfcn", "pci", "cell_id", "kind", "target", "target_pci"])
+        for r in have:
+            nb, base = r["neigh"], [C.utc_iso(), r["earfcn"], r["pci"], r["ident"]["cell_id"]]
+            for p in sorted(nb["intra"]):
+                w.writerow(base + ["lte_same_earfcn", r["earfcn"], p])
+            for e, ps in sorted(nb["inter"].items()):
+                for p in (sorted(ps) or [""]):
+                    w.writerow(base + ["lte_earfcn", e, p])
+            for a in sorted(nb["geran"]):
+                w.writerow(base + ["gsm_arfcn", a, ""])
+            for u in sorted(nb["utra"]):
+                w.writerow(base + ["umts_uarfcn", u, ""])
+            for f in sorted(nb["nr"]):
+                w.writerow(base + ["nr_arfcn", f, ""])
+    C.info("  neighbour lists added to %s" % path)
+
+
 def phone_check(args, rows, passes=None):
     """Table of the cells given with --cells: decoded, found but not decoded, or not found."""
     cols = ["EARFCN", "PCI", "Result", "Operator", "Cell ID", "How"] + (["Decoded in"] if passes else [])
@@ -1606,6 +1686,9 @@ def main():
     ap.add_argument("--full-every", type=float, default=10,
                     help="--loop: a cell already identified only gets a quick MIB check; its SIB1 is decoded again "
                          "after this many minutes (default 10)")
+    ap.add_argument("--neighbours", action="store_true",
+                    help="also read each cell's neighbour lists (SIB4/5/6/7/24: the LTE, 3G, GSM and 5G channels and "
+                         "cells it tells phones about); records 1.5 s per carrier")
     ap.add_argument("--save-failed", action="store_true",
                     help="save the recording (0.5 s, both antennas) of a carrier where a cell was found but not "
                          "decoded, to ~/field/failed/ - for working out why")
@@ -1622,6 +1705,9 @@ def main():
     pcap_out.add_args(ap)
     ap.add_argument("--no-color", action="store_true", help="plain text output")
     args = ap.parse_args()
+    if getattr(args, "neighbours", False):
+        NEIGH[0] = True
+        args.secs = max(args.secs, 1.5)          # SIBs repeat every 80-640 ms
     if args.no_color:
         C.set_colour(False)
     if args.file:
@@ -1697,7 +1783,7 @@ def main():
     # one row per cell: its best result over all passes, and how many passes decoded it
     best = {}
     for r in rows:
-        key = (r.get("earfcn"), r.get("pci"))
+        key = (r.get("earfcn"), r.get("pci"), r.get("twin_of") is not None)
         old = best.get(key)
         r["decoded_passes"] = (old or {}).get("decoded_passes", 0) + (1 if r.get("ident") else 0)
         if old is None or (r.get("ident") and not old.get("ident")) or (not old.get("ident") and r.get("mib")):
@@ -1706,6 +1792,8 @@ def main():
             old["decoded_passes"] = r["decoded_passes"]
     rows_best = list(best.values())
     summary(rows_best, t_all)
+    if NEIGH[0]:
+        neighbour_report(rows_best)
     if args.targets:
         phone_check(args, rows_best, max(1, finished) if args.loop else None)
     pcap_out.report(PCAP[0])

@@ -45,6 +45,14 @@ COMBINE_CALL = """if (prog_args.rnti == SRSRAN_SIRNTI && srsran_sib1_combining_e
                 } else {
                   n = srsran_ue_dl_find_and_decode(&ue_dl, &dl_sf, &ue_dl_cfg, &pdsch_cfg, data, acks);
                 }"""
+# Neighbour lists: with SRSRAN_ALL_SI=1 in the environment, SI-RNTI is looked for in every subframe (the other
+# system information messages - SIB2..SIB24 - are sent in their own windows, not in SIB1's subframe 5)
+ALLSI_PROTO = "int srsran_all_si(void);\n"
+ALLSI_ANCHOR = "if ((sf_idx == 5 && (sfn % 2) == 0) || mch_table[sf_idx] == 1) {"
+ALLSI_CALL = "if ((sf_idx == 5 && (sfn % 2) == 0) || mch_table[sf_idx] == 1 || srsran_all_si()) {"
+ALLSI_COMBINE_OLD = "if (prog_args.rnti == SRSRAN_SIRNTI && srsran_sib1_combining_enabled()) {"
+ALLSI_COMBINE_NEW = ("if (prog_args.rnti == SRSRAN_SIRNTI && srsran_sib1_combining_enabled() && sf_idx == 5 &&\n"
+                     "                    (sfn % 2) == 0) {")
 PHICH_CALL = PHICH_ANCHOR + """
               {
                 /* file mode: use the PHICH settings the MIB reports (srsRAN starts from a fixed guess) */
@@ -104,6 +112,17 @@ def main():
         print("patched %s (SIB1 combining)" % pdsch)
     else:
         print("pdsch_ue.c already combines SIB1 repeats")
+    # fifth hook: every system information message (neighbour lists), when asked for
+    if "srsran_all_si" not in text:
+        if ALLSI_ANCHOR not in text or ALLSI_COMBINE_OLD not in text:
+            sys.exit("pdsch_ue.c has no SI subframe check to hook")
+        text = text.replace(ALLSI_ANCHOR, ALLSI_CALL, 1).replace(ALLSI_COMBINE_OLD, ALLSI_COMBINE_NEW, 1)
+        main_at = text.find("int main(")
+        text = text[:main_at] + ALLSI_PROTO + "\n" + text[main_at:]
+        pdsch.write_text(text)
+        print("patched %s (all system information, SRSRAN_ALL_SI=1)" % pdsch)
+    else:
+        print("pdsch_ue.c already reads all system information")
     # third hook: apply the MIB's PHICH settings
     if "use the PHICH settings the MIB reports" not in text:
         text = text.replace(PHICH_ANCHOR, PHICH_CALL, 1)
