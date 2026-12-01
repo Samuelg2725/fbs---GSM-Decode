@@ -110,6 +110,7 @@ def _why_not(r):
         head = "SIB1 not decoded in this recording"
     return head + " (" + ", ".join(parts) + ")"
 LAST_PEAK = [0.0]
+ASKED = {}               # frequency (MHz, 0.1) -> the EARFCN given for it
 NEIGH = [False]          # --neighbours: read every system information message (neighbour lists), not just SIB1
 PCAP = [None]            # pcap_out.PcapWriter for the decoded MIB / SIB messages, or None
 BCH_HEX_RE = re.compile(r"BCCH-BCH hex ([0-9a-f]{6})")
@@ -1064,6 +1065,11 @@ def remember_carrier(earfcn, width, gain, gain2=None):
 def decode_carrier(args, freq_mhz):
     """Everything for one carrier. Returns a list of result rows (decoded and not decoded)."""
     earfcn, band = mhz_to_earfcn(freq_mhz)
+    if ASKED.get(round(freq_mhz, 1)) not in (None, earfcn):
+        earfcn = ASKED[round(freq_mhz, 1)]
+        from cellular_resolver import lte_carrier
+        c = lte_carrier(earfcn)
+        band = getattr(c, "band", band)
     args._targets_now = list(getattr(args, "targets", {}).get(earfcn, []))
     args._earfcn_now = earfcn or 0
     C.heading("%.1f MHz   EARFCN %s   band %s" % (freq_mhz, earfcn if earfcn is not None else "?", band or "?"))
@@ -1801,6 +1807,7 @@ def main():
         if f is None:
             sys.exit("EARFCN %d is not an LTE downlink channel" % e)
         freqs.append(f)
+        ASKED[round(f, 1)] = e                   # overlapping bands (33/39 ...): keep the EARFCN asked for
     PCAP[0] = pcap_out.open_from_args(args, "lte")
     C.stop_on_first_ctrl_c()
     t_all, rows, passes, finished = time.time(), [], 0, 0
