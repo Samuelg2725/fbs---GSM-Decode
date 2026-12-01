@@ -1104,6 +1104,8 @@ def decode_carrier(args, freq_mhz):
                 break
             continue
         break
+    if getattr(args, "save_failed", False) and x1 is not None:
+        save_failed(args, freq_mhz, rate, x1, x2, [r for r in results if not r.get("ident")])
     widths = [r["mib"] for r in results if r.get("mib")]
     if widths and earfcn is not None:
         remember_carrier(earfcn, max(widths), args.gain_now, args.gain_now2 if args.dual else None)
@@ -1116,6 +1118,34 @@ def decode_carrier(args, freq_mhz):
     if PCAP[0] is not None:
         PCAP[0].flush()                          # this recording's messages, in on-air order
     return rows
+
+
+def save_failed(args, freq_mhz, rate, x1, x2, failed):
+    """--save-failed: the recording of a carrier with a cell that was found but not decoded, for working out why:
+    ~/field/failed/<earfcn>_<time>_rx1.cf32 (and _rx2), complex float32 at the recording's rate, plus a .json
+    with what was found (PCI, frame start, frequency offset, MIB, why it failed)."""
+    if not failed:
+        return
+    import json
+    folder = os.path.expanduser("~/field/failed")
+    os.makedirs(folder, exist_ok=True)
+    earfcn = getattr(args, "_earfcn_now", None)
+    stem = os.path.join(folder, "%s_%s" % (earfcn if earfcn is not None else "%.1fMHz" % freq_mhz,
+                                           time.strftime("%Y%m%d_%H%M%S")))
+    n = min(len(x1), int(rate * getattr(args, "save_failed_secs", 0.5)))
+    for i, x in enumerate((x1, x2), 1):
+        if x is not None:
+            np.asarray(x[:n], np.complex64).tofile("%s_rx%d.cf32" % (stem, i))
+    info = {"earfcn": earfcn, "mhz": freq_mhz, "rate": rate, "secs": n / rate, "utc": C.utc_iso(),
+            "capture_t": getattr(args, "_capture_t", None), "gain": [args.gain_now, getattr(args, "gain_now2", None)],
+            "cells": [{"pci": r.get("pci"), "status": r.get("status"), "why": why_not(r), "start": r.get("start"),
+                       "offset_hz": r.get("offset"), "mib_prb": r.get("mib"), "ports": r.get("ports"),
+                       "mib_hex": r.get("mib_hex")} for r in failed if r.get("pci") is not None]}
+    with open(stem + ".json", "w") as fh:
+        json.dump(info, fh, indent=1, default=str)
+    C.info("  recording saved for the cell(s) not decoded (PCI %s): %s_rx*.cf32 (%.0f MB)" % (
+        ", ".join(str(c["pci"]) for c in info["cells"]) or "-", stem,
+        n * 8 * (2 if x2 is not None else 1) / 1e6))
 
 
 def _decode_capture(args, freq_mhz, rate, x1, x2):
@@ -1576,6 +1606,9 @@ def main():
     ap.add_argument("--full-every", type=float, default=10,
                     help="--loop: a cell already identified only gets a quick MIB check; its SIB1 is decoded again "
                          "after this many minutes (default 10)")
+    ap.add_argument("--save-failed", action="store_true",
+                    help="save the recording (0.5 s, both antennas) of a carrier where a cell was found but not "
+                         "decoded, to ~/field/failed/ - for working out why")
     ap.add_argument("--always-decode", action="store_true",
                     help="--loop: decode SIB1 of every cell on every pass (the old behaviour, to measure how "
                          "reliably each cell decodes)")
