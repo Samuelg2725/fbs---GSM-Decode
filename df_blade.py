@@ -538,6 +538,10 @@ def run_cell_gated(args):
                         tgt[0]["crs_re"] = crs["n_re"]
                         tgt[0]["jitter"] = math.degrees((max(0.0, -2.0 * math.log(max(r, 1e-6)))) ** 0.5)
                         tgt[0]["navg"] = len(crs_hist)
+                        # phase difference sitting near +-180 deg = the source is near endfire (along the antenna
+                        # baseline) and the spacing is near the wrap limit, so readings flip to the mirror side
+                        # and no amount of averaging settles it. The cure is geometry, not maths.
+                        tgt[0]["near_wrap"] = abs(dphi) > 0.85 * math.pi
                     else:
                         crs_hist.clear()
                 for k, i in enumerate(tgt):
@@ -549,7 +553,9 @@ def run_cell_gated(args):
                     if i.get("crs_re"):
                         avg = ("  avg %d, jitter +-%.0f deg" % (i["navg"], i["jitter"])) if i.get("navg", 1) > 1 \
                             else ""
-                        extra = "  [CRS %d pilots]%s" % (i["crs_re"], avg)
+                        warn = C.c("  near endfire - reduce --spacing or rotate the antennas", "yellow") \
+                            if i.get("near_wrap") else ""
+                        extra = "  [CRS %d pilots]%s%s" % (i["crs_re"], avg, warn)
                     else:
                         extra = "  (strength %.0fx)" % i["strength"]
                     print("  %s  EARFCN %d PCI %d%s  bearing %s %s  confidence %.2f%s"
