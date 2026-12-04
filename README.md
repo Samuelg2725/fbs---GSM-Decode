@@ -417,6 +417,7 @@ lengths, spacing <= half a wavelength at the target.
     sudo python3 df_blade.py --nr-arfcn 628032 --spacing 0.04      # a 5G cell
     sudo python3 df_blade.py --mhz 942.6 --cal 0                   # point at a known source to find the cable offset
     sudo python3 df_blade.py --channel 6 --mac AA:BB:CC:DD:EE:FF --spacing 0.06   # MAC-GATED: only this device
+    sudo python3 df_blade.py --earfcn 6300 --pci 21 --spacing 0.18         # PCI-GATED: only this cell (flags a clone)
 
 Direction-find whatever the decoders found: a Wi-Fi AP by its MAC (with --mhz), or a cell by its channel number
 (--earfcn 4G, --arfcn 2G, --nr-arfcn/--gscn 5G). Every bearing in ~/field/df.csv is tagged with what it points at,
@@ -448,3 +449,8 @@ strongest one.
     sudo python3 wifi_watch.py --channel 6 --bssid aa:bb:cc:dd:ee:ff   # only one access point's devices
 
 Devices are logged to ~/field/wifi_watch.csv.
+
+PCI-gated cell DF (`--earfcn` + `--pci`): many towers share one EARFCN. This folds the target PCI's sync over
+5 ms and measures the bearing to ONLY that cell, separating towers on the same frequency. Two towers sharing the
+PCI (same frequency, different place) are reported as two bearings and flagged - the signature of a cloned / fake
+base station. Get the PCI from lte_decode.py. Two antennas required.

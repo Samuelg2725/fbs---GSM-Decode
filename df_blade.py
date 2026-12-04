@@ -14,7 +14,8 @@ pinpoint. Build/test it now; calibrate it when the antenna rig exists.
     sudo python3 df_blade.py --mhz 942.6 --spacing 0.16 --cal 0 # point at a known source to find the cable offset
     python3 df_blade.py --selftest                              # no radio: checks the maths
 
-    sudo python3 df_blade.py --channel 6 --mac 30:67:a1:a5:46:90 --spacing 0.06   # MAC-GATED: only this device
+    sudo python3 df_blade.py --channel 6 --mac 30:67:a1:a5:46:90 --spacing 0.06   # MAC-GATED: only this Wi-Fi device
+    sudo python3 df_blade.py --earfcn 6300 --pci 21 --spacing 0.18  # PCI-GATED: only this cell (flags a clone)
 
 Direction-find whatever the decoders found: give a Wi-Fi AP's MAC (with its --mhz), or a cell by its channel
 number (--earfcn 4G, --arfcn 2G, --nr-arfcn / --gscn 5G). Every bearing in the CSV is tagged with what it is.
@@ -23,6 +24,11 @@ MAC-gated Wi-Fi DF (--channel + --mac): instead of pointing at a frequency and m
 this decodes the channel and measures the bearing ONLY from the bursts your target MAC transmits, so it ignores
 every other device sharing that channel. You learn the MAC from wifi_watch.py / wifi_decode.py first. Two
 antennas required; 802.11a/g (OFDM) bursts only (802.11b beacons are not gated).
+
+PCI-gated cell DF (--earfcn + --pci): many towers share one EARFCN. This folds the target PCI's sync (PSS/SSS)
+over 5 ms and measures the bearing ONLY from that cell, separating towers on the same frequency. If TWO towers
+share the PCI (same frequency, same PCI, different place), it reports a bearing for each and flags it - that is
+the signature of a cloned / fake base station. Get the PCI from lte_decode.py first. Two antennas required.
 
 Antennas:
   * two matched antennas, one on RX1 and one on RX2, the SAME length of the SAME cable to each (any difference
@@ -244,6 +250,182 @@ def _ofdm_frame_samples(psdu, mbps):
     return 400 + nsym * 80
 
 
+LTE_FS = 1920000.0               # LTE sync sample rate (central 1.08 MHz carries PSS/SSS)
+
+
+def _cell_instances(x1l, x2l, pci, offset_hz, spacing, freq_hz, cal_phase, max_inst=3):
+    """At LTE rate, fold the target PCI's PSS over 5 ms on both antennas. Each distinct timing peak is one
+    physical cell on that PCI+frequency (a clone transmits from elsewhere -> a second peak at a different time
+    AND a different bearing). Returns a list of {phase, pci, bearing, coh, strength} strongest first."""
+    import lte_sync as S
+    nid2 = pci % 3
+    tpl = S.pss_time(nid2)
+    tpl = tpl / np.linalg.norm(tpl)
+    corr = []
+    for y in (x1l, x2l):
+        y = np.asarray(y, dtype=np.complex128)
+        if offset_hz:
+            y = y * np.exp(-2j * np.pi * offset_hz * np.arange(len(y)) / S.FS)
+        nf = 1 << (len(y) + len(tpl) - 2).bit_length()
+        cr = np.fft.ifft(np.fft.fft(y, nf) * np.conj(np.fft.fft(tpl, nf)))[:len(y)]
+        corr.append(cr)
+    per = min(len(c) // S._PERIOD for c in corr)
+    if per < 2:
+        return []
+    folds = [(np.abs(c[:per * S._PERIOD]) ** 2).reshape(per, S._PERIOD).sum(axis=0) for c in corr]
+    prof = folds[0] + folds[1]
+    med = float(np.median(prof)) + 1e-20
+    lam = C_LIGHT / freq_hz
+    work = prof.copy()
+    out = []
+    for _ in range(max_inst):
+        p = int(np.argmax(work))
+        if work[p] < 3.0 * med:
+            break
+        idx = np.arange(p, per * S._PERIOD, S._PERIOD)
+        c0, c1 = corr[0][idx], corr[1][idx]
+        cross = np.vdot(c0, c1)                       # conj(c0).c1 : spatial phase between the two antennas
+        denom = (np.vdot(c0, c0).real * np.vdot(c1, c1).real) ** 0.5 + 1e-20
+        coh = float(abs(cross) / denom)
+        dphi = math.atan2(cross.imag, cross.real) - cal_phase
+        dphi = (dphi + math.pi) % (2 * math.pi) - math.pi
+        s = max(-1.0, min(1.0, dphi * lam / (2 * math.pi * spacing)))
+        det_pci = None
+        try:
+            nid1, score, pss_seq = S._confirm_sss(np.asarray(x1l, dtype=np.complex128), np.abs(corr[0]), p,
+                                                  offset_hz, nid2)
+            if score > 0:
+                det_pci = 3 * nid1 + nid2
+        except Exception:                            # noqa: BLE001
+            det_pci = None
+        out.append({"phase": p, "pci": det_pci, "bearing": math.degrees(math.asin(s)), "coh": coh,
+                    "strength": float(prof[p] / med)})
+        lo, hi = max(0, p - 40), min(S._PERIOD, p + 40)
+        work[lo:hi] = 0                              # blank this cell so the next loop finds a different one
+    return out
+
+
+def run_cell_gated(args):
+    """PCI-gated LTE DF: a bearing to ONE cell tower (by PCI) on a given EARFCN, separating towers that share the
+    frequency - and flagging two towers that share the PCI (a possible clone / fake base station)."""
+    import lte_sync as S
+    from lte_pci_search import resample_to_lte
+    freq_mhz = L.earfcn_to_mhz(args.earfcn)
+    if not freq_mhz:
+        C.warn("could not turn EARFCN %d into a frequency" % args.earfcn)
+        return 2
+    freq_hz = freq_mhz * 1e6
+    lam = C_LIGHT / freq_hz
+    pci = args.pci
+    if args.spacing > lam / 2 * 1.02:
+        C.warn("antenna spacing %.0f mm is more than half a wavelength (%.0f mm) at %.0f MHz - bearings will be "
+               "ambiguous. Move the antennas closer." % (args.spacing * 1000, lam / 2 * 1000, freq_mhz))
+    C.info("PCI-gated DF: bearing to EARFCN %d PCI %d (%.1f MHz), separating towers on this frequency. Ctrl-C to "
+           "stop." % (args.earfcn, pci, freq_mhz))
+    try:
+        L.RADIO[0] = L.LibRadio(True)
+    except Exception as e:                           # noqa: BLE001
+        C.warn("keeping the radio open failed (%s) - using bladeRF-cli (slower)" % e)
+        L.RADIO[0] = None
+    csv = None
+    if args.csv:
+        path = os.path.expanduser(args.csv)
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        new = not os.path.exists(path)
+        csv = open(path, "a")
+        if new:
+            csv.write("utc,target,mhz,bearing_deg,confidence,dphi_rad\n")
+    offset_hz = [0.0]
+    try:
+        while True:
+            raw = L.capture_raw(freq_hz, LTE_FS, max(args.secs, 0.2), args.gain, True, args.gain)
+            if raw is None:
+                time.sleep(0.2)
+                continue
+            x1 = resample_to_lte(L._to_iq(raw, 0), LTE_FS)
+            x2 = resample_to_lte(L._to_iq(raw, 2), LTE_FS)
+            try:
+                res = S.search_cell(x1)
+                if res["hits"]:
+                    offset_hz[0] = res["best_offset_hz"]
+            except Exception:                        # noqa: BLE001
+                pass
+            inst = _cell_instances(x1, x2, pci, offset_hz[0], args.spacing, freq_hz, args.cal_phase)
+            tgt = [i for i in inst if i["pci"] in (pci, None)]
+            C.clear_status()
+            if not tgt:
+                seen = ", ".join("PCI %s" % i["pci"] for i in inst[:4]) or "none"
+                C.status("  %s  EARFCN %d PCI %d: not seen (strongest here: %s)"
+                         % (C.now_stamp(), args.earfcn, pci, seen))
+            else:
+                for k, i in enumerate(tgt):
+                    col = "green" if i["coh"] > 0.6 else ("yellow" if i["coh"] > 0.3 else "grey")
+                    tag = "" if len(tgt) == 1 else (" #%d" % (k + 1))
+                    print("  %s  EARFCN %d PCI %d%s  bearing %s %s  confidence %.2f  (strength %.0fx)"
+                          % (C.now_stamp(), args.earfcn, pci, tag,
+                             C.c("%+5.1f deg" % i["bearing"], col + "+bold"), _dial(i["bearing"]), i["coh"],
+                             i["strength"]), flush=True)
+                    if csv:
+                        csv.write("%s,LTE EARFCN %d PCI %d%s,%.3f,%.2f,%.3f,\n"
+                                  % (C.utc_iso(), args.earfcn, pci, tag, freq_mhz, i["bearing"], i["coh"]))
+                        csv.flush()
+                if len(tgt) >= 2:
+                    C.warn("  PCI %d seen from %d DIFFERENT directions on the same frequency - possible cloned / "
+                           "fake cell (a real cell is one tower = one bearing)" % (pci, len(tgt)))
+    except KeyboardInterrupt:
+        C.clear_status()
+        print("")
+    finally:
+        C.ignore_ctrl_c()
+        if L.RADIO[0] is not None:
+            try:
+                L.RADIO[0].close()
+            except Exception:
+                pass
+            L.RADIO[0] = None
+        if csv:
+            csv.close()
+    return 0
+
+
+def cell_gated_selftest():
+    """Two towers on the SAME EARFCN and SAME PCI (a clone) at different timings and bearings. The gate must
+    report two instances at the two angles - the fake-cell giveaway."""
+    import lte_sync as S
+    rng = np.random.default_rng(9)
+    pci = 21
+    freq = 806e6
+    sp = 0.18
+    lam = C_LIGHT / freq
+    angA, angB = 22.0, -34.0
+    dphiA = 2 * math.pi * sp * math.sin(math.radians(angA)) / lam
+    dphiB = 2 * math.pi * sp * math.sin(math.radians(angB)) / lam
+    P = S._PERIOD
+    nper = 40
+    n = nper * P
+    blk = S.synthesize_pair(pci, 0, 2 * S.SYMBOL + S.CP).astype(np.complex128)
+    lb = len(blk)
+    nv = 0.05
+    x1 = (rng.standard_normal(n) + 1j * rng.standard_normal(n)).astype(np.complex128) * nv
+    x2 = (rng.standard_normal(n) + 1j * rng.standard_normal(n)).astype(np.complex128) * nv
+    for m in range(nper):
+        for amp, dphi, o in ((1.0, dphiA, 1000), (0.6, dphiB, 5000)):
+            pos = m * P + o
+            if pos + lb <= n:
+                x1[pos:pos + lb] += amp * blk
+                x2[pos:pos + lb] += amp * blk * np.exp(1j * dphi)
+    inst = _cell_instances(x1, x2, pci, 0.0, sp, freq, 0.0)
+    tgt = [i for i in inst if i["pci"] in (pci, None)]
+    got = sorted(i["bearing"] for i in tgt)
+    ok = len(tgt) >= 2 and any(abs(b - angA) < 6 for b in got) and any(abs(b - angB) < 6 for b in got)
+    for i in sorted(tgt, key=lambda d: -d["strength"]):
+        print("  PCI %s  bearing %+.1f deg  coh %.2f  strength %.0fx" % (i["pci"], i["bearing"], i["coh"],
+                                                                         i["strength"]))
+    print("  (true bearings: %+.0f and %+.0f, same PCI %d = clone)" % (angA, angB, pci))
+    print("cell-gated self-test %s" % ("passed" if ok else "FAILED"))
+    return 0 if ok else 1
+
+
 def gated_selftest():
     """Two devices on one channel at different angles. The gate must lock to the target and ignore the decoy."""
     import numpy as _np
@@ -410,6 +592,8 @@ def main():
     ap.add_argument("--nr-arfcn", dest="nr_arfcn", type=int, default=None,
                     help="5G NR cell by NR-ARFCN (as the neighbour lists give it)")
     ap.add_argument("--gscn", type=int, default=None, help="5G NR cell by GSCN (alternative to --nr-arfcn)")
+    ap.add_argument("--pci", type=int, default=None, help="with --earfcn: gate the bearing to ONLY this LTE cell "
+                    "(by PCI), separating towers that share the frequency and flagging a cloned PCI")
     ap.add_argument("--mac", default=None, help="Wi-Fi device MAC. With --channel: gate the bearing to ONLY this "
                     "device's bursts. With --mhz: just a label on the bearing")
     ap.add_argument("--channel", type=int, default=None, help="Wi-Fi channel for MAC-gated DF (needs --mac)")
@@ -431,10 +615,14 @@ def main():
     if args.selftest:
         rc = selftest()
         print("")
-        return gated_selftest() or rc
+        rc = gated_selftest() or rc
+        print("")
+        return cell_gated_selftest() or rc
     C.stop_on_first_ctrl_c()
     if args.channel is not None and args.mac:
         return run_wifi_gated(args)
+    if args.earfcn is not None and args.pci is not None:
+        return run_cell_gated(args)
     return run(args)
 
 
