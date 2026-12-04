@@ -33,6 +33,14 @@ import wifi_decode as WD
 CSV = os.path.expanduser("~/field/wifi_watch.csv")
 
 
+def is_group(mac):
+    """A multicast or broadcast MAC (01:00:5e..., 33:33..., ff:ff...): a destination, never a real radio."""
+    try:
+        return bool(int(mac[:2], 16) & 0x01)
+    except (ValueError, IndexError):
+        return False
+
+
 def is_ap_subtype(s):
     return s in ("beacon", "assoc-resp", "probe-resp")
 
@@ -78,9 +86,9 @@ class Watch(object):
                 d["ap"] += 1
             elif is_client_subtype(st) or (hdr["tods"] and not hdr["fromds"]):
                 d["client"] += 1
-        if rx and rx != "ff:ff:ff:ff:ff:ff":
+        if rx and not is_group(rx):                  # multicast / broadcast are destinations, not devices
             self._d(rx)["rx"] += 1
-        if tx and rx:
+        if tx and rx and not is_group(rx):
             k = (tx, rx)
             lk = self.link.get(k)
             if lk is None:
@@ -126,7 +134,7 @@ class Watch(object):
             cv = float(np.std(gaps) / mean) if mean > 0 else 9.9
             # a client talking to an access point (its traffic goes to the AP), regular, not broadcast
             to_ap = lk["tods"] or (rx in self.ssid) or (rx in [b for d in self.dev.values() for b in d["bssid"]])
-            if cv <= max_cv and 0.02 <= mean <= 10.0 and rx != "ff:ff:ff:ff:ff:ff":
+            if cv <= max_cv and 0.02 <= mean <= 10.0 and not is_group(rx):
                 out.append({"tx": tx, "rx": rx, "n": len(ts), "interval": mean, "cv": cv, "to_ap": to_ap,
                             "subtypes": lk["subtypes"]})
         out.sort(key=lambda r: (not r["to_ap"], r["cv"]))
@@ -166,6 +174,10 @@ def show(w, args, header):
     rows = sorted(w.dev.values(), key=lambda d: -(d["tx"] + d["rx"]))
     if args.bssid:
         rows = [d for d in rows if args.bssid in d["bssid"] or d["mac"] == args.bssid]
+    if args.device:
+        dv = args.device.lower()
+        talks = {k[1] for k in w.link if k[0] == dv} | {k[0] for k in w.link if k[1] == dv}
+        rows = [d for d in rows if d["mac"] == dv or d["mac"] in talks]
     t = C.Table(["MAC", "role", "who", "sent", "recv", "SNR", "on network"],
                 align={"sent": "right", "recv": "right", "SNR": "right"})
     for d in rows[:40]:
@@ -194,6 +206,13 @@ def show_keepalives(w, args):
     freq = WD.ch_freq(args.band, args.channel)
     half = 299792458.0 / (freq * 1e6) / 2
     C.info("to direction-find %s, run:" % best["tx"])
+    print("    sudo python3 df_blade.py --mhz %d --spacing %.3f" % (freq, round(half, 3)))
+
+
+def df_hint(args):
+    freq = WD.ch_freq(args.band, args.channel)
+    half = 299792458.0 / (freq * 1e6) / 2
+    C.info("to direction-find this device (%s on channel %d), run:" % (args.device, args.channel))
     print("    sudo python3 df_blade.py --mhz %d --spacing %.3f" % (freq, round(half, 3)))
 
 
@@ -296,6 +315,8 @@ def run(args):
                 pass
             L.RADIO[0] = None
     show(w, args, "channel %d - final" % args.channel)
+    if args.device:
+        df_hint(args)
     show_keepalives(w, args)
     write_csv(w)
     C.info("devices saved to %s" % CSV)
@@ -308,6 +329,7 @@ def main():
     ap.add_argument("--channel", type=int, help="channel number to camp on")
     ap.add_argument("--band", choices=("2.4", "5", "6"), default="2.4", help="band of --channel (default 2.4)")
     ap.add_argument("--bssid", default=None, help="only show devices on this access point (MAC)")
+    ap.add_argument("--device", default=None, help="focus on one device (MAC): show only it and who it talks to")
     ap.add_argument("--secs", type=float, default=0.3, help="recording length per read in s (default 0.3)")
     ap.add_argument("--every", type=float, default=5.0, help="reprint the device table every N s (default 5)")
     ap.add_argument("--dual", action="store_true", help="use both antennas")
