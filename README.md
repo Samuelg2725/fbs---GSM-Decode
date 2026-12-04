@@ -416,6 +416,7 @@ lengths, spacing <= half a wavelength at the target.
     sudo python3 df_blade.py --arfcn 13 --spacing 0.16             # a 2G cell
     sudo python3 df_blade.py --nr-arfcn 628032 --spacing 0.04      # a 5G cell
     sudo python3 df_blade.py --mhz 942.6 --cal 0                   # point at a known source to find the cable offset
+    sudo python3 df_blade.py --channel 6 --mac AA:BB:CC:DD:EE:FF --spacing 0.06   # MAC-GATED: only this device
 
 Direction-find whatever the decoders found: a Wi-Fi AP by its MAC (with --mhz), or a cell by its channel number
 (--earfcn 4G, --arfcn 2G, --nr-arfcn/--gscn 5G). Every bearing in ~/field/df.csv is tagged with what it points at,

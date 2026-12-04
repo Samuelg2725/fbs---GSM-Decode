@@ -206,14 +206,16 @@ def show_keepalives(w, args):
     freq = WD.ch_freq(args.band, args.channel)
     half = 299792458.0 / (freq * 1e6) / 2
     C.info("to direction-find %s, run:" % best["tx"])
-    print("    sudo python3 df_blade.py --mhz %d --spacing %.3f --mac %s" % (freq, round(half, 3), best["tx"]))
+    print("    sudo python3 df_blade.py --channel %d --band %s --mac %s --spacing %.3f  # gated to this device"
+          % (args.channel, args.band, best["tx"], round(half, 3)))
 
 
 def df_hint(args):
     freq = WD.ch_freq(args.band, args.channel)
     half = 299792458.0 / (freq * 1e6) / 2
     C.info("to direction-find this device (%s on channel %d), run:" % (args.device, args.channel))
-    print("    sudo python3 df_blade.py --mhz %d --spacing %.3f --mac %s" % (freq, round(half, 3), args.device))
+    print("    sudo python3 df_blade.py --channel %d --band %s --mac %s --spacing %.3f  # gated to this device"
+          % (args.channel, args.band, args.device, round(half, 3)))
 
 
 def write_csv(w):

@@ -14,8 +14,15 @@ pinpoint. Build/test it now; calibrate it when the antenna rig exists.
     sudo python3 df_blade.py --mhz 942.6 --spacing 0.16 --cal 0 # point at a known source to find the cable offset
     python3 df_blade.py --selftest                              # no radio: checks the maths
 
+    sudo python3 df_blade.py --channel 6 --mac 30:67:a1:a5:46:90 --spacing 0.06   # MAC-GATED: only this device
+
 Direction-find whatever the decoders found: give a Wi-Fi AP's MAC (with its --mhz), or a cell by its channel
 number (--earfcn 4G, --arfcn 2G, --nr-arfcn / --gscn 5G). Every bearing in the CSV is tagged with what it is.
+
+MAC-gated Wi-Fi DF (--channel + --mac): instead of pointing at a frequency and measuring whatever is loudest,
+this decodes the channel and measures the bearing ONLY from the bursts your target MAC transmits, so it ignores
+every other device sharing that channel. You learn the MAC from wifi_watch.py / wifi_decode.py first. Two
+antennas required; 802.11a/g (OFDM) bursts only (802.11b beacons are not gated).
 
 Antennas:
   * two matched antennas, one on RX1 and one on RX2, the SAME length of the SAME cable to each (any difference
@@ -225,6 +232,175 @@ def _dial(deg):
     return "[" + "-" * i + "|" + "-" * (width - 1 - i) + "]"
 
 
+# ------------------------------------------------------- MAC-gated Wi-Fi DF (bearing to ONE device) ----
+NDBPS = {6: 24, 9: 36, 12: 48, 18: 72, 24: 96, 36: 144, 48: 192, 54: 216}
+WIFI_RATE = 20e6                 # capture at the OFDM rate so frame sample indices map straight onto the capture
+
+
+def _ofdm_frame_samples(psdu, mbps):
+    """How many 20 Msps samples an 802.11a/g frame spans: 400-sample preamble + 80 per OFDM data symbol."""
+    ndbps = NDBPS.get(int(mbps), 24)
+    nsym = max(1, -(-(16 + 8 * len(psdu) + 6) // ndbps))     # ceil
+    return 400 + nsym * 80
+
+
+def gated_selftest():
+    """Two devices on one channel at different angles. The gate must lock to the target and ignore the decoy."""
+    import numpy as _np
+    import wifi_phy as W
+    rng = _np.random.default_rng(5)
+    freq, sp = 2437e6, 0.06
+    lam = C_LIGHT / freq
+    target = "66:77:88:99:aa:bb"
+    decoy = "12:34:56:78:9a:bc"
+    ap = "aa:bb:cc:00:11:22"
+    tgt_ang, dec_ang = 28.0, -50.0
+    dphi_t = 2 * math.pi * sp * math.sin(math.radians(tgt_ang)) / lam
+    dphi_d = 2 * math.pi * sp * math.sin(math.radians(dec_ang)) / lam
+
+    def data_frame(src):
+        hdr = bytes([0x88, 0x41, 0, 0]) + bytes.fromhex(ap.replace(":", "")) + bytes.fromhex(src.replace(":", "")) \
+              + bytes.fromhex(ap.replace(":", "")) + bytes([0, 0])
+        return W.with_fcs(hdr + b"\x00" * 60)
+
+    n = int(0.05 * WIFI_RATE)
+    nv = 1e-4
+    x1 = ((rng.standard_normal(n) + 1j * rng.standard_normal(n)) * (nv / 2) ** 0.5).astype(_np.complex64)
+    x2 = x1.copy()
+    pos = int(0.002 * WIFI_RATE)
+    for src, dphi in [(target, dphi_t), (decoy, dphi_d), (target, dphi_t), (decoy, dphi_d), (target, dphi_t)]:
+        y = W.ofdm_tx(data_frame(src), 6).astype(_np.complex64)
+        y = y * (nv * 10 ** (25 / 10) / _np.mean(_np.abs(y) ** 2)) ** 0.5
+        if pos + len(y) > n:
+            break
+        x1[pos:pos + len(y)] += y
+        x2[pos:pos + len(y)] += y * _np.exp(1j * dphi)        # same signal, phase-shifted at antenna 2
+        pos += len(y) + int(0.002 * WIFI_RATE)
+    cross = p1 = p2 = 0j
+    nb = 0
+    for fr in W.ofdm_decode([x1, x2], W.OFDM_RATE, want=None):
+        psdu = fr.get("psdu")
+        if not psdu or not W.crc_ok(psdu):
+            continue
+        h = W.mac_header(psdu)
+        if h is None or h["tx"] != target:
+            continue
+        s = int(fr["start"])
+        e = min(len(x1), s + _ofdm_frame_samples(psdu, fr.get("rate", 6)))
+        cross += _np.vdot(x1[s:e], x2[s:e])
+        p1 += _np.vdot(x1[s:e], x1[s:e])
+        p2 += _np.vdot(x1[s:e], x1[s:e])
+        nb += 1
+    ok = False
+    if nb and abs(cross) > 0:
+        dphi = math.atan2(cross.imag, cross.real)
+        br = math.degrees(math.asin(max(-1.0, min(1.0, dphi * lam / (2 * math.pi * sp)))))
+        ok = nb >= 2 and abs(br - tgt_ang) < 5.0
+        print("  gated: %d bursts from target -> bearing %+.1f deg (true %+.0f, decoy at %+.0f ignored)  %s"
+              % (nb, br, tgt_ang, dec_ang, "ok" if ok else "FAIL"))
+    else:
+        print("  gated: no target bursts decoded - FAIL")
+    print("gated self-test %s" % ("passed" if ok else "FAILED"))
+    return 0 if ok else 1
+
+
+def run_wifi_gated(args):
+    """Bearing to ONE Wi-Fi device: capture the channel on both antennas, decode frames, and measure the phase
+    ONLY from the bursts sent by the target MAC - so other devices on the same channel are ignored. Needs two
+    antennas (RX1, RX2). 802.11a/g (OFDM) frames only; 802.11b beacons are not gated."""
+    import wifi_decode as WD
+    import wifi_phy as W
+    target = args.mac.lower()
+    freq = WD.ch_freq(args.band, args.channel)
+    freq_hz = freq * 1e6
+    lam = C_LIGHT / freq_hz
+    if args.spacing > lam / 2 * 1.02:
+        C.warn("antenna spacing %.0f mm is more than half a wavelength (%.0f mm) at %.0f MHz - bearings will be "
+               "ambiguous. Move the antennas closer." % (args.spacing * 1000, lam / 2 * 1000, freq))
+    C.info("MAC-gated DF: bearing to %s on %s GHz channel %d (%d MHz), ignoring other devices. Ctrl-C to stop."
+           % (target, args.band, args.channel, freq))
+    args._gain = {args.band: [args.gain, args.gain]}
+    args.dual = True
+    import lte_decode as L
+    try:
+        L.RADIO[0] = L.LibRadio(True)
+    except Exception as e:                           # noqa: BLE001
+        C.warn("keeping the radio open failed (%s) - using bladeRF-cli (slower)" % e)
+        L.RADIO[0] = None
+    csv = None
+    if args.csv:
+        path = os.path.expanduser(args.csv)
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        new = not os.path.exists(path)
+        csv = open(path, "a")
+        if new:
+            csv.write("utc,target,mhz,bearing_deg,confidence,dphi_rad\n")
+    cross = p1 = p2 = 0.0 + 0j
+    nburst = 0
+    label = "AP %s (gated)" % target
+    try:
+        while True:
+            xs, t0 = WD.capture(args, args.band, freq, WIFI_RATE)
+            if xs is None or len(xs) < 2:
+                time.sleep(0.2)
+                continue
+            x1, x2 = xs[0], xs[1]
+            n = min(len(x1), len(x2))
+            new_b = 0
+            for fr in W.ofdm_decode([x1, x2], W.OFDM_RATE, want=None):
+                psdu = fr.get("psdu")
+                if not psdu or not W.crc_ok(psdu):
+                    continue
+                hdr = W.mac_header(psdu)
+                if hdr is None or hdr["tx"] != target:
+                    continue
+                s = int(fr["start"])
+                e = min(n, s + _ofdm_frame_samples(psdu, fr.get("rate", 6)))
+                if e - s < 160:
+                    continue
+                seg1, seg2 = x1[s:e], x2[s:e]
+                c = np.vdot(seg1, seg2)                # conj(seg1).seg2 : phase of RX2 vs RX1 for this burst
+                cross += c
+                p1 += np.vdot(seg1, seg1)
+                p2 += np.vdot(seg2, seg2)
+                nburst += 1
+                new_b += 1
+            if nburst and abs(p1) > 0 and abs(p2) > 0:
+                dphi = math.atan2(cross.imag, cross.real) - args.cal_phase
+                dphi = (dphi + math.pi) % (2 * math.pi) - math.pi
+                coh = abs(cross) / (abs(p1) ** 0.5 * abs(p2) ** 0.5)
+                s = dphi * lam / (2 * math.pi * args.spacing)
+                s = max(-1.0, min(1.0, s))
+                br = math.degrees(math.asin(s))
+                col = "green" if coh > 0.6 else ("yellow" if coh > 0.3 else "grey")
+                C.status("  %s  %s  bearing %s %s  confidence %.2f  (%d bursts from this MAC)"
+                         % (C.now_stamp(), target, C.c("%+5.1f deg" % br, col + "+bold"), _dial(br), coh, nburst))
+                if csv:
+                    csv.write("%s,%s,%.3f,%.2f,%.3f,%.4f\n" % (C.utc_iso(), label, freq, br, coh, dphi))
+                    csv.flush()
+            else:
+                C.status("  %s  %s  no bursts from this MAC yet (%d OFDM frames seen from others) - "
+                         "is it active? 802.11b-only beacons are not gated" % (C.now_stamp(), target, 0))
+    except KeyboardInterrupt:
+        C.clear_status()
+        if nburst:
+            print("\nheard %d bursts from %s" % (nburst, target))
+        else:
+            print("\nno OFDM bursts from %s were heard - it may be idle, on another channel, or 802.11b-only"
+                  % target)
+    finally:
+        C.ignore_ctrl_c()
+        if L.RADIO[0] is not None:
+            try:
+                L.RADIO[0].close()
+            except Exception:
+                pass
+            L.RADIO[0] = None
+        if csv:
+            csv.close()
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description="Direction finding on the BladeRF's two coherent RX channels.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -234,7 +410,10 @@ def main():
     ap.add_argument("--nr-arfcn", dest="nr_arfcn", type=int, default=None,
                     help="5G NR cell by NR-ARFCN (as the neighbour lists give it)")
     ap.add_argument("--gscn", type=int, default=None, help="5G NR cell by GSCN (alternative to --nr-arfcn)")
-    ap.add_argument("--mac", default=None, help="label the bearing with the Wi-Fi access point's MAC (use with --mhz)")
+    ap.add_argument("--mac", default=None, help="Wi-Fi device MAC. With --channel: gate the bearing to ONLY this "
+                    "device's bursts. With --mhz: just a label on the bearing")
+    ap.add_argument("--channel", type=int, default=None, help="Wi-Fi channel for MAC-gated DF (needs --mac)")
+    ap.add_argument("--band", choices=("2.4", "5", "6"), default="2.4", help="band of --channel (default 2.4)")
     ap.add_argument("--label", default=None, help="free-text label recorded with every bearing")
     ap.add_argument("--spacing", type=float, default=0.06, help="antenna spacing in metres (default 0.06)")
     ap.add_argument("--gain", type=float, default=40.0, help="RX gain for both channels (default 40)")
@@ -250,8 +429,12 @@ def main():
     if args.no_color:
         C.set_colour(False)
     if args.selftest:
-        return selftest()
+        rc = selftest()
+        print("")
+        return gated_selftest() or rc
     C.stop_on_first_ctrl_c()
+    if args.channel is not None and args.mac:
+        return run_wifi_gated(args)
     return run(args)
 
 
