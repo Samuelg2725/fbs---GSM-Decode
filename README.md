@@ -402,3 +402,18 @@ Wi-Fi); the right one is picked automatically. Run without `--dual` (that would 
 Without `SDR=lime` the BladeRF is used exactly as before.
 Options: `LIME_ANT` (force LNAL, LNAH or LNAW), `LIME_ARGS` (e.g. serial=...), `LIME_GAIN_OFFSET` (dB).
 With sudo, keep the setting: `sudo SDR=lime python3 sync_check.py ...`
+
+## Direction finding (DF) - df_blade.py
+
+A separate tool (does not change the decoders). Holds ONE target frequency and compares the signal on the
+BladeRF's two coherent channels (RX1, RX2) to give a BEARING to the transmitter, with a confidence. It gives an
+angle, not a position: cross bearings from two spots, or move, to pinpoint. Two matched antennas, equal cable
+lengths, spacing <= half a wavelength at the target.
+
+    python3 df_blade.py --selftest                       # check the maths, no radio
+    sudo python3 df_blade.py --mhz 2437 --spacing 0.06   # Wi-Fi ch 6, antennas 6 cm apart
+    sudo python3 df_blade.py --earfcn 1617 --spacing 0.19
+    sudo python3 df_blade.py --mhz 942.6 --cal 0         # point at a known-bearing source to find cable offset
+
+Then feed the offset back with `--cal-phase <rad>`. One baseline can't tell front from back or mirror left/right;
+moving or a third antenna resolves it. Bearings are logged to ~/field/df.csv.
