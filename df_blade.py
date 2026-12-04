@@ -406,8 +406,18 @@ def run_cell_gated(args):
     if args.spacing > lam / 2 * 1.02:
         C.warn("antenna spacing %.0f mm is more than half a wavelength (%.0f mm) at %.0f MHz - bearings will be "
                "ambiguous. Move the antennas closer." % (args.spacing * 1000, lam / 2 * 1000, freq_mhz))
-    C.info("PCI-gated DF: bearing to EARFCN %d PCI %d (%.1f MHz), separating towers on this frequency. Ctrl-C to "
-           "stop." % (args.earfcn, pci, freq_mhz))
+    fp = getattr(args, "_fp", None)
+    who = ""
+    if fp:
+        import df_target
+        bits = []
+        if fp.get("cell_id") is not None:
+            bits.append("Cell ID %s" % fp["cell_id"])
+        if fp.get("operator"):
+            bits.append(fp["operator"])
+        who = (" [%s]" % " ".join(bits)) if bits else ""
+    C.info("PCI-gated DF: bearing to EARFCN %d PCI %d%s (%.1f MHz), separating towers on this frequency. Ctrl-C "
+           "to stop." % (args.earfcn, pci, who, freq_mhz))
     try:
         L.RADIO[0] = L.LibRadio(True)
     except Exception as e:                           # noqa: BLE001
@@ -422,6 +432,8 @@ def run_cell_gated(args):
         if new:
             csv.write("utc,target,mhz,bearing_deg,confidence,dphi_rad\n")
     offset_hz = [0.0]
+    if fp and fp.get("cfo_hz") is not None:
+        offset_hz[0] = float(fp["cfo_hz"])           # seed the lock from the decoder's measured frequency error
     try:
         locked = [False]
         misses = [0]
@@ -486,8 +498,9 @@ def run_cell_gated(args):
                                   % (C.utc_iso(), args.earfcn, pci, tag, freq_mhz, i["bearing"], i["coh"]))
                         csv.flush()
                 if len(tgt) >= 2:
+                    of = (" of %s" % who.strip(" []")) if who else ""
                     C.warn("  PCI %d seen from %d DIFFERENT directions on the same frequency - possible cloned / "
-                           "fake cell (a real cell is one tower = one bearing)" % (pci, len(tgt)))
+                           "fake cell%s (a real cell is one tower = one bearing)" % (pci, len(tgt), of))
     except KeyboardInterrupt:
         C.clear_status()
         print("")
@@ -754,6 +767,10 @@ def main():
     ap.add_argument("--cal", type=float, default=None, metavar="DEG",
                     help="calibrate: point the array at a source of known bearing DEG and read the offset")
     ap.add_argument("--csv", default="~/field/df.csv", help="append bearings to this CSV (default ~/field/df.csv)")
+    ap.add_argument("--target", default=None, metavar="FILE",
+                    help="point at a cell the decoder handed over: read its fingerprint (EARFCN, PCI, CFO, "
+                         "bandwidth, Cell ID) from this file (lte_decode.py --df-target). With several in the "
+                         "file, add --pci (and/or --earfcn) to choose.")
     ap.add_argument("--selftest", action="store_true", help="check the maths with a synthetic signal, no radio")
     ap.add_argument("--no-color", action="store_true", help="plain text output")
     args = ap.parse_args()
@@ -768,6 +785,27 @@ def main():
         print("")
         return crs_bearing_selftest() or rc
     C.stop_on_first_ctrl_c()
+    args._fp = None
+    if args.target:
+        import df_target
+        try:
+            fp, allf = df_target.read_target(args.target, pci=args.pci, earfcn=args.earfcn)
+        except (OSError, ValueError) as e:
+            C.warn("could not read the handover file %s (%s)" % (args.target, e))
+            return 2
+        if fp is None:
+            C.warn("the handover file has %d cells - say which with --pci (and --earfcn if needed):" % len(allf))
+            for f in allf:
+                C.info("    --pci %s --earfcn %s   %s" % (f.get("pci"), f.get("earfcn"), df_target.label(f)))
+            return 2
+        args.earfcn = fp.get("earfcn")
+        args.pci = fp.get("pci")
+        args._fp = fp
+        if args.earfcn is None or args.pci is None:
+            C.warn("the handover target has no EARFCN/PCI - nothing to point at")
+            return 2
+        C.info("handover: pointing at %s%s" % (df_target.label(fp),
+               ("  CFO %+.0f Hz" % fp["cfo_hz"]) if fp.get("cfo_hz") is not None else ""))
     if args.channel is not None and args.mac:
         return run_wifi_gated(args)
     if args.earfcn is not None and args.pci is not None:

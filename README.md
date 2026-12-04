@@ -425,6 +425,20 @@ so a MAC or cell ID is tied to its direction. wifi_watch.py prints the ready-mad
 Then feed the cable offset back with `--cal-phase <rad>`. One baseline can't tell front from back or mirror
 left/right; cross bearings from two spots, or move (the drone), to turn a direction into a location.
 
+### Decoder -> DF handover (point at ONE specific cell, even when its EARFCN+PCI is cloned)
+
+An EARFCN and PCI are not unique - a fake base station clones them on purpose - so the decoder hands the DF the
+cell's whole fingerprint (PCI, frequency error/CFO, bandwidth, Cell ID, operator), and the DF points at that one
+physical cell. Anything sharing the PCI but not the rest shows up as a second bearing = a possible clone. In the
+full rig the decoding BladeRF writes the handover and the DF BladeRFs read it; on one blade, decode then DF.
+
+    sudo python3 lte_decode.py --earfcn 6300 --dual --df-target ~/field/df_target.json   # decode, write handover
+    sudo python3 df_blade.py --target ~/field/df_target.json --spacing 0.18              # DF points at that cell
+
+With several cells in the file, df_blade.py lists them and you add `--pci` (and `--earfcn`) to choose. CFO and
+timing only carry across separate radios when they share a clock - the same shared clock that makes the two DF
+blades one coherent array - so the handover and the coherent DF array are the same hardware requirement.
+
 ## Targeted mode - point everything at one target (instead of sweeping)
 
 Once the decoders have found the target, stop sweeping and camp on its one channel, decoding continuously with

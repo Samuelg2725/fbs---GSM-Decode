@@ -1698,6 +1698,22 @@ def write_csv(path, rows):
     C.info("results added to %s" % path)
 
 
+def write_df_target(args, rows):
+    """Write the direction-finding handover file: a fingerprint for each decoded cell (or just --df-target-pci),
+    so df_blade.py --target can point at one. Only cells whose identity (or at least MIB) decoded are written -
+    a cell we could not identify is not a target to hand over."""
+    import df_target
+    want = [r for r in rows if r.get("pci") is not None and (r.get("ident") or r.get("mib"))]
+    if args.df_target_pci is not None:
+        want = [r for r in want if r.get("pci") == args.df_target_pci]
+    if not want:
+        return
+    sdr = os.environ.get("SDR", "") or "BladeRF"
+    n = df_target.write_targets(args.df_target, want, radio=globals().get("SDR_NAME", "BladeRF") or sdr)
+    C.info("DF handover updated (%d target%s) -> %s   [df_blade.py --target %s]" % (
+        n, "" if n == 1 else "s", os.path.expanduser(args.df_target), args.df_target))
+
+
 def main():
     ap = argparse.ArgumentParser(description="LTE cell identity decoder (BladeRF + srsRAN).",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -1760,6 +1776,11 @@ def main():
     ap.add_argument("--debug-search", action="store_true", help="print every weak-search peak and its result")
     ap.add_argument("--csv", default="~/field/lte_cells.csv",
                     help="CSV file results are added to (default ~/field/lte_cells.csv, '' = none)")
+    ap.add_argument("--df-target", default=None, metavar="FILE",
+                    help="write a direction-finding handover file (cell fingerprints: PCI, CFO, bandwidth, "
+                         "Cell ID, ...) for df_blade.py --target to point at")
+    ap.add_argument("--df-target-pci", type=int, default=None, metavar="PCI",
+                    help="with --df-target, write only this PCI (default: every cell whose Cell ID decoded)")
     pcap_out.add_args(ap)
     ap.add_argument("--no-color", action="store_true", help="plain text output")
     args = ap.parse_args()
@@ -1828,6 +1849,8 @@ def main():
                 rows += new
                 if args.csv and new:
                     write_csv(args.csv, new)
+                if args.df_target and new:
+                    write_df_target(args, new)
             finished = passes - (1 if getattr(args, "_file_end", False) else 0)
             if not args.loop or getattr(args, "_file_end", False):
                 break
