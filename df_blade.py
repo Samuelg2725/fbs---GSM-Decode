@@ -396,15 +396,19 @@ def _crs_bearing(x1, x2, pci, offset_hz, rate, spacing, freq_hz, cal_phase, n_rb
         cross, p1, p2, nre = r
         coh = abs(cross) / ((p1 * p2) ** 0.5 + 1e-20)
         if best is None or coh > best[0]:
-            best = (coh, cross, nre, off)
+            best = (coh, cross, nre, off, p1, p2)
     if best is None:
         return None
-    coh, cross, nre, off = best
+    coh, cross, nre, off, p1, p2 = best
     dphi = math.atan2(cross.imag, cross.real) - cal_phase
     dphi = (dphi + math.pi) % (2 * math.pi) - math.pi
     lam = C_LIGHT / freq_hz
     s = max(-1.0, min(1.0, dphi * lam / (2 * math.pi * spacing)))
-    return {"bearing": math.degrees(math.asin(s)), "coh": float(coh), "n_re": int(nre), "align": int(off)}
+    # cross (de-rotated by the cable offset) and the powers are returned too, so the caller can SUM them across
+    # captures: the antenna-to-antenna phase is the same every capture, so summing averages out the noise that
+    # flips a single reading across the wrap boundary near endfire.
+    return {"bearing": math.degrees(math.asin(s)), "coh": float(coh), "n_re": int(nre), "align": int(off),
+            "cross": complex(cross) * complex(math.cos(-cal_phase), math.sin(-cal_phase)), "p1": p1, "p2": p2}
 
 
 def run_cell_gated(args):
@@ -458,6 +462,8 @@ def run_cell_gated(args):
     if cap_rate > LTE_FS:
         C.info("  capturing %.2f MHz wide (%d RB) so the cell's CRS pilots across the band feed the bearing"
                % (cap_rate / 1e6, crs_nrb))
+    from collections import deque
+    crs_hist = deque(maxlen=max(1, args.average))     # recent CRS cross-vectors, summed for a steadier bearing
     try:
         locked = [False]
         misses = [0]
@@ -515,17 +521,37 @@ def run_cell_gated(args):
                     # better estimator - prefer it whenever it has a usable lock, rather than only when it happens
                     # to beat the PSS confidence that reading (which made the display flip between the two).
                     if crs and crs["coh"] >= CRS_MIN_COH:
-                        tgt[0]["bearing"] = crs["bearing"]
-                        tgt[0]["coh"] = crs["coh"]
+                        # sum the cross-vectors over the window: the antenna-to-antenna phase is the same every
+                        # capture, so the sum reinforces the true bearing while the noise that flips single
+                        # readings across the wrap boundary averages out. jitter = how much the window disagrees.
+                        crs_hist.append((crs["cross"], crs["p1"], crs["p2"]))
+                        scross = sum(h[0] for h in crs_hist)
+                        sp1 = sum(h[1] for h in crs_hist)
+                        sp2 = sum(h[2] for h in crs_hist)
+                        mags = sum(abs(h[0]) for h in crs_hist) + 1e-20
+                        dphi = math.atan2(scross.imag, scross.real)
+                        dphi = (dphi + math.pi) % (2 * math.pi) - math.pi
+                        s = max(-1.0, min(1.0, dphi * lam / (2 * math.pi * args.spacing)))
+                        r = abs(scross) / mags                       # 1 = steady, 0 = flipping
+                        tgt[0]["bearing"] = math.degrees(math.asin(s))
+                        tgt[0]["coh"] = abs(scross) / ((sp1 * sp2) ** 0.5 + 1e-20)
                         tgt[0]["crs_re"] = crs["n_re"]
+                        tgt[0]["jitter"] = math.degrees((max(0.0, -2.0 * math.log(max(r, 1e-6)))) ** 0.5)
+                        tgt[0]["navg"] = len(crs_hist)
+                    else:
+                        crs_hist.clear()
                 for k, i in enumerate(tgt):
                     col = "green" if i["coh"] > 0.6 else ("yellow" if i["coh"] > 0.3 else "grey")
                     # with more than one instance (same PCI, two directions) show each one's frame timing too, so
                     # the twins can be told apart and followed by (bearing, timing) - the decoder reports the same
                     # frame timing for the real cell
                     tag = "" if len(tgt) == 1 else (" #%d t=%.2fms" % (k + 1, i.get("timing_ms", 0.0)))
-                    extra = ("  [CRS %d pilots]" % i["crs_re"]) if i.get("crs_re") else ("  (strength %.0fx)"
-                                                                                         % i["strength"])
+                    if i.get("crs_re"):
+                        avg = ("  avg %d, jitter +-%.0f deg" % (i["navg"], i["jitter"])) if i.get("navg", 1) > 1 \
+                            else ""
+                        extra = "  [CRS %d pilots]%s" % (i["crs_re"], avg)
+                    else:
+                        extra = "  (strength %.0fx)" % i["strength"]
                     print("  %s  EARFCN %d PCI %d%s  bearing %s %s  confidence %.2f%s"
                           % (C.now_stamp(), args.earfcn, pci, tag,
                              C.c("%+5.1f deg" % i["bearing"], col + "+bold"), _dial(i["bearing"]), i["coh"],
@@ -811,6 +837,10 @@ def main():
                     help="point at a cell the decoder handed over: read its fingerprint (EARFCN, PCI, CFO, "
                          "bandwidth, Cell ID) from this file (lte_decode.py --df-target). With several in the "
                          "file, add --pci (and/or --earfcn) to choose.")
+    ap.add_argument("--average", type=int, default=5, metavar="N",
+                    help="PCI-gated DF: average the CRS measurement over the last N captures for a steadier "
+                         "bearing on a stationary target (default 5; 1 = no averaging, most responsive for a "
+                         "moving platform). Shows the spread so motion is still visible.")
     ap.add_argument("--bw-rb", dest="bw_rb", type=int, default=None, metavar="RB",
                     help="cell bandwidth in resource blocks (6/15/25/50/75/100) for PCI-gated DF: captures wider "
                          "so far more CRS pilots feed the bearing. Set automatically from --target; this forces "
