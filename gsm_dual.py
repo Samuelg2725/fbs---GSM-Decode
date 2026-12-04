@@ -30,6 +30,10 @@ import pcap_out                        # noqa: E402
 from gnuradio import blocks, gr, gsm   # noqa: E402
 
 SAMPLE_RATE = 2e6
+SOAPY_DEV = "driver=bladerf"
+if os.environ.get("SDR", "").strip().lower() in ("lime", "limesdr"):     # SDR=lime: LimeSDR instead of BladeRF
+    import sdr_lime
+    SOAPY_DEV = sdr_lime.device_args()
 
 
 class DualReceiver(gr.top_block):
@@ -38,7 +42,7 @@ class DualReceiver(gr.top_block):
     def __init__(self, freq, gains, agcs, bandwidth):
         gr.top_block.__init__(self, "gsm_dual")
         from gnuradio import soapy
-        self.src = soapy.source("driver=bladerf", "fc32", 2, "", "", ["", ""], ["", ""])
+        self.src = soapy.source(SOAPY_DEV, "fc32", 2, "", "", ["", ""], ["", ""])
         for ch in (0, 1):
             self.src.set_sample_rate(ch, SAMPLE_RATE)
             self.src.set_frequency(ch, freq)

@@ -165,12 +165,17 @@ def cell_line(cell, gap=None):
 
 
 # ----------------------------------------------------------------------------------------- receiver
+SDR_ARGS = "bladerf=0"
+if os.environ.get("SDR", "").strip().lower() in ("lime", "limesdr"):     # SDR=lime: LimeSDR instead of BladeRF
+    import sdr_lime
+    SDR_ARGS = sdr_lime.osmosdr_args()
+
 class Receiver(gr.top_block):
     """BladeRF RX1 -> gr-gsm receiver -> BCCH/CCCH decoder, on one channel."""
 
     def __init__(self, freq, gain=20.0, agc=False, bandwidth=None):
         gr.top_block.__init__(self, "gsm_receiver")
-        self.src = osmosdr.source(args="bladerf=0")
+        self.src = osmosdr.source(args=SDR_ARGS)
         self.src.set_sample_rate(SAMPLE_RATE)
         self.src.set_center_freq(freq, 0)
         self.src.set_freq_corr(0, 0)

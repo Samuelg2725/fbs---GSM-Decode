@@ -21,6 +21,8 @@ sudo apt-get install -y git build-essential cmake pkg-config wget usbutils \
 
 step "2/6 GNU Radio and gr-gsm (GSM decoding)"
 sudo apt-get install -y gnuradio gr-osmosdr || echo "!! GNU Radio packages failed - GSM tools will not work"
+# LimeSDR (optional; used with SDR=lime in front of a command)
+sudo apt-get install -y soapysdr-tools python3-soapysdr soapysdr-module-lms7 limesuite gr-soapy 2>/dev/null || echo "!! LimeSDR packages not installed - only needed for SDR=lime"
 if ! python3 -c "from gnuradio import gsm" 2>/dev/null; then
     sudo apt-get install -y gr-gsm 2>/dev/null || true
 fi

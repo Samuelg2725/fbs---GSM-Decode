@@ -296,6 +296,11 @@ CAPTURE_T = [None]       # on-air time (Pi clock) of the last capture's first sa
 RADIO = [None]           # a LibRadio when the radio is kept open, else bladeRF-cli is used
 LAST_RAW = [None]        # int16 samples of the last capture (tuning transient removed), for saving
 KEEP_RAW = [False]       # lte_track.py sets this; lte_decode.py does not need the raw copy
+SDR_NAME = "BladeRF"
+
+if os.environ.get("SDR", "").strip().lower() in ("lime", "limesdr"):     # SDR=lime: LimeSDR instead of BladeRF
+    import sdr_lime
+    sdr_lime.install(sys.modules[__name__])
 
 
 def capture_raw(freq_hz, rate, secs, gain, dual, gain2=None):

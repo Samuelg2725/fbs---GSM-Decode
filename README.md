@@ -385,3 +385,18 @@ GSM neighbour lists: `gsm_neigh.py` (System Information 2/2bis/2ter).
 
 `--save-failed` keeps the recording (0.5 s, both antennas) of a carrier where a cell was found but not decoded,
 in ~/field/failed/, with a .json of what was found - send these to work out why a cell fails.
+
+## LimeSDR
+
+Every tool also works with a LimeSDR (USB, Mini or XTRX). Put `SDR=lime` in front of the command:
+
+    sudo apt install soapysdr-tools python3-soapysdr soapysdr-module-lms7 limesuite
+    SoapySDRUtil --find="driver=lime"          # check it is seen
+    SDR=lime python3 lte_decode.py --uk
+    SDR=lime python3 nr_decode.py --uk
+    SDR=lime python3 wifi_decode.py
+    SDR=lime python3 gsm_arfcn_fast.py --band 900
+
+Without `SDR=lime` the BladeRF is used exactly as before. `--dual` needs a two-channel Lime (LimeSDR USB/XTRX,
+not the Mini). Options: `LIME_ANT` (default LNAW), `LIME_ARGS` (e.g. serial=...), `LIME_GAIN_OFFSET` (dB).
+With sudo, keep the setting: `sudo SDR=lime python3 sync_check.py ...`
