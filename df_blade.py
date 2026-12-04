@@ -261,6 +261,7 @@ LTE_FS = 1920000.0               # LTE sync sample rate (central 1.08 MHz carrie
 # the CRS refinement (single-target only) kick in on the real tower.
 CLONE_MIN_FRAC = 0.30            # second instance must be >= this fraction of the strongest's strength
 CLONE_MIN_COH = 0.50             # ...and at least this coherent, before it counts as a possible clone
+CRS_MIN_COH = 0.30               # use the CRS-pilot bearing (the better estimator) whenever it locks this well
 
 # Capture rate for CRS-pilot DF, by the cell's bandwidth (resource blocks, from the decoded MIB). Wider capture
 # = the cell's pilots run across more subcarriers = far more reference energy for the bearing. Capped at 15.36
@@ -507,7 +508,10 @@ def run_cell_gated(args):
                                                args.cal_phase)
                     except Exception:                # noqa: BLE001
                         crs = None
-                    if crs and crs["coh"] >= tgt[0]["coh"]:
+                    # the CRS bearing uses thousands of pilots across the band vs the PSS's handful, so it is the
+                    # better estimator - prefer it whenever it has a usable lock, rather than only when it happens
+                    # to beat the PSS confidence that reading (which made the display flip between the two).
+                    if crs and crs["coh"] >= CRS_MIN_COH:
                         tgt[0]["bearing"] = crs["bearing"]
                         tgt[0]["coh"] = crs["coh"]
                         tgt[0]["crs_re"] = crs["n_re"]
