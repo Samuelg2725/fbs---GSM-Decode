@@ -7,10 +7,15 @@ antennas on RX1 and RX2. The phase difference between them gives a BEARING to th
 a confidence number. It does not give a position: cross bearings from two places, or move (the drone), to
 pinpoint. Build/test it now; calibrate it when the antenna rig exists.
 
-    sudo python3 df_blade.py --mhz 2437 --spacing 0.06          # Wi-Fi channel 6, antennas 6 cm apart
-    sudo python3 df_blade.py --earfcn 1617 --spacing 0.19       # an LTE cell found by lte_decode.py
+    sudo python3 df_blade.py --mhz 2437 --spacing 0.06 --mac 30:67:a1:a5:46:90   # a Wi-Fi AP (ties MAC to bearing)
+    sudo python3 df_blade.py --earfcn 1617 --spacing 0.19      # a 4G cell found by lte_decode.py
+    sudo python3 df_blade.py --arfcn 13 --spacing 0.16         # a 2G cell found by gsm_arfcn_fast.py
+    sudo python3 df_blade.py --nr-arfcn 628032 --spacing 0.04  # a 5G cell found by nr_decode.py
     sudo python3 df_blade.py --mhz 942.6 --spacing 0.16 --cal 0 # point at a known source to find the cable offset
     python3 df_blade.py --selftest                              # no radio: checks the maths
+
+Direction-find whatever the decoders found: give a Wi-Fi AP's MAC (with its --mhz), or a cell by its channel
+number (--earfcn 4G, --arfcn 2G, --nr-arfcn / --gscn 5G). Every bearing in the CSV is tagged with what it is.
 
 Antennas:
   * two matched antennas, one on RX1 and one on RX2, the SAME length of the SAME cable to each (any difference
@@ -34,6 +39,56 @@ import lte_decode as L
 
 C_LIGHT = 299792458.0
 RATE = 2e6                   # 2 Msps is plenty: we only need the carrier's phase, not to decode it
+
+
+def gsm_arfcn_to_mhz(n):
+    """GSM downlink centre of an ARFCN (900 and DCS 1800), in MHz, or None."""
+    if 1 <= n <= 124:
+        return 935.0 + 0.2 * n                       # P-GSM 900: 935.2 - 959.8
+    if 975 <= n <= 1023:
+        return 935.0 + 0.2 * (n - 1024)              # E-GSM 900: 925.2 - 934.8
+    if 512 <= n <= 885:
+        return 1805.2 + 0.2 * (n - 512)              # DCS 1800: 1805.2 - 1879.8
+    return None
+
+
+def gscn_to_mhz(g):
+    """5G synchronisation raster (TS 38.104): GSCN -> SSB centre frequency in MHz."""
+    if g < 7499:
+        nn, m = (g + 1) // 3, (g + 1) % 3 * 2 + 1
+        return (nn * 1200e3 + m * 50e3) / 1e6
+    return 3000.0 + (g - 7499) * 1.44
+
+
+def nr_arfcn_to_mhz(a):
+    """5G global frequency raster (TS 38.104): NR-ARFCN -> frequency in MHz (as in the neighbour lists)."""
+    if a < 600000:
+        return a * 5 / 1000.0
+    return 3000.0 + (a - 600000) * 15 / 1000.0
+
+
+def resolve_target(args):
+    """Work out the frequency to direction-find, and a label saying WHAT it is, from whichever identity was
+    given (a Wi-Fi AP's MAC needs --mhz too; a cell is given by its channel number). -> (freq_mhz, label)."""
+    label_bits = []
+    freq_mhz = args.mhz
+    if args.earfcn is not None:
+        freq_mhz = L.earfcn_to_mhz(args.earfcn)
+        label_bits.append("LTE EARFCN %d" % args.earfcn)
+    elif args.arfcn is not None:
+        freq_mhz = gsm_arfcn_to_mhz(args.arfcn)
+        label_bits.append("GSM ARFCN %d" % args.arfcn)
+    elif args.nr_arfcn is not None:
+        freq_mhz = nr_arfcn_to_mhz(args.nr_arfcn)
+        label_bits.append("5G NR-ARFCN %d" % args.nr_arfcn)
+    elif args.gscn is not None:
+        freq_mhz = gscn_to_mhz(args.gscn)
+        label_bits.append("5G GSCN %d" % args.gscn)
+    if args.mac:
+        label_bits.insert(0, "AP %s" % args.mac)
+    if args.label:
+        label_bits.append(args.label)
+    return freq_mhz, " ".join(label_bits)
 
 
 def bearing(x1, x2, spacing_m, freq_hz, cal_phase=0.0):
@@ -89,22 +144,17 @@ def selftest():
 
 
 def run(args):
-    freq_mhz = args.mhz
-    if args.earfcn is not None:
-        freq_mhz = L.earfcn_to_mhz(args.earfcn)
-        if not freq_mhz:
-            C.warn("could not turn EARFCN %d into a frequency - pass --mhz instead" % args.earfcn)
-            return 2
+    freq_mhz, target = resolve_target(args)
     if not freq_mhz:
-        C.warn("give a target: --mhz, --earfcn, or --selftest")
+        C.warn("give a target: --mhz, --earfcn (4G), --arfcn (2G), --nr-arfcn / --gscn (5G), or --selftest")
         return 2
     freq_hz = freq_mhz * 1e6
     lam = C_LIGHT / freq_hz
     if args.spacing > lam / 2 * 1.02:
         C.warn("antenna spacing %.0f mm is more than half a wavelength (%.0f mm) at %.1f MHz - bearings will be "
                "ambiguous. Move the antennas closer." % (args.spacing * 1000, lam / 2 * 1000, freq_mhz))
-    C.info("DF on %.1f MHz (lambda %.0f mm, spacing %.0f mm), %s. Ctrl-C to stop."
-           % (freq_mhz, lam * 1000, args.spacing * 1000,
+    C.info("DF on %s%.1f MHz (lambda %.0f mm, spacing %.0f mm), %s. Ctrl-C to stop."
+           % (target + " - " if target else "", freq_mhz, lam * 1000, args.spacing * 1000,
               "calibration (point at a known bearing)" if args.cal is not None else "bearing"))
     try:
         L.RADIO[0] = L.LibRadio(True)
@@ -118,7 +168,7 @@ def run(args):
         new = not os.path.exists(path)
         csv = open(path, "a")
         if new:
-            csv.write("utc,mhz,bearing_deg,confidence,dphi_rad\n")
+            csv.write("utc,target,mhz,bearing_deg,confidence,dphi_rad\n")
     cals = []
     try:
         while True:
@@ -142,10 +192,12 @@ def run(args):
             else:
                 bar = _dial(br)
                 col = "green" if coh > 0.6 else ("yellow" if coh > 0.3 else "grey")
-                C.status("  %s  %.1f MHz  bearing %s %s  confidence %.2f"
-                         % (stamp, freq_mhz, C.c("%+5.1f deg" % br, col + "+bold"), bar, coh))
+                C.status("  %s  %s%.1f MHz  bearing %s %s  confidence %.2f"
+                         % (stamp, target + "  " if target else "", freq_mhz,
+                            C.c("%+5.1f deg" % br, col + "+bold"), bar, coh))
                 if csv:
-                    csv.write("%s,%.3f,%.2f,%.3f,%.4f\n" % (C.utc_iso(), freq_mhz, br, coh, dphi))
+                    csv.write("%s,%s,%.3f,%.2f,%.3f,%.4f\n" % (C.utc_iso(), target.replace(",", " "), freq_mhz,
+                                                               br, coh, dphi))
                     csv.flush()
     except KeyboardInterrupt:
         C.clear_status()
@@ -177,7 +229,13 @@ def main():
     ap = argparse.ArgumentParser(description="Direction finding on the BladeRF's two coherent RX channels.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     ap.add_argument("--mhz", type=float, default=None, help="target frequency in MHz")
-    ap.add_argument("--earfcn", type=int, default=None, help="LTE EARFCN instead of --mhz")
+    ap.add_argument("--earfcn", type=int, default=None, help="4G LTE cell by EARFCN (instead of --mhz)")
+    ap.add_argument("--arfcn", type=int, default=None, help="2G GSM cell by ARFCN")
+    ap.add_argument("--nr-arfcn", dest="nr_arfcn", type=int, default=None,
+                    help="5G NR cell by NR-ARFCN (as the neighbour lists give it)")
+    ap.add_argument("--gscn", type=int, default=None, help="5G NR cell by GSCN (alternative to --nr-arfcn)")
+    ap.add_argument("--mac", default=None, help="label the bearing with the Wi-Fi access point's MAC (use with --mhz)")
+    ap.add_argument("--label", default=None, help="free-text label recorded with every bearing")
     ap.add_argument("--spacing", type=float, default=0.06, help="antenna spacing in metres (default 0.06)")
     ap.add_argument("--gain", type=float, default=40.0, help="RX gain for both channels (default 40)")
     ap.add_argument("--secs", type=float, default=0.1, help="capture length per bearing in s (default 0.1)")

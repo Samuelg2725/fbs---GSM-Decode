@@ -410,13 +410,18 @@ BladeRF's two coherent channels (RX1, RX2) to give a BEARING to the transmitter,
 angle, not a position: cross bearings from two spots, or move, to pinpoint. Two matched antennas, equal cable
 lengths, spacing <= half a wavelength at the target.
 
-    python3 df_blade.py --selftest                       # check the maths, no radio
-    sudo python3 df_blade.py --mhz 2437 --spacing 0.06   # Wi-Fi ch 6, antennas 6 cm apart
-    sudo python3 df_blade.py --earfcn 1617 --spacing 0.19
-    sudo python3 df_blade.py --mhz 942.6 --cal 0         # point at a known-bearing source to find cable offset
+    python3 df_blade.py --selftest                                 # check the maths, no radio
+    sudo python3 df_blade.py --mhz 2437 --spacing 0.06 --mac AA:BB:CC:DD:EE:FF   # a Wi-Fi AP (ties MAC to bearing)
+    sudo python3 df_blade.py --earfcn 1617 --spacing 0.19          # a 4G cell
+    sudo python3 df_blade.py --arfcn 13 --spacing 0.16             # a 2G cell
+    sudo python3 df_blade.py --nr-arfcn 628032 --spacing 0.04      # a 5G cell
+    sudo python3 df_blade.py --mhz 942.6 --cal 0                   # point at a known source to find the cable offset
 
-Then feed the offset back with `--cal-phase <rad>`. One baseline can't tell front from back or mirror left/right;
-moving or a third antenna resolves it. Bearings are logged to ~/field/df.csv.
+Direction-find whatever the decoders found: a Wi-Fi AP by its MAC (with --mhz), or a cell by its channel number
+(--earfcn 4G, --arfcn 2G, --nr-arfcn/--gscn 5G). Every bearing in ~/field/df.csv is tagged with what it points at,
+so a MAC or cell ID is tied to its direction. wifi_watch.py prints the ready-made df_blade command, MAC included.
+Then feed the cable offset back with `--cal-phase <rad>`. One baseline can't tell front from back or mirror
+left/right; cross bearings from two spots, or move (the drone), to turn a direction into a location.
 
 ## Targeted mode - point everything at one target (instead of sweeping)
 
