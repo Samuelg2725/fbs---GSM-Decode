@@ -337,20 +337,29 @@ def run_cell_gated(args):
             csv.write("utc,target,mhz,bearing_deg,confidence,dphi_rad\n")
     offset_hz = [0.0]
     try:
+        locked = [False]
+        misses = [0]
+        secs = max(args.secs, 0.12)
         while True:
-            raw = L.capture_raw(freq_hz, LTE_FS, max(args.secs, 0.2), args.gain, True, args.gain)
+            raw = L.capture_raw(freq_hz, LTE_FS, secs, args.gain, True, args.gain)
             if raw is None:
                 time.sleep(0.2)
                 continue
             x1 = resample_to_lte(L._to_iq(raw, 0), LTE_FS)
             x2 = resample_to_lte(L._to_iq(raw, 2), LTE_FS)
-            try:
-                res = S.search_cell(x1)
-                if res["hits"]:
-                    offset_hz[0] = res["best_offset_hz"]
-            except Exception:                        # noqa: BLE001
-                pass
+            # the frequency-offset search is the slow part, so only run it to acquire (or re-acquire if the
+            # target drops out for a while) - once locked, every reading is just the fast 5 ms fold
+            if not locked[0] or misses[0] >= 3:
+                try:
+                    res = S.search_cell(x1)
+                    if res["hits"]:
+                        offset_hz[0] = res["best_offset_hz"]
+                        locked[0] = True
+                        misses[0] = 0
+                except Exception:                    # noqa: BLE001
+                    pass
             inst = _cell_instances(x1, x2, pci, offset_hz[0], args.spacing, freq_hz, args.cal_phase)
+            misses[0] = 0 if any(i["pci"] in (pci, None) for i in inst) else misses[0] + 1
             tgt = [i for i in inst if i["pci"] in (pci, None)]
             C.clear_status()
             if not tgt:
