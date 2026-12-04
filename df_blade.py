@@ -262,6 +262,21 @@ LTE_FS = 1920000.0               # LTE sync sample rate (central 1.08 MHz carrie
 CLONE_MIN_FRAC = 0.30            # second instance must be >= this fraction of the strongest's strength
 CLONE_MIN_COH = 0.50             # ...and at least this coherent, before it counts as a possible clone
 
+# Capture rate for CRS-pilot DF, by the cell's bandwidth (resource blocks, from the decoded MIB). Wider capture
+# = the cell's pilots run across more subcarriers = far more reference energy for the bearing. Capped at 15.36
+# Msps (a 10 MHz / 50 RB cell); 75/100 RB cells are captured at that cap too (still vastly more pilots than the
+# 6 RB central default). The PSS fold and clone separation always run at the 1.92 Msps centre, as before.
+_CAP_RATE = {6: 1.92e6, 15: 3.84e6, 25: 7.68e6, 50: 15.36e6, 75: 15.36e6, 100: 15.36e6}
+_RATE_NRB = {1.92e6: 6, 3.84e6: 15, 7.68e6: 25, 15.36e6: 50}
+
+
+def _cap_rate_for(rb):
+    """(capture rate, usable resource blocks) for a cell bandwidth. Unknown/None -> the 1.92 Msps centre."""
+    if not rb:
+        return LTE_FS, 6
+    rate = _CAP_RATE.get(int(rb), 15.36e6)
+    return rate, min(int(rb), _RATE_NRB[rate])
+
 
 def _cell_instances(x1l, x2l, pci, offset_hz, spacing, freq_hz, cal_phase, max_inst=3):
     """At LTE rate, fold the target PCI's PSS over 5 ms on both antennas. Each distinct timing peak is one
@@ -434,17 +449,24 @@ def run_cell_gated(args):
     offset_hz = [0.0]
     if fp and fp.get("cfo_hz") is not None:
         offset_hz[0] = float(fp["cfo_hz"])           # seed the lock from the decoder's measured frequency error
+    bw_rb = args.bw_rb or (fp.get("bandwidth_rb") if fp else None)
+    cap_rate, crs_nrb = _cap_rate_for(bw_rb)
+    if cap_rate > LTE_FS:
+        C.info("  capturing %.2f MHz wide (%d RB) so the cell's CRS pilots across the band feed the bearing"
+               % (cap_rate / 1e6, crs_nrb))
     try:
         locked = [False]
         misses = [0]
         secs = max(args.secs, 0.12)
         while True:
-            raw = L.capture_raw(freq_hz, LTE_FS, secs, args.gain, True, args.gain)
+            raw = L.capture_raw(freq_hz, cap_rate, secs, args.gain, True, args.gain)
             if raw is None:
                 time.sleep(0.2)
                 continue
-            x1 = resample_to_lte(L._to_iq(raw, 0), LTE_FS)
-            x2 = resample_to_lte(L._to_iq(raw, 2), LTE_FS)
+            hi1 = L._to_iq(raw, 0)                    # at the capture rate: the wide grid for the CRS pilots
+            hi2 = L._to_iq(raw, 2)
+            x1 = resample_to_lte(hi1, cap_rate)       # the 1.92 MHz centre: PSS fold + clone separation, as before
+            x2 = resample_to_lte(hi2, cap_rate)
             # the frequency-offset search is the slow part, so only run it to acquire (or re-acquire if the
             # target drops out for a while) - once locked, every reading is just the fast 5 ms fold
             if not locked[0] or misses[0] >= 3:
@@ -477,7 +499,12 @@ def run_cell_gated(args):
                 crs = None
                 if len(tgt) == 1:
                     try:
-                        crs = _crs_bearing(x1, x2, pci, offset_hz[0], S.FS, args.spacing, freq_hz, args.cal_phase)
+                        if cap_rate > LTE_FS:        # wide capture: use the full band's pilots
+                            crs = _crs_bearing(hi1, hi2, pci, offset_hz[0], cap_rate, args.spacing, freq_hz,
+                                               args.cal_phase, n_rb=crs_nrb)
+                        else:
+                            crs = _crs_bearing(x1, x2, pci, offset_hz[0], S.FS, args.spacing, freq_hz,
+                                               args.cal_phase)
                     except Exception:                # noqa: BLE001
                         crs = None
                     if crs and crs["coh"] >= tgt[0]["coh"]:
@@ -771,6 +798,10 @@ def main():
                     help="point at a cell the decoder handed over: read its fingerprint (EARFCN, PCI, CFO, "
                          "bandwidth, Cell ID) from this file (lte_decode.py --df-target). With several in the "
                          "file, add --pci (and/or --earfcn) to choose.")
+    ap.add_argument("--bw-rb", dest="bw_rb", type=int, default=None, metavar="RB",
+                    help="cell bandwidth in resource blocks (6/15/25/50/75/100) for PCI-gated DF: captures wider "
+                         "so far more CRS pilots feed the bearing. Set automatically from --target; this forces "
+                         "it without a handover file.")
     ap.add_argument("--selftest", action="store_true", help="check the maths with a synthetic signal, no radio")
     ap.add_argument("--no-color", action="store_true", help="plain text output")
     args = ap.parse_args()
