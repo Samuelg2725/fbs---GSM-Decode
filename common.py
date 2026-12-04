@@ -19,6 +19,10 @@ def set_colour(enabled):
     _USE_COLOUR[0] = bool(enabled)
 
 
+def colour_on():
+    return _USE_COLOUR[0]
+
+
 def c(text, colour):
     """Wrap text in an ANSI colour (or return it unchanged when colour is off)."""
     if not _USE_COLOUR[0] or not colour:

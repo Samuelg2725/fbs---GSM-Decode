@@ -17,7 +17,9 @@ import argparse
 import os
 import signal
 import struct
+import subprocess
 import sys
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -353,7 +355,8 @@ def scan(args, channels):
         t.add([a, "%.1f" % x["mhz"], C.op_cell(x["operator"]), "%03d-%02d" % (x["mcc"], x["mnc"]), x["lac"],
                (x["cid"], "green+bold"), x["power"] if x["power"] is not None else "-",
                "%d/%d" % (x["seen"], passes)])
-    t.show("GSM cells found: %d   (%d pass(es), %.0f s)" % (len(found), passes, time.time() - t_all))
+    if not getattr(args, "child", False):            # a chunk worker: the parent prints the merged table
+        t.show("GSM cells found: %d   (%d pass(es), %.0f s)" % (len(found), passes, time.time() - t_all))
     if args.csv:
         write_scan_csv(args.csv, found)
     return 0
@@ -502,6 +505,92 @@ def track_summary(args, arfcn, freq, s):
         C.info("summary row added to %s" % path)
 
 
+# ------------------------------------------------------------------------------------ chunked band scan
+def read_scan_csv(path):
+    """A scan CSV written by write_scan_csv -> {arfcn: cell dict} (last row per ARFCN wins)."""
+    found = {}
+    try:
+        import csv
+        with open(path, newline="") as fh:
+            for row in csv.DictReader(fh):
+                try:
+                    a = int(row["arfcn"])
+                    found[a] = {"mhz": float(row["mhz"]), "operator": row["operator"], "mcc": int(row["mcc"]),
+                                "mnc": int(row["mnc"]), "lac": int(row["lac"]), "cid": int(row["cell_id"]),
+                                "power": None if row["power"] in ("", "None") else float(row["power"]),
+                                "seen": 1}
+                except (KeyError, ValueError):
+                    continue
+    except OSError:
+        pass
+    return found
+
+
+def show_found(found, title):
+    t = C.Table(["ARFCN", "MHz", "Operator", "MCC-MNC", "LAC", "Cell ID", "Power"],
+                align={"ARFCN": "right", "MHz": "right", "LAC": "right", "Cell ID": "right", "Power": "right"})
+    order = sorted(found, key=lambda a: (BANDS["1800"].count(a) > 0, a < 900, a))
+    for a in order:
+        x = found[a]
+        t.add([a, "%.1f" % x["mhz"], C.op_cell(x["operator"]), "%03d-%02d" % (x["mcc"], x["mnc"]), x["lac"],
+               (x["cid"], "green+bold"), x["power"] if x["power"] is not None else "-"])
+    t.show(title)
+
+
+def scan_chunked(args, channels):
+    """Scan a large channel list in chunks, each in a fresh process. GNU Radio does not fully free a flowgraph's
+    memory, so a long single-process scan eventually dies with std::bad_alloc (it stopped at ARFCN 748 on the
+    1800 band). A fresh process per chunk reclaims it completely, so the whole band always finishes."""
+    parts = [channels[i:i + args.chunk] for i in range(0, len(channels), args.chunk)]
+    master_csv = args.csv or os.path.join(tempfile.mkdtemp(prefix="gsmscan_"), "cells.csv")
+    if os.path.exists(master_csv):
+        os.remove(master_csv)
+    pcap_dir = tempfile.mkdtemp(prefix="gsmpcap_")
+    chunk_pcaps = []
+    C.info("Scanning %d channels in %d chunks of up to %d, a fresh process each (so a GNU Radio memory leak "
+           "cannot stop the band)." % (len(channels), len(parts), args.chunk))
+    try:
+        for idx, part in enumerate(parts, 1):
+            C.heading("Chunk %d of %d: ARFCN %d-%d" % (idx, len(parts), part[0], part[-1]))
+            cmd = [sys.executable, "-u", os.path.abspath(__file__), "--arfcn"] + [str(a) for a in part]
+            cmd += ["--csv", master_csv, "--_child", "--dwell", str(args.dwell),
+                    "--sync-secs", str(args.sync_secs), "--passes", str(args.passes)]
+            if args.agc:
+                cmd.append("--agc")
+            else:
+                cmd += ["--gain", str(args.gain)]
+            if args.bw:
+                cmd += ["--bw", str(args.bw)]
+            if args.verbose:
+                cmd.append("--verbose")
+            if not C.colour_on():
+                cmd.append("--no-color")
+            if getattr(args, "no_pcap", False):
+                cmd.append("--no-pcap")
+            else:
+                p = os.path.join(pcap_dir, "chunk_%02d.pcapng" % idx)
+                cmd += ["--pcap", p]
+                chunk_pcaps.append(p)
+            r = subprocess.run(cmd)
+            if r.returncode and r.returncode != 0:
+                C.warn("chunk %d exited with code %d - carrying on with the next chunk" % (idx, r.returncode))
+    except KeyboardInterrupt:
+        C.clear_status()
+        C.warn("stopped - showing what was found so far")
+    found = read_scan_csv(master_csv)
+    show_found(found, "GSM cells found across the whole scan: %d" % len(found))
+    if args.csv:
+        C.info("cells in %s" % master_csv)
+    if chunk_pcaps and not getattr(args, "no_pcap", False):
+        out = args.pcap or pcap_out.default_path("gsm_scan")
+        try:
+            n = pcap_out.merge([p for p in chunk_pcaps if os.path.exists(p)], out)
+            C.info("%d messages saved to %s (open with Wireshark)" % (n, out))
+        except Exception as e:                       # noqa: BLE001
+            C.warn("could not merge the chunk pcaps (%s)" % e)
+    return 0
+
+
 # --------------------------------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser(description="GSM cell scanner and tracker (BladeRF + gr-gsm).",
@@ -522,6 +611,10 @@ def main():
     ap.add_argument("--sync-secs", type=float, default=1.2,
                     help="scan: leave a channel after this long without GSM sync (default 1.2)")
     ap.add_argument("--passes", type=int, default=1, help="scan: number of passes (default 1, 0 = until Ctrl-C)")
+    ap.add_argument("--chunk", type=int, default=120,
+                    help="scan a band in chunks of this many channels, each in a fresh process (default 120; "
+                         "0 = one process, the old way). Stops a GNU Radio memory leak killing a long scan")
+    ap.add_argument("--_child", dest="child", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--verbose", action="store_true", help="scan: also list channels with no GSM signal")
     ap.add_argument("--csv", default=None, help="scan: append the cells found to this CSV file")
     ap.add_argument("--label", default=None, help="track: name for this run in the summary and CSV")
@@ -543,6 +636,8 @@ def main():
                                      else "gsm_track")
     try:
         if args.band:
+            if args.chunk and not args.child and len(BANDS[args.band]) > args.chunk:
+                return scan_chunked(args, BANDS[args.band])
             return scan(args, BANDS[args.band])
         if len(args.arfcn) == 1 and not args.scan:
             return track(args, args.arfcn[0])
