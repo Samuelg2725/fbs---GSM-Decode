@@ -578,6 +578,43 @@ def mac(b):
     return ":".join("%02x" % v for v in b)
 
 
+FTYPE = {0: "mgmt", 1: "ctrl", 2: "data"}
+# (type, subtype) -> short name, for the frames we care about
+SUBTYPE = {(0, 0): "assoc-req", (0, 1): "assoc-resp", (0, 4): "probe-req", (0, 5): "probe-resp",
+           (0, 8): "beacon", (0, 10): "disassoc", (0, 11): "auth", (0, 12): "deauth",
+           (1, 11): "rts", (1, 12): "cts", (1, 13): "ack", (1, 9): "block-ack", (1, 8): "block-ack-req",
+           (2, 0): "data", (2, 4): "null", (2, 8): "qos-data", (2, 12): "qos-null"}
+
+
+def mac_header(psdu):
+    """Any 802.11 frame (with FCS) -> who sent it to whom, in the clear. dict or None.
+    tx = transmitter (the device on air, the one to direction-find), rx = immediate receiver,
+    bssid = the access point of the link. Handles the four to/from-DS cases; control frames carry fewer
+    addresses. The frame body is encrypted on a secured network, but these MAC addresses never are."""
+    if len(psdu) < 10:
+        return None
+    fc = psdu[0]
+    ftype = (fc >> 2) & 0x3
+    subtype = (fc >> 4) & 0xF
+    tods, fromds = bool(psdu[1] & 0x01), bool(psdu[1] & 0x02)
+    a1 = mac(psdu[4:10]) if len(psdu) >= 10 else None            # always present (receiver / dest)
+    a2 = mac(psdu[10:16]) if len(psdu) >= 16 else None           # transmitter (absent on ack / cts)
+    a3 = mac(psdu[16:22]) if len(psdu) >= 22 else None
+    rx, tx, bssid = a1, a2, None                                 # a1 = receiver, a2 = transmitter (on air)
+    if ftype in (0, 2):                                          # management / data
+        if not tods and not fromds:                             # IBSS / management: a3 = BSSID
+            bssid = a3
+        elif fromds and not tods:                               # AP -> client: a2 (transmitter) is the BSSID
+            bssid = a2
+        elif tods and not fromds:                               # client -> AP: a1 (receiver) is the BSSID
+            bssid = a1
+        else:                                                   # WDS (4-address)
+            bssid = a3
+    return {"type": FTYPE.get(ftype, str(ftype)), "subtype": SUBTYPE.get((ftype, subtype), "%d/%d" % (ftype, subtype)),
+            "tx": tx, "rx": rx, "bssid": bssid, "tods": tods, "fromds": fromds,
+            "len": len(psdu), "retry": bool(psdu[1] & 0x08)}
+
+
 def _wps(data):
     out, i = {}, 0
     names = {0x1021: "manufacturer", 0x1023: "model", 0x1024: "model_number", 0x1011: "device_name"}

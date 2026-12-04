@@ -417,3 +417,28 @@ lengths, spacing <= half a wavelength at the target.
 
 Then feed the offset back with `--cal-phase <rad>`. One baseline can't tell front from back or mirror left/right;
 moving or a third antenna resolves it. Bearings are logged to ~/field/df.csv.
+
+## Targeted mode - point everything at one target (instead of sweeping)
+
+Once the decoders have found the target, stop sweeping and camp on its one channel, decoding continuously with
+timestamps. This is the base for direction finding (df_blade.py needs the target held on one frequency).
+
+    Wi-Fi:  sudo python3 wifi_watch.py --channel 7         # camp on one channel, list every device, find keepalives
+    LTE:    sudo python3 lte_track.py --earfcn 1617        # watch every PCI on one carrier, continuously
+    2G:     sudo python3 gsm_arfcn_fast.py --arfcn 13       # track one ARFCN continuously
+    modem:  sudo python3 sync_check.py --earfcn 1617        # modem + SDR on one carrier
+
+## Wi-Fi watch - one channel, every device - wifi_watch.py
+
+Camps on one Wi-Fi channel (wifi_decode.py sweeps to find networks; this stays put). It reads the MAC header of
+every frame - which is never encrypted - so it lists every device on the channel, its maker, whether it is an
+access point or a client, and who it talks to. It also flags devices that beat steadily (a camera or doorbell
+pinging its access point), which are the ones worth direction-finding, and prints the df_blade.py command for the
+strongest one.
+
+    python3 wifi_watch.py --selftest
+    sudo python3 wifi_watch.py --channel 7                 # 2.4 GHz channel 7
+    sudo python3 wifi_watch.py --channel 36 --band 5
+    sudo python3 wifi_watch.py --channel 6 --bssid aa:bb:cc:dd:ee:ff   # only one access point's devices
+
+Devices are logged to ~/field/wifi_watch.csv.
