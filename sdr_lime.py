@@ -9,7 +9,8 @@ Use it by putting SDR=lime in front of any command, e.g.
 Without SDR=lime everything uses the BladeRF exactly as before.
 
 Optional settings (environment variables):
-    LIME_ANT     receive input to use (default: LNAW, the wideband input; LNAH = high band, LNAL = low band)
+    LIME_ANT     force one receive input (LNAL = RX1_L, LNAH = RX1_H, LNAW = RX1_W). Default: picked by frequency,
+                 RX1_L (LNAL) below 2 GHz and RX1_H (LNAH) from 2 GHz up - so connect antennas to RX1_L and RX1_H
     LIME_ARGS    extra SoapySDR device arguments, e.g. "serial=1D3A..." when more than one Lime is plugged in
     LIME_GAIN_OFFSET   dB added to every gain asked for (default 0). The Lime's gain scale (0-73 dB) is not the
                  BladeRF's; if the level lines show clipping or very low levels, adjust this rather than --gain.
@@ -36,6 +37,14 @@ def osmosdr_args():
     return "soapy=0,driver=lime" + ("," + extra if extra else "")
 
 
+def antenna_for(freq_hz, ants=("LNAL", "LNAH", "LNAW")):
+    """RX1_L (LNAL) below 2 GHz, RX1_H (LNAH) from 2 GHz, unless LIME_ANT forces one."""
+    want = os.environ.get("LIME_ANT", "").strip().upper() or ("LNAL" if freq_hz < 2e9 else "LNAH")
+    if want in ants:
+        return want
+    return "LNAW" if "LNAW" in ants else (ants[0] if ants else None)
+
+
 def _gain(g):
     return float(g) + float(os.environ.get("LIME_GAIN_OFFSET", "0") or 0)
 
@@ -52,13 +61,12 @@ class LimeRadio(object):
         nrx = self.dev.getNumChannels(SOAPY_SDR_RX)
         if dual and nrx < 2:
             raise RuntimeError("this LimeSDR has only one receive channel - run without --dual")
+        if dual:
+            raise RuntimeError("--dual uses RX2 on the LimeSDR; with antennas on RX1_L / RX1_H run without --dual")
         self.chans = [0, 1] if dual else [0]
-        ants = self.dev.listAntennas(SOAPY_SDR_RX, 0)
-        want = os.environ.get("LIME_ANT", "LNAW")
-        self.ant = want if want in ants else (ants[0] if ants else None)
+        self.ants = self.dev.listAntennas(SOAPY_SDR_RX, 0)
+        self.ant = None
         for ch in self.chans:
-            if self.ant:
-                self.dev.setAntenna(SOAPY_SDR_RX, ch, self.ant)
             try:
                 self.dev.setGainMode(SOAPY_SDR_RX, ch, False)
             except Exception:
@@ -78,6 +86,11 @@ class LimeRadio(object):
                 d.setBandwidth(self.RX, ch, float(max(min(rate * 0.9, 56e6), 1.5e6)))
             self.rate = rate
         if freq_hz != self.freq:
+            ant = antenna_for(freq_hz, self.ants)
+            if ant and ant != self.ant:
+                for ch in self.chans:
+                    d.setAntenna(self.RX, ch, ant)
+                self.ant = ant
             for ch in self.chans:
                 d.setFrequency(self.RX, ch, float(freq_hz))
             self.freq = freq_hz

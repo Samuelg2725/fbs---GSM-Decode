@@ -397,6 +397,8 @@ Every tool also works with a LimeSDR (USB, Mini or XTRX). Put `SDR=lime` in fron
     SDR=lime python3 wifi_decode.py
     SDR=lime python3 gsm_arfcn_fast.py --band 900
 
-Without `SDR=lime` the BladeRF is used exactly as before. `--dual` needs a two-channel Lime (LimeSDR USB/XTRX,
-not the Mini). Options: `LIME_ANT` (default LNAW), `LIME_ARGS` (e.g. serial=...), `LIME_GAIN_OFFSET` (dB).
+Connect the antennas to **RX1_L** (used below 2 GHz: 2G, most 4G) and **RX1_H** (used from 2 GHz: 4G band 7/38/40, 5G n78,
+Wi-Fi); the right one is picked automatically. Run without `--dual` (that would need RX2).
+Without `SDR=lime` the BladeRF is used exactly as before.
+Options: `LIME_ANT` (force LNAL, LNAH or LNAW), `LIME_ARGS` (e.g. serial=...), `LIME_GAIN_OFFSET` (dB).
 With sudo, keep the setting: `sudo SDR=lime python3 sync_check.py ...`

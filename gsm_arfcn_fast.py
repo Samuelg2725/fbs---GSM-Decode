@@ -176,6 +176,9 @@ class Receiver(gr.top_block):
     def __init__(self, freq, gain=20.0, agc=False, bandwidth=None):
         gr.top_block.__init__(self, "gsm_receiver")
         self.src = osmosdr.source(args=SDR_ARGS)
+        if SDR_ARGS != "bladerf=0":               # LimeSDR: RX1_L below 2 GHz, RX1_H above
+            import sdr_lime
+            self.src.set_antenna(sdr_lime.antenna_for(freq), 0)
         self.src.set_sample_rate(SAMPLE_RATE)
         self.src.set_center_freq(freq, 0)
         self.src.set_freq_corr(0, 0)
