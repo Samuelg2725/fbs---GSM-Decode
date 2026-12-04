@@ -254,6 +254,13 @@ def _ofdm_frame_samples(psdu, mbps):
 
 
 LTE_FS = 1920000.0               # LTE sync sample rate (central 1.08 MHz carries PSS/SSS)
+# A real cloned/fake cell transmits at comparable power to look legitimate. A reflection of the ONE real tower
+# (off a wall, a building, furniture) arrives much weaker and from an apparent second direction - that is normal
+# multipath, not a clone. So a second PCI instance is only treated as a possible clone when it is a solid
+# fraction of the strongest instance's power AND reasonably coherent; weaker echoes are ignored, which also lets
+# the CRS refinement (single-target only) kick in on the real tower.
+CLONE_MIN_FRAC = 0.30            # second instance must be >= this fraction of the strongest's strength
+CLONE_MIN_COH = 0.50             # ...and at least this coherent, before it counts as a possible clone
 
 
 def _cell_instances(x1l, x2l, pci, offset_hz, spacing, freq_hz, cal_phase, max_inst=3):
@@ -440,6 +447,11 @@ def run_cell_gated(args):
             inst = _cell_instances(x1, x2, pci, offset_hz[0], args.spacing, freq_hz, args.cal_phase)
             misses[0] = 0 if any(i["pci"] in (pci, None) for i in inst) else misses[0] + 1
             tgt = [i for i in inst if i["pci"] in (pci, None)]
+            if tgt:                                   # drop multipath/noise echoes so only real towers remain
+                tgt.sort(key=lambda d: -d["strength"])
+                smax = tgt[0]["strength"] or 1.0
+                tgt = [tgt[0]] + [i for i in tgt[1:]
+                                  if i["strength"] >= CLONE_MIN_FRAC * smax and i["coh"] >= CLONE_MIN_COH]
             C.clear_status()
             if not tgt:
                 seen = ", ".join("PCI %s" % i["pci"] for i in inst[:4]) or "none"
