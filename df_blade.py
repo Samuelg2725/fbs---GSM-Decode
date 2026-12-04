@@ -29,6 +29,9 @@ PCI-gated cell DF (--earfcn + --pci): many towers share one EARFCN. This folds t
 over 5 ms and measures the bearing ONLY from that cell, separating towers on the same frequency. If TWO towers
 share the PCI (same frequency, same PCI, different place), it reports a bearing for each and flags it - that is
 the signature of a cloned / fake base station. Get the PCI from lte_decode.py first. Two antennas required.
+For a single (non-cloned) cell the bearing is then refined on the cell's CRS reference pilots - knowing the PCI
+fixes where those pilots sit in every slot, so thousands of reference points feed the bearing instead of the
+PSS alone. It is much steadier and lands every slot; capturing wider (the MIB's bandwidth) gives more pilots.
 
 Antennas:
   * two matched antennas, one on RX1 and one on RX2, the SAME length of the SAME cable to each (any difference
@@ -305,6 +308,82 @@ def _cell_instances(x1l, x2l, pci, offset_hz, spacing, freq_hz, cal_phase, max_i
     return out
 
 
+def _crs_bearing(x1, x2, pci, offset_hz, rate, spacing, freq_hz, cal_phase, n_rb=None, ports=2, align=None):
+    """Bearing to ONE cell from its cell-specific reference signals (CRS) - the pilot tones every LTE cell sends
+    on a fixed comb in EVERY slot. This is what "decoding helps the DF" really means: knowing the PCI tells us
+    exactly which subcarriers carry this cell's pilots (comb offset = PCI mod 6), and the MIB's bandwidth tells
+    us how wide that comb runs. We then have hundreds-to-thousands of known reference points per capture instead
+    of the PSS's 62 subcarriers once per 5 ms, so the bearing is far steadier and lands every slot.
+
+    We never need the pilot VALUES: both antennas receive the same transmitted pilot, so in the two-antenna
+    cross-product conj(ant1)*ant2 the value cancels and only the antenna-to-antenna phase (the bearing) remains.
+    Only the pilot POSITIONS are needed, and those come straight from the PCI. The slot alignment inside the
+    capture buffer is unknown (each capture starts at an arbitrary moment), so we sweep it and keep the offset
+    with the highest coherence. Returns {bearing, coh, n_re, align} or None."""
+    import lte_cancel as K
+    import scipy.fft as sf
+    x1 = np.asarray(x1, dtype=np.complex64)
+    x2 = np.asarray(x2, dtype=np.complex64)
+    if offset_hz:
+        ph = np.exp(-2j * np.pi * float(offset_hz) * np.arange(len(x1)) / float(rate)).astype(np.complex64)
+        x1 = x1 * ph
+        x2 = x2 * ph
+    nfft, cp0, cp, slot_len = K.grid(rate)
+    cap = {128: 6, 256: 15, 512: 25, 1024: 50, 1536: 75, 2048: 100}.get(nfft, 6)
+    n_rb = int(min(n_rb or cap, cap))
+    vshift = pci % 6
+    m = np.arange(2 * n_rb)
+    binmap = {}                                      # CRS pilot FFT bins at slot symbols 0 and 4 (ports 0 and 1)
+    for l in (0, 4):
+        s = set()
+        for port in K.crs_ports_at(l, ports):
+            kk = 6 * m + (K.crs_shift(port, l, 0) + vshift) % 6
+            s.update(int(b) for b in K.bins_for(kk, n_rb, nfft))
+        binmap[l] = np.array(sorted(s))
+
+    def measure(off):
+        slot_starts = np.arange(off, len(x1) - slot_len, slot_len)
+        if len(slot_starts) < 2:
+            return None
+        if len(slot_starts) > 220:                   # cap the work; 220 slots (~110 ms) is plenty of pilots
+            slot_starts = slot_starts[:220]
+        cross, p1, p2, nre = 0j, 0.0, 0.0, 0
+        for l in (0, 4):
+            u = slot_starts + K.symbol_offset(l, nfft, cp0, cp)
+            u = u[(u >= 0) & (u + nfft <= len(x1))]
+            if len(u) == 0:
+                continue
+            idx = u[:, None] + np.arange(nfft)[None, :]
+            a = sf.fft(x1[idx], axis=1, workers=-1)[:, binmap[l]]
+            b = sf.fft(x2[idx], axis=1, workers=-1)[:, binmap[l]]
+            cross += np.vdot(a, b)                    # conj(a).b : antenna-to-antenna phase, pilot value cancels
+            p1 += float(np.vdot(a, a).real)
+            p2 += float(np.vdot(b, b).real)
+            nre += a.size
+        if nre == 0 or p1 == 0 or p2 == 0:
+            return None
+        return cross, p1, p2, nre
+
+    offs = [int(align)] if align is not None else list(range(0, slot_len, max(1, slot_len // 24)))
+    best = None
+    for off in offs:
+        r = measure(off)
+        if r is None:
+            continue
+        cross, p1, p2, nre = r
+        coh = abs(cross) / ((p1 * p2) ** 0.5 + 1e-20)
+        if best is None or coh > best[0]:
+            best = (coh, cross, nre, off)
+    if best is None:
+        return None
+    coh, cross, nre, off = best
+    dphi = math.atan2(cross.imag, cross.real) - cal_phase
+    dphi = (dphi + math.pi) % (2 * math.pi) - math.pi
+    lam = C_LIGHT / freq_hz
+    s = max(-1.0, min(1.0, dphi * lam / (2 * math.pi * spacing)))
+    return {"bearing": math.degrees(math.asin(s)), "coh": float(coh), "n_re": int(nre), "align": int(off)}
+
+
 def run_cell_gated(args):
     """PCI-gated LTE DF: a bearing to ONE cell tower (by PCI) on a given EARFCN, separating towers that share the
     frequency - and flagging two towers that share the PCI (a possible clone / fake base station)."""
@@ -367,13 +446,29 @@ def run_cell_gated(args):
                 C.status("  %s  EARFCN %d PCI %d: not seen (strongest here: %s)"
                          % (C.now_stamp(), args.earfcn, pci, seen))
             else:
+                # refine the strongest (primary) instance with the CRS pilots - far more reference energy than
+                # the PSS, so a steadier, higher-confidence bearing. Only the single-tower case: if the PCI shows
+                # from two directions (a clone) the pilots of the two overlap and can't be told apart, so there
+                # we keep the per-instance PSS bearings that DID separate them.
+                crs = None
+                if len(tgt) == 1:
+                    try:
+                        crs = _crs_bearing(x1, x2, pci, offset_hz[0], S.FS, args.spacing, freq_hz, args.cal_phase)
+                    except Exception:                # noqa: BLE001
+                        crs = None
+                    if crs and crs["coh"] >= tgt[0]["coh"]:
+                        tgt[0]["bearing"] = crs["bearing"]
+                        tgt[0]["coh"] = crs["coh"]
+                        tgt[0]["crs_re"] = crs["n_re"]
                 for k, i in enumerate(tgt):
                     col = "green" if i["coh"] > 0.6 else ("yellow" if i["coh"] > 0.3 else "grey")
                     tag = "" if len(tgt) == 1 else (" #%d" % (k + 1))
-                    print("  %s  EARFCN %d PCI %d%s  bearing %s %s  confidence %.2f  (strength %.0fx)"
+                    extra = ("  [CRS %d pilots]" % i["crs_re"]) if i.get("crs_re") else ("  (strength %.0fx)"
+                                                                                         % i["strength"])
+                    print("  %s  EARFCN %d PCI %d%s  bearing %s %s  confidence %.2f%s"
                           % (C.now_stamp(), args.earfcn, pci, tag,
                              C.c("%+5.1f deg" % i["bearing"], col + "+bold"), _dial(i["bearing"]), i["coh"],
-                             i["strength"]), flush=True)
+                             extra), flush=True)
                     if csv:
                         csv.write("%s,LTE EARFCN %d PCI %d%s,%.3f,%.2f,%.3f,\n"
                                   % (C.utc_iso(), args.earfcn, pci, tag, freq_mhz, i["bearing"], i["coh"]))
@@ -433,6 +528,37 @@ def cell_gated_selftest():
     print("  (true bearings: %+.0f and %+.0f, same PCI %d = clone)" % (angA, angB, pci))
     print("cell-gated self-test %s" % ("passed" if ok else "FAILED"))
     return 0 if ok else 1
+
+
+def crs_bearing_selftest():
+    """CRS-pilot bearing. One cell's reference pilots arrive at two antennas with a known phase offset; the
+    bearing must come back near the true angle, using many pilots across the band - the "decoding helps DF"
+    path. Tested at 1.92 MHz (6 RB, central comb) and 15.36 MHz (50 RB, a MIB-wide 10 MHz cell) to show the
+    pilot count climbing with bandwidth."""
+    import lte_cancel as K
+    rng = np.random.default_rng(3)
+    pci = 21
+    freq = 806e6
+    sp = 0.18
+    lam = C_LIGHT / freq
+    ok_all = True
+    for rate, n_rb, ang in ((1.92e6, 6, 20.0), (15.36e6, 50, -35.0)):
+        dphi = 2 * math.pi * sp * math.sin(math.radians(ang)) / lam
+        x1 = K._synth(rate, pci, n_rb, 2, 0.06, 500, 1.0, cfo_hz=0.0, data_load=0.3, seed=7)
+        nv = 0.03 * float(np.mean(np.abs(x1)))
+        x1 = x1 + (rng.standard_normal(len(x1)) + 1j * rng.standard_normal(len(x1))).astype(np.complex64) * nv
+        x2 = (x1 * np.exp(1j * dphi)).astype(np.complex64) \
+            + (rng.standard_normal(len(x1)) + 1j * rng.standard_normal(len(x1))).astype(np.complex64) * nv
+        r = _crs_bearing(x1, x2, pci, 0.0, rate, sp, freq, 0.0, n_rb=n_rb)
+        good = r is not None and abs(r["bearing"] - ang) < 6
+        ok_all = ok_all and good
+        if r:
+            print("  %5.2f MHz  %2d RB  bearing %+.1f deg (true %+.0f)  coh %.2f  %d pilots  %s"
+                  % (rate / 1e6, n_rb, r["bearing"], ang, r["coh"], r["n_re"], "ok" if good else "FAILED"))
+        else:
+            print("  %5.2f MHz  %2d RB  no bearing  FAILED" % (rate / 1e6, n_rb))
+    print("CRS-bearing self-test %s" % ("passed" if ok_all else "FAILED"))
+    return 0 if ok_all else 1
 
 
 def gated_selftest():
@@ -626,7 +752,9 @@ def main():
         print("")
         rc = gated_selftest() or rc
         print("")
-        return cell_gated_selftest() or rc
+        rc = cell_gated_selftest() or rc
+        print("")
+        return crs_bearing_selftest() or rc
     C.stop_on_first_ctrl_c()
     if args.channel is not None and args.mac:
         return run_wifi_gated(args)
