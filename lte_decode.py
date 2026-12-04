@@ -1436,6 +1436,8 @@ def mark_synchronised(results, rate):
                 r["sync_with"] = d["pci"]
                 break
     timed = [r for r in results if r.get("start") is not None]
+    for r in timed:                                  # the cell's offset into the 10 ms frame (for the DF handover)
+        r["timing_ms"] = (r["start"] % frame) / rate * 1e3
     if len(timed) > 1:
         C.info("  frame timing (ms into the 10 ms frame): " + ",  ".join(
             "PCI %d %.3f%s" % (r["pci"], (r["start"] % frame) / rate * 1e3,

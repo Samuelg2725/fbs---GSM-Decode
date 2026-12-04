@@ -22,7 +22,7 @@ import json
 import os
 import time
 
-FIELDS = ("earfcn", "freq_mhz", "band", "pci", "cfo_hz", "bandwidth_rb", "ports",
+FIELDS = ("earfcn", "freq_mhz", "band", "pci", "cfo_hz", "timing_ms", "bandwidth_rb", "ports",
           "cell_id", "enb", "sector", "tac", "mcc", "mnc", "operator", "mib_hex", "sib1_hex",
           "status", "utc", "source", "radio")
 
@@ -39,6 +39,7 @@ def fingerprint(cell, source="lte_decode", radio="BladeRF"):
         "band": cell.get("band"),
         "pci": cell.get("pci"),
         "cfo_hz": _num(cell.get("offset")),
+        "timing_ms": _num(cell.get("timing_ms")),
         "bandwidth_rb": _PRB.get(cell.get("mib")),
         "ports": cell.get("ports"),
         "cell_id": ident.get("cell_id"),
@@ -131,8 +132,8 @@ def read_target(path, pci=None, earfcn=None):
 
 def _selftest():
     import tempfile
-    cell = {"pci": 21, "mhz": 806.0, "earfcn": 6300, "band": "20", "offset": -412.5, "mib": 50, "ports": 2,
-            "mib_hex": "abcd01", "sib1_hex": "00ff",
+    cell = {"pci": 21, "mhz": 806.0, "earfcn": 6300, "band": "20", "offset": -412.5, "timing_ms": 6.679,
+            "mib": 50, "ports": 2, "mib_hex": "abcd01", "sib1_hex": "00ff",
             "ident": {"cell_id": 12345, "enb": 48, "sector": 9, "tac": 4321, "mcc": 234, "mnc": "20",
                       "operator": "Three"}, "status": "decoded"}
     decoy = {"pci": 21, "mhz": 806.0, "earfcn": 6300, "band": "20", "offset": 50.0, "mib": 25, "ports": 1,
@@ -143,7 +144,8 @@ def _selftest():
         n = write_targets(p, [cell])
         ok = ok and n == 1
         fp, allf = read_target(p)
-        ok = ok and fp["cfo_hz"] == -412.5 and fp["bandwidth_rb"] == 50 and fp["cell_id"] == 12345
+        ok = ok and fp["cfo_hz"] == -412.5 and fp["bandwidth_rb"] == 50 and fp["cell_id"] == 12345 \
+            and fp["timing_ms"] == 6.679
         print("  round-trip: %s  |  %s" % ("ok" if fp["pci"] == 21 else "FAILED", label(fp)))
         # a second cell on a different EARFCN, then re-writing the first replaces, not duplicates
         n = write_targets(p, [dict(cell, earfcn=1617, mhz=1815.1)])

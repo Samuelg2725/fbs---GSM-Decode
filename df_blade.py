@@ -325,7 +325,7 @@ def _cell_instances(x1l, x2l, pci, offset_hz, spacing, freq_hz, cal_phase, max_i
         except Exception:                            # noqa: BLE001
             det_pci = None
         out.append({"phase": p, "pci": det_pci, "bearing": math.degrees(math.asin(s)), "coh": coh,
-                    "strength": float(prof[p] / med)})
+                    "strength": float(prof[p] / med), "timing_ms": p / S.FS * 1e3})
         lo, hi = max(0, p - 40), min(S._PERIOD, p + 40)
         work[lo:hi] = 0                              # blank this cell so the next loop finds a different one
     return out
@@ -434,6 +434,9 @@ def run_cell_gated(args):
         who = (" [%s]" % " ".join(bits)) if bits else ""
     C.info("PCI-gated DF: bearing to EARFCN %d PCI %d%s (%.1f MHz), separating towers on this frequency. Ctrl-C "
            "to stop." % (args.earfcn, pci, who, freq_mhz))
+    if fp and fp.get("timing_ms") is not None:
+        C.info("  decoder saw this cell at frame timing %.3f ms - a second PCI %d at a different timing AND "
+               "direction is the clone to watch for" % (fp["timing_ms"], pci))
     try:
         L.RADIO[0] = L.LibRadio(True)
     except Exception as e:                           # noqa: BLE001
@@ -517,7 +520,10 @@ def run_cell_gated(args):
                         tgt[0]["crs_re"] = crs["n_re"]
                 for k, i in enumerate(tgt):
                     col = "green" if i["coh"] > 0.6 else ("yellow" if i["coh"] > 0.3 else "grey")
-                    tag = "" if len(tgt) == 1 else (" #%d" % (k + 1))
+                    # with more than one instance (same PCI, two directions) show each one's frame timing too, so
+                    # the twins can be told apart and followed by (bearing, timing) - the decoder reports the same
+                    # frame timing for the real cell
+                    tag = "" if len(tgt) == 1 else (" #%d t=%.2fms" % (k + 1, i.get("timing_ms", 0.0)))
                     extra = ("  [CRS %d pilots]" % i["crs_re"]) if i.get("crs_re") else ("  (strength %.0fx)"
                                                                                          % i["strength"])
                     print("  %s  EARFCN %d PCI %d%s  bearing %s %s  confidence %.2f%s"
@@ -577,10 +583,13 @@ def cell_gated_selftest():
     inst = _cell_instances(x1, x2, pci, 0.0, sp, freq, 0.0)
     tgt = [i for i in inst if i["pci"] in (pci, None)]
     got = sorted(i["bearing"] for i in tgt)
-    ok = len(tgt) >= 2 and any(abs(b - angA) < 6 for b in got) and any(abs(b - angB) < 6 for b in got)
+    times = sorted(i["timing_ms"] for i in tgt)
+    ok = (len(tgt) >= 2 and any(abs(b - angA) < 6 for b in got) and any(abs(b - angB) < 6 for b in got)
+          and (times[-1] - times[0]) > 0.5)         # the twins must be separable by frame timing too
     for i in sorted(tgt, key=lambda d: -d["strength"]):
-        print("  PCI %s  bearing %+.1f deg  coh %.2f  strength %.0fx" % (i["pci"], i["bearing"], i["coh"],
-                                                                         i["strength"]))
+        print("  PCI %s  bearing %+.1f deg  t=%.2f ms  coh %.2f  strength %.0fx" % (i["pci"], i["bearing"],
+                                                                                    i["timing_ms"], i["coh"],
+                                                                                    i["strength"]))
     print("  (true bearings: %+.0f and %+.0f, same PCI %d = clone)" % (angA, angB, pci))
     print("cell-gated self-test %s" % ("passed" if ok else "FAILED"))
     return 0 if ok else 1
