@@ -330,13 +330,34 @@ def build_state(sup):
     if tgt and tgt.get("earfcn") is not None and tgt.get("pci") is not None:
         b = DB.latest_bearing(os.path.join(field, "df.csv"), tgt["earfcn"], tgt["pci"])
         df = {"target": tgt, "bearing": b}
+    logs = {}
+    for n in ("df", "lte", "modem", "gsm", "nr", "wifi"):
+        p = os.path.join(sup.logdir, "%s.log" % n)
+        if os.path.exists(p):
+            logs[n] = DB.tail(p, 16)
     state = {"time": time.strftime("%H:%M:%S"), "df_mode": sup.df_mode, "sys": sys_stats,
-             "jobs": sup.status(), "cells": merged_cells(field), "df": df,
-             "logs": {n: DB.tail(os.path.join(sup.logdir, "%s.log" % n), 8) for n in ("df", "lte", "modem")},
-             "recording": REC["on"]}
+             "jobs": sup.status(), "cells": merged_cells(field), "df": df, "logs": logs,
+             "pcaps": _pcaps(field), "recording": REC["on"]}
     if REC["on"] and REC["path"]:
         _record_row(state)
     return state
+
+
+def _pcaps(field):
+    """The pcap files the tools have written, newest first, for the dashboard's file list."""
+    out = []
+    try:
+        files = sorted(glob.glob(os.path.join(field, "pcap", "*.pcap*")), key=os.path.getmtime, reverse=True)
+    except OSError:
+        files = []
+    for f in files[:14]:
+        try:
+            st = os.stat(f)
+            out.append({"name": os.path.basename(f), "mb": round(st.st_size / 1e6, 2),
+                        "age": round(time.time() - st.st_mtime)})
+        except OSError:
+            continue
+    return out
 
 
 def _record_row(state):
@@ -387,8 +408,9 @@ small{color:#8b949e}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap
  <div class=card style="grid-column:1/-1"><h2>Direction finding</h2><div id=df>no target</div></div>
  <div class=card style="grid-column:1/-1"><h2>Cells (modem + SDR) - click DF to point the blade</h2>
    <table><thead><tr><th>EARFCN<th>PCI<th>Operator<th>Cell ID<th>RSRP<th>RSRQ<th>SDR<th></tr></thead><tbody id=cells></tbody></table></div>
- <div class=card><h2>DF timing / stability</h2><pre id=logdf></pre></div>
- <div class=card><h2>Decode (LTE) / modem</h2><pre id=loglte></pre><pre id=logmodem></pre></div>
+ <div class=card style="grid-column:1/-1"><h2>Live output (all timing)</h2>
+   <div id=logtabs class=jobs style="flex-direction:row;flex-wrap:wrap;margin-bottom:8px"></div><pre id=logview></pre></div>
+ <div class=card style="grid-column:1/-1"><h2>pcap files (~/field/pcap)</h2><div id=pcaps></div></div>
 </div>
 <script>
 const JOBS={modem:["Modem scan","EARFCNs e.g. 6400 6175, or bands 20 3 — blank = all"],
@@ -399,6 +421,7 @@ const JOBS={modem:["Modem scan","EARFCNs e.g. 6400 6175, or bands 20 3 — blank
  df:["Direction find",""]};
 const TARGETS={};
 let lastJobsSig="";
+let LOGTAB="df";
 function bar(pct,hot){let c=pct>85?"hot":pct>65?"warm":"";return `<div class=bar><i class="${c}" style="width:${Math.max(0,Math.min(100,pct||0))}%"></i></div>`}
 function ctl(action,job){fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({action,job,targets:TARGETS[job]||'',spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(load)}
@@ -443,9 +466,12 @@ function load(s){if(!s||!s.sys){return}
       `<td class="${r.decoded?'green':'grey'}">${r.decoded?'decoded':'-'}`+
       `<td><button class=df onclick="dfcell(${r.earfcn},${r.pci},'${(r.operator||'').replace(/'/g,'')}',${r.cell_id!=null?r.cell_id:'null'})">DF</button></tr>`}
  document.getElementById('cells').innerHTML=c||'<tr><td colspan=8 class=grey>no cells yet - start the modem scan</td></tr>';
- document.getElementById('logdf').textContent=(s.logs.df||[]).join('\\n');
- document.getElementById('loglte').textContent=(s.logs.lte||[]).join('\\n');
- document.getElementById('logmodem').textContent=(s.logs.modem||[]).join('\\n');
+ let logs=s.logs||{},tabs=Object.keys(logs);
+ if(!tabs.includes(LOGTAB))LOGTAB=tabs[0]||'df';
+ document.getElementById('logtabs').innerHTML=tabs.map(t=>`<button class="${t===LOGTAB?'on':''}" onclick="LOGTAB='${t}';poll()">${JOBS[t]?JOBS[t][0]:t}</button>`).join('')||'<small class=grey>start a tool to see its live output</small>';
+ document.getElementById('logview').textContent=(logs[LOGTAB]||[]).join('\\n')||'(no output yet)';
+ let pc=s.pcaps||[];
+ document.getElementById('pcaps').innerHTML=pc.length?pc.map(f=>`<div class=stat><span>${f.name}</span><span>${f.mb} MB · ${f.age}s ago</span></div>`).join(''):'<small class=grey>none yet</small>';
 }
 function poll(){fetch('/api/state').then(r=>r.json()).then(load).catch(()=>{})}
 setInterval(poll,1000);poll();
