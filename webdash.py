@@ -23,6 +23,7 @@ The tools are launched in their own process group so stopping one stops its whol
 to ~/field/dashboard_logs/<tool>.log.
 """
 import argparse
+import csv
 import glob
 import html
 import json
@@ -272,6 +273,8 @@ def build_cmd(sup, name, targets="", opts=None):
     cmd = [sys.executable] + base + tgt_flags + extra
     if not tgt_flags and spec.get("dflt") and not any(f in extra for f in spec["dflt"]):
         cmd += spec["dflt"]
+    if name == "gsm" and "--csv" not in cmd:                 # gsm has no default CSV; point it at ~/field so the
+        cmd += ["--csv", os.path.join(sup.field, "gsm_cells.csv")]   # dashboard can show its results table
     return cmd, None
 
 
@@ -469,8 +472,8 @@ def build_state(sup):
         cells_age = None
     state = {"time": time.strftime("%H:%M:%S"), "df_mode": sup.df_mode, "sys": sys_stats,
              "jobs": sup.status(), "cells": merged_cells(field, since=sup.t0), "df": df, "logs": logs,
-             "timings": _timings(sup), "pcaps": _pcaps(field), "recording": REC["on"],
-             "tools": TOOLS, "modem_on": sup.running("modem"), "cells_age": cells_age}
+             "timings": _timings(sup), "results": _results(sup, sup.t0), "pcaps": _pcaps(field),
+             "recording": REC["on"], "tools": TOOLS, "modem_on": sup.running("modem"), "cells_age": cells_age}
     if REC["on"] and REC["path"]:
         _record_row(state)
     return state
@@ -564,6 +567,86 @@ def _timings(sup, window=25):
     return out
 
 
+# ---- per-tool result tables: read each scan tool's CSV + join the decode-time/RX share from its log ---------
+RESULTS = {
+    "lte": {"csv": "lte_cells.csv", "key": "pci",
+            "cols": [("EARFCN", "earfcn"), ("MHz", "mhz"), ("Band", "band"), ("PCI", "pci"),
+                     ("Operator", "operator"), ("Cell ID", "cell_id"), ("eNB", "enb"), ("Sector", "sector"),
+                     ("TAC", "tac"), ("Width", "width_mhz"), ("Status", "status"), ("Found by", "found_by")]},
+    "nr": {"csv": "nr_cells.csv", "key": "pci",
+           "cols": [("SSB MHz", "ssb_mhz"), ("NR-ARFCN", "nr_arfcn"), ("Band", "band"), ("PCI", "pci"),
+                    ("Beams", "beams"), ("Type", "cell_type"), ("Operator", "operator"), ("TAC", "tac"),
+                    ("NCI", "nci"), ("Strength", "strength"), ("Status", "status")]},
+    "gsm": {"csv": "gsm_cells.csv", "key": "arfcn",
+            "cols": [("ARFCN", "arfcn"), ("MHz", "mhz"), ("Operator", "operator"), ("MCC", "mcc"), ("MNC", "mnc"),
+                     ("LAC", "lac"), ("Cell ID", "cell_id"), ("Power", "power")]},
+    "wifi": {"csv": "wifi_aps.csv", "key": "bssid", "utc": "time_utc",
+             "cols": [("Sweep", "sweep"), ("SSID", "ssid"), ("BSSID", "bssid"), ("Band", "band_ghz"),
+                      ("Ch", "channel"), ("Width", "width_mhz"), ("Security", "security"), ("Std", "standards"),
+                      ("SNR", "snr_db"), ("Beacons", "beacons")]},
+}
+_RE_RX = re.compile(r"RX1 (\d+)% ?/ ?RX2 (\d+)%")
+
+
+def _decode_extra(sup, tool):
+    """Per-key decode time (ms) and RX1/RX2 share parsed from a tool's log, to add as columns in its table.
+    Keyed by PCI (lte/nr), ARFCN (gsm) or channel (wifi) - whatever the timing line names."""
+    ms, rx = {}, {}
+    for line in DB.tail(os.path.join(sup.logdir, "%s.log" % tool), 600):
+        m = _RE_DEC.search(line)
+        if m:
+            tok = m.group(1).split()                         # e.g. "PCI 268" / "ARFCN 13" / "ch 6" / "PCI 431 SIB1"
+            if len(tok) >= 2 and tok[1].isdigit():
+                ms[tok[1]] = round(float(m.group(2)))
+        r = _RE_RX.search(line)
+        if r and "PCI" in line:
+            p = re.search(r"PCI (\d+)", line)
+            if p:
+                rx[p.group(1)] = "%s/%s" % (r.group(1), r.group(2))
+    return ms, rx
+
+
+def _results(sup, since):
+    """A results table for each running scan tool, read from its CSV (this session's rows), with decode-ms and
+    RX1/RX2 columns joined from the log. This is the terminal's result table, in the browser."""
+    out = {}
+    for tool, cfg in RESULTS.items():
+        path = os.path.join(sup.field, cfg["csv"])
+        try:
+            recent = os.path.getmtime(path) > time.time() - 900
+        except OSError:
+            recent = False
+        if not (sup.running(tool) or recent):                # running now, or wrote results in the last ~15 min
+            continue
+        if not os.path.exists(path):
+            out[tool] = {"label": TOOLBYK[tool]["label"], "cols": [c[0] for c in cfg["cols"]], "rows": [],
+                         "note": "no results yet"}
+            continue
+        utc_col = cfg.get("utc", "utc")
+        best = {}
+        try:
+            with open(path) as fh:
+                for r in csv.DictReader(fh):
+                    e = DB._epoch(r.get(utc_col))
+                    if since is not None and (e is None or e < since - 1):
+                        continue
+                    best[r.get(cfg["key"])] = r                # last row per key wins
+        except OSError:
+            continue
+        ms, rx = _decode_extra(sup, tool)
+        cols = [c[0] for c in cfg["cols"]] + (["RX1/RX2", "decode ms"] if tool in ("lte", "nr") else ["decode ms"])
+        rows = []
+        for r in best.values():
+            row = [r.get(src, "") for _lbl, src in cfg["cols"]]
+            k = str(r.get(cfg["key"], ""))
+            if tool in ("lte", "nr"):
+                row.append(rx.get(k, ""))
+            row.append(ms.get(k, ""))
+            rows.append(row)
+        out[tool] = {"label": TOOLBYK[tool]["label"], "cols": cols, "rows": rows}
+    return out
+
+
 def _pcaps(field):
     """The pcap files the tools have written, newest first, for the dashboard's file list."""
     out = []
@@ -654,6 +737,8 @@ button.gear{min-width:0;padding:5px 9px;color:#8b949e}button.gear.open{color:#58
    <div id=cellnote style="margin-bottom:6px"></div>
    <table><thead><tr><th>EARFCN<th>PCI<th>Operator<th>Cell ID<th>RSRP<th>RSRQ<th>SDR<th></tr></thead><tbody id=cells></tbody></table>
    <small>SDR = decoded by the SDR <b>in this session</b> (a fresh ~/field/lte_cells.csv row). An old decode from a previous run is not counted.</small></div>
+ <div class=card style="grid-column:1/-1"><h2>Results - live table per running tool</h2><div id=results></div>
+   <small>The same cells/APs the terminal lists, as a table, for each scan that is running - with the decode time (and RX1/RX2 share for 4G/5G) joined in. Only this session's finds; stop a scan and it keeps its last table until you start it again.</small></div>
  <div class=card style="grid-column:1/-1"><h2>Live output - everything the terminal shows</h2>
    <div class=row style="margin-bottom:8px"><div id=logtabs class=jobs style="flex:1;flex-direction:row;flex-wrap:wrap"></div>
      <button onclick="ctl('clear',LOGTAB)">clear this</button><button onclick="ctl('clear')">clear all</button></div>
@@ -770,6 +855,13 @@ function load(s){if(!s||!s.sys){return}
  let note=document.getElementById('cellnote');
  if(note)note.innerHTML=s.modem_on?`<span class=green>modem running</span> · updated ${s.cells_age!=null?s.cells_age+'s ago':'-'}`
    :`<span class=yellow>modem not running</span> - these cells are the last scan${s.cells_age!=null?' ('+s.cells_age+'s ago)':''}; start Modem scan for live cells`;
+ let rs=s.results||{},rh='';
+ for(const k in rs){let tb=rs[k];
+   rh+=`<div style="margin:10px 0 3px"><b>${tb.label}</b> <small class=grey>${tb.rows.length} row(s)${s.jobs[k]&&s.jobs[k].running?' · running':' · stopped'}</small></div>`;
+   if(!tb.rows||!tb.rows.length){rh+=`<small class=grey>${tb.note||'no cells/APs decoded yet'}</small>`;continue}
+   rh+=`<div style="overflow:auto"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`</tr></thead><tbody>`+
+     tb.rows.map(r=>`<tr>`+r.map(v=>`<td>${v===''||v==null?'<span class=grey>-</span>':v}`).join('')+`</tr>`).join('')+`</tbody></table></div>`}
+ document.getElementById('results').innerHTML=rh||'<small class=grey>start a scan (LTE 4G / 5G NR / GSM 2G / Wi-Fi) to see its results table here</small>';
  let logs=s.logs||{},tabs=Object.keys(logs);
  if(!tabs.includes(LOGTAB))LOGTAB=tabs[0]||'';
  document.getElementById('logtabs').innerHTML=tabs.map(t=>`<button class="${t===LOGTAB?'on':''}" onclick="LOGTAB='${t}';poll()">${META[t]?META[t].label:t}</button>`).join('')||'<small class=grey>start a tool to see its full live output here</small>';
