@@ -903,7 +903,9 @@ def main():
                     help="known cable phase offset in radians (from a --cal run)")
     ap.add_argument("--cal", type=float, default=None, metavar="DEG",
                     help="calibrate: point the array at a source of known bearing DEG and read the offset")
-    ap.add_argument("--csv", default="~/field/df.csv", help="append bearings to this CSV (default ~/field/df.csv)")
+    ap.add_argument("--csv", default=os.path.join(C.field_dir(), "df.csv"),
+                    help="append bearings to this CSV (default ~/field/df.csv, resolved to the real user even "
+                         "under sudo so the dashboard reads the same file)")
     ap.add_argument("--target", default=None, metavar="FILE",
                     help="point at a cell the decoder handed over: read its fingerprint (EARFCN, PCI, CFO, "
                          "bandwidth, Cell ID) from this file (lte_decode.py --df-target). With several in the "

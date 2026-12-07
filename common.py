@@ -154,6 +154,24 @@ def op_cell(name):
 
 
 # -------------------------------------------------------------------------------------------- utilities
+def user_home():
+    """The real user's home, even under sudo - so tools run with sudo (the radio needs it) and tools run without
+    it (the dashboard) agree on the same ~/field, instead of splitting between /root/field and /home/<user>/field."""
+    user = os.environ.get("SUDO_USER")
+    if user and user != "root":
+        import pwd
+        try:
+            return pwd.getpwnam(user).pw_dir
+        except KeyError:
+            pass
+    return os.path.expanduser("~")
+
+
+def field_dir():
+    """The ~/field folder the tools share (resolved to the real user even under sudo)."""
+    return os.path.join(user_home(), "field")
+
+
 def now_stamp():
     t = datetime.now(timezone.utc)
     return t.strftime("%H:%M:%S.") + "%03d" % (t.microsecond // 1000)

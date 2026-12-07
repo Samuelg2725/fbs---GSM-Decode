@@ -206,14 +206,15 @@ def draw(args):
 def main():
     ap = argparse.ArgumentParser(description="Live field dashboard: modem + SDR decode + direction finding.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
-    ap.add_argument("--dir", default="~/field", help="folder the tools write to (default ~/field)")
+    ap.add_argument("--dir", default=None,
+                    help="folder the tools write to (default ~/field, resolved to the real user even under sudo)")
     ap.add_argument("--interval", type=float, default=0.5, help="redraw every N seconds (default 0.5)")
     ap.add_argument("--rows", type=int, default=12, help="how many modem cells to list (default 12)")
     ap.add_argument("--no-color", action="store_true", help="plain text output")
     args = ap.parse_args()
     if args.no_color:
         C.set_colour(False)
-    args.dir = os.path.expanduser(args.dir)
+    args.dir = os.path.expanduser(args.dir) if args.dir else C.field_dir()
     args.target = os.path.join(args.dir, "df_target.json")
     args.df_csv = os.path.join(args.dir, "df.csv")
     args.lte_csv = os.path.join(args.dir, "lte_cells.csv")

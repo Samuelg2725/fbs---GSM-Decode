@@ -397,9 +397,9 @@ def main():
     ap.add_argument("--pick", nargs="?", const="strongest", default=None, metavar="MODE",
                     help="hand ONE cell to the direction-finding SDR each loop: --pick (strongest decodable cell) "
                          "or --pick EARFCN:PCI to force one. Writes the handover file --target.")
-    ap.add_argument("--target", default="~/field/df_target.json", metavar="FILE",
+    ap.add_argument("--target", default=os.path.join(FIELD, "df_target.json"), metavar="FILE",
                     help="handover file written for --pick / df_blade.py --watch-target (default "
-                         "~/field/df_target.json)")
+                         "~/field/df_target.json, resolved to the real user even under sudo)")
     ap.add_argument("--pick-floor", dest="pick_floor", type=float, default=-110.0, metavar="DBM",
                     help="when auto-picking, ignore cells weaker than this RSRP (default -110 dBm; the SDR cannot "
                          "decode much below this)")
