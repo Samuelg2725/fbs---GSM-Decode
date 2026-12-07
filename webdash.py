@@ -295,6 +295,18 @@ class Supervisor(object):
         for name in list(self.procs):
             self.stop(name)
 
+    def clear_log(self, name=None):
+        """Truncate one tool's output log (or all of them) so the live-output pane starts fresh. A running tool
+        keeps writing to the same file, so new lines appear again straight away."""
+        names = [name] if name else ("modem", "lte", "gsm", "nr", "wifi", "df")
+        for n in names:
+            p = os.path.join(self.logdir, "%s.log" % n)
+            try:
+                open(p, "wb").close()
+            except OSError:
+                pass
+        return "cleared %s" % (name or "all output")
+
 
 # --------------------------------------------------------------------------------------------- state assembly
 def merged_cells(field):
@@ -337,10 +349,80 @@ def build_state(sup):
             logs[n] = DB.tail(p, 16)
     state = {"time": time.strftime("%H:%M:%S"), "df_mode": sup.df_mode, "sys": sys_stats,
              "jobs": sup.status(), "cells": merged_cells(field), "df": df, "logs": logs,
-             "pcaps": _pcaps(field), "recording": REC["on"]}
+             "timings": _timings(sup), "pcaps": _pcaps(field), "recording": REC["on"]}
     if REC["on"] and REC["path"]:
         _record_row(state)
     return state
+
+
+_RE_DFT = re.compile(r"capture ([\d.]+) ms \+ acquire ([\d.]+) ms \+ bearing ([\d.]+) ms = "
+                     r"([\d.]+) ms/reading \(chunk ([\d.]+) ms at ([\d.]+) Msps\)")
+_RE_STAB = re.compile(r"stability \((\w+)\): up ([\d.]+) s\s+(\d+) readings \(([\d.]+)/s\)\s+acquired (\d+)x"
+                      r"\s+not-seen (\d+)x\s+clone-flags (\d+)x\s+median confidence ([\d.n-]+)"
+                      r"\s+median jitter \+-([\d.nan-]+) deg")
+_RE_LTET = re.compile(r"timing: PCI (\S+) decode ([\d.]+) ms -> (.+)")
+
+
+def _med(xs):
+    xs = sorted(xs)
+    n = len(xs)
+    if not n:
+        return None
+    return xs[n // 2] if n % 2 else round((xs[n // 2 - 1] + xs[n // 2]) / 2.0, 1)
+
+
+def _timings(sup, window=25):
+    """Parse the timing/stability lines the tools already print (df_blade --timing, lte_decode --timing) into
+    named figures Chris can read at a glance - last value plus median over the recent window - rather than
+    leaving them buried in the raw log. Also derives the IQ/data-rate figures from the DF chunk size + sample
+    rate (how much data each reading holds, and the stream rate for two coherent channels)."""
+    out = {}
+    # ---- direction finding: per-reading breakdown (capture + acquire + bearing = delay/reading) -------------
+    dft = []
+    for line in DB.tail(os.path.join(sup.logdir, "df.log"), 400):
+        m = _RE_DFT.search(line)
+        if m:
+            cap, acq, bear, tot, chunk, msps = (float(x) for x in m.groups())
+            dft.append((cap, acq, bear, tot, chunk, msps))
+    if dft:
+        recent = dft[-window:]
+        last = dft[-1]
+        caps = [r[0] for r in recent]
+        bears = [r[2] for r in recent]
+        tots = [r[3] for r in recent]
+        chunk_ms, msps = last[4], last[5]
+        chan = 2                                               # two coherent RX channels for DF
+        bytes_per_s = msps * 1e6 * 8 * chan                    # cf32 = 8 bytes/complex sample, per channel
+        held_mb = bytes_per_s * (chunk_ms / 1e3) / 1e6
+        out["df"] = {
+            "capture_last": round(last[0]), "capture_med": _med(caps),
+            "acquire_last": round(last[1]),                    # CFO/sync; ~0 once acquired, one-off cost
+            "bearing_last": round(last[2]), "bearing_med": _med(bears),   # the both-channel cross-corr match
+            "total_last": round(last[3]), "total_med": _med(tots),        # delay per reading
+            "rate_readings_s": round(1000.0 / _med(tots), 2) if _med(tots) else None,
+            "chunk_ms": round(chunk_ms), "msps": msps,
+            "held_mb": round(held_mb, 2), "stream_mb_s": round(bytes_per_s / 1e6, 1), "channels": chan,
+            "samples_per_chunk": int(msps * 1e6 * (chunk_ms / 1e3)), "n": len(dft)}
+    # ---- stability (the drive/walk summary line) -----------------------------------------------------------
+    for line in reversed(DB.tail(os.path.join(sup.logdir, "df.log"), 400)):
+        m = _RE_STAB.search(line)
+        if m:
+            g = m.groups()
+            out["stability"] = {"kind": g[0], "up_s": round(float(g[1])), "readings": int(g[2]),
+                                "rate": float(g[3]), "acquired": int(g[4]), "notseen": int(g[5]),
+                                "clone": int(g[6]), "conf": g[7], "jitter": g[8]}
+            break
+    # ---- LTE decode time (identity + MIB + SIB1) -----------------------------------------------------------
+    lte = []
+    for line in DB.tail(os.path.join(sup.logdir, "lte.log"), 400):
+        m = _RE_LTET.search(line)
+        if m:
+            lte.append((m.group(1), float(m.group(2)), m.group(3).strip()))
+    if lte:
+        recent = [r[1] for r in lte[-window:]]
+        out["lte"] = {"pci": lte[-1][0], "decode_last": round(lte[-1][1]), "decode_med": _med(recent),
+                      "result": lte[-1][2], "n": len(lte)}
+    return out
 
 
 def _pcaps(field):
@@ -396,20 +478,28 @@ th{color:#8b949e;font-weight:600}.green{color:#3fb950}.grey{color:#8b949e}.yello
 pre{margin:0;max-height:150px;overflow:auto;font:12px/1.35 ui-monospace,monospace;color:#8b949e;white-space:pre-wrap}
 .jobs{display:flex;gap:8px;flex-wrap:wrap}.tgt{outline:2px solid #2f81f7}
 small{color:#8b949e}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.grid3{display:grid;gap:10px 18px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+.grid3 .tcard{background:#0d1117;border:1px solid #21262d;border-radius:6px;padding:8px 10px}
+.grid3 .tcard h3{font-size:12px;margin:0 0 6px;color:#58a6ff;text-transform:uppercase;letter-spacing:.03em}
+.grid3 .stat span:last-child{color:#e6edf3;font-weight:600}
 </style></head><body>
 <header><h1>FBS field dashboard</h1><span id=clock class=grey></span>
 <span class=row>DF source: <b id=dfmode></b> <button onclick="ctl('auto')">back to AUTO</button></span>
 <span class=row>spacing <input id=sp size=4 value="0.18"> m</span>
 <span class=row><button id=recbtn onclick="rec()">start recording stats</button></span>
+<span class=row><button onclick="ctl('stop_all')" style="background:#6e1414;border-color:#f85149">■ STOP ALL</button></span>
 </header>
 <div class=wrap>
  <div class=card><h2>Tools</h2><div class=jobs id=jobs></div><small>type carriers/bands/channels in the box (blank = all), then click to start. Modem and the SDR tools are independent - start one or both. Radio tools need sudo (run this dashboard with sudo).</small></div>
  <div class=card><h2>Mini PC</h2><div id=sys></div></div>
+ <div class=card style="grid-column:1/-1"><h2>Timings &amp; IQ (measured, live)</h2><div id=timings class=grid3>waiting for the DF / LTE tools to run...</div>
+   <small>last = the most recent reading; med = median over the recent window. These are measured on this mini PC, not assumptions.</small></div>
  <div class=card style="grid-column:1/-1"><h2>Direction finding</h2><div id=df>no target</div></div>
  <div class=card style="grid-column:1/-1"><h2>Cells (modem + SDR) - click DF to point the blade</h2>
    <table><thead><tr><th>EARFCN<th>PCI<th>Operator<th>Cell ID<th>RSRP<th>RSRQ<th>SDR<th></tr></thead><tbody id=cells></tbody></table></div>
- <div class=card style="grid-column:1/-1"><h2>Live output (all timing)</h2>
-   <div id=logtabs class=jobs style="flex-direction:row;flex-wrap:wrap;margin-bottom:8px"></div><pre id=logview></pre></div>
+ <div class=card style="grid-column:1/-1"><h2>Live output (raw, all timing lines)</h2>
+   <div class=row style="margin-bottom:8px"><div id=logtabs class=jobs style="flex:1;flex-direction:row;flex-wrap:wrap"></div>
+     <button onclick="ctl('clear',LOGTAB)">clear this</button><button onclick="ctl('clear')">clear all</button></div><pre id=logview></pre></div>
  <div class=card style="grid-column:1/-1"><h2>pcap files (~/field/pcap)</h2><div id=pcaps></div></div>
 </div>
 <script>
@@ -426,7 +516,7 @@ function bar(pct,hot){let c=pct>85?"hot":pct>65?"warm":"";return `<div class=bar
 function ctl(action,job){fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({action,job,targets:TARGETS[job]||'',spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(load)}
 function buildJobs(s){let h='';for(const k in JOBS){let st=s.jobs[k]||{},on=st.running,nm=JOBS[k][0],ph=JOBS[k][1];
-  h+=`<div class=jobrow><button class="${on?'on':''}" onclick="ctl('${on?'stop':'start'}','${k}')">${nm}${on?' ●':''}</button>`;
+  h+=`<div class=jobrow><button class="${on?'on':''}" onclick="ctl('${on?'stop':'start'}','${k}')">${on?'■ stop '+nm:'▶ '+nm}</button>`;
   if(ph)h+=`<input id=in_${k} placeholder="${ph}" value="${(TARGETS[k]||'').replace(/"/g,'')}" oninput="TARGETS['${k}']=this.value">`;
   h+=`<small id=st_${k}></small></div>`}
   document.getElementById('jobs').innerHTML=h}
@@ -438,6 +528,36 @@ function dfcell(e,p,op,cid){fetch('/api/target',{method:'POST',headers:{'Content
   body:JSON.stringify({earfcn:e,pci:p,operator:op,cell_id:cid,spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(load)}
 function rec(){fetch('/api/record',{method:'POST'}).then(r=>r.json()).then(load)}
 function dial(deg){let w=31,i=Math.max(0,Math.min(w-1,Math.round((deg+90)/180*(w-1))));return '['+'-'.repeat(i)+'|'+'-'.repeat(w-1-i)+']'}
+function st(l,v){return `<div class=stat><span>${l}</span><span>${v}</span></div>`}
+function renderTimings(t){t=t||{};let d=t.df,l=t.lte,s=t.stability,cards='';
+ if(d){cards+=`<div class=tcard><h3>Direction find — per reading</h3>`+
+   st('capture IQ (both ch)',`${d.capture_last} ms <small class=grey>med ${d.capture_med}</small>`)+
+   st('acquire (CFO/sync, one-off)',`${d.acquire_last} ms`)+
+   st('bearing match (cross-corr)',`${d.bearing_last} ms <small class=grey>med ${d.bearing_med}</small>`)+
+   st('<b>total = delay/reading</b>',`<b>${d.total_last} ms</b> <small class=grey>med ${d.total_med}</small>`)+
+   st('throughput',`${d.rate_readings_s!=null?d.rate_readings_s+' readings/s':'-'}`)+
+   `<small class=grey>n=${d.n} readings logged</small></div>`;
+  cards+=`<div class=tcard><h3>IQ / data held</h3>`+
+   st('chunk length',`${d.chunk_ms} ms`)+
+   st('sample rate',`${d.msps} Msps`)+
+   st('samples / chunk / ch',`${d.samples_per_chunk.toLocaleString()}`)+
+   st('held per reading',`${d.held_mb} MB <small class=grey>(${d.channels} ch, cf32)</small>`)+
+   st('stream rate',`${d.stream_mb_s} MB/s`)+
+   `<small class=grey>one 0.5 s chunk per reading — no ring buffer needed (measured)</small></div>`}
+ if(l){cards+=`<div class=tcard><h3>LTE decode (ID+MIB+SIB1)</h3>`+
+   st('last decode',`${l.decode_last} ms`)+
+   st('median decode',`${l.decode_med} ms`)+
+   st('last PCI',`${l.pci}`)+
+   st('got',`${l.result}`)+
+   `<small class=grey>n=${l.n} decodes</small></div>`}
+ if(s){cards+=`<div class=tcard><h3>Stability (${s.kind})</h3>`+
+   st('up',`${s.up_s} s`)+
+   st('readings',`${s.readings} (${s.rate}/s)`)+
+   st('acquired / not-seen',`${s.acquired}× / ${s.notseen}×`)+
+   st('clone flags',`${s.clone}×`)+
+   st('median confidence',`${s.conf}`)+
+   st('median jitter',`±${s.jitter}°`)+`</div>`}
+ document.getElementById('timings').innerHTML=cards||'<small class=grey>waiting for the DF / LTE tools to run (start them with --timing, which the dashboard does automatically)...</small>'}
 function load(s){if(!s||!s.sys){return}
  document.getElementById('clock').textContent=s.time;
  document.getElementById('dfmode').textContent=s.df_mode.toUpperCase();
@@ -461,6 +581,7 @@ function load(s){if(!s||!s.sys){return}
      if(b.clone)dh+=`<div class=red><b>PCI seen from more than one direction - possible clone / fake cell</b></div>`}
    else dh+=`<div class=grey>waiting for a bearing (start Direction find)</div>`}
  document.getElementById('df').innerHTML=dh;
+ renderTimings(s.timings);
  let c='';for(const r of s.cells){let t=s.df&&s.df.target&&s.df.target.earfcn==r.earfcn&&s.df.target.pci==r.pci;
    c+=`<tr class="${t?'tgt':''}"><td>${r.earfcn}<td>${r.pci}<td>${r.operator||''}<td>${r.cell_id!=null?r.cell_id:'-'}<td>${r.rsrp}<td>${r.rsrq}`+
       `<td class="${r.decoded?'green':'grey'}">${r.decoded?'decoded':'-'}`+
@@ -520,6 +641,11 @@ class Handler(BaseHTTPRequestHandler):
                 msg = self.sup.start(job, b.get("targets", ""))
             elif action == "stop":
                 msg = self.sup.stop(job)
+            elif action == "stop_all":
+                self.sup.stop_all()
+                msg = "stopped all tools"
+            elif action == "clear":
+                msg = self.sup.clear_log(job or None)
             else:
                 msg = "unknown action"
             return self._send(200, json.dumps({"msg": msg}))
