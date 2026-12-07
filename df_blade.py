@@ -52,8 +52,23 @@ import numpy as np
 
 import common as C
 import lte_decode as L
+import lte_fastsync                                   # faster PSS/SSS (same answers) - see install() below
 
 C_LIGHT = 299792458.0
+_FASTSYNC_ON = [False]
+
+
+def _enable_fastsync():
+    """Swap in the vectorised PSS/SSS search (lte_fastsync) for the cell-gated DF loop. The PCI-gated bearing
+    folds the PSS and confirms the SSS on every reading; the stock routines rebuild the SSS references tens of
+    thousands of times per call, which on the field mini PC made each bearing take ~3 s instead of well under
+    one. The fast versions give identical answers (lte_fastsync self-tests against the originals). Idempotent."""
+    if not _FASTSYNC_ON[0]:
+        try:
+            lte_fastsync.install()
+            _FASTSYNC_ON[0] = True
+        except Exception as e:                       # noqa: BLE001
+            C.warn("could not enable the fast PSS/SSS search (%s) - bearings will be slower" % e)
 RATE = 2e6                   # 2 Msps is plenty: we only need the carrier's phase, not to decode it
 SWITCH = "switch"            # run_cell_gated returns this when the watched handover target changed
 STOP = "stop"               # ...and this when the user pressed Ctrl-C while watching
@@ -437,6 +452,7 @@ def _print_stats(stats, heartbeat=False):
 def run_cell_gated(args):
     """PCI-gated LTE DF: a bearing to ONE cell tower (by PCI) on a given EARFCN, separating towers that share the
     frequency - and flagging two towers that share the PCI (a possible clone / fake base station)."""
+    _enable_fastsync()                               # vectorised PSS/SSS: ~3 s/bearing -> under 1 s on the mini PC
     import lte_sync as S
     from lte_pci_search import resample_to_lte
     freq_mhz = L.earfcn_to_mhz(args.earfcn)
