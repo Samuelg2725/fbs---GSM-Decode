@@ -58,8 +58,19 @@ def read_target(path):
         return None
 
 
-def sdr_cells(path):
-    """(earfcn, pci) -> the SDR decoder's row for it (latest wins), from lte_cells.csv."""
+def _epoch(s):
+    """An ISO 'YYYY-MM-DDTHH:MM:SS' UTC timestamp as a unix epoch, or None."""
+    import calendar
+    try:
+        return calendar.timegm(time.strptime((s or "")[:19], "%Y-%m-%dT%H:%M:%S"))
+    except (ValueError, TypeError):
+        return None
+
+
+def sdr_cells(path, since=None):
+    """(earfcn, pci) -> the SDR decoder's row for it (latest wins), from lte_cells.csv. With `since` (a unix
+    epoch) only rows written at or after that time count, so a decode left by a PREVIOUS run is not shown as a
+    current SDR decode."""
     out = {}
     if not os.path.exists(path):
         return out
@@ -67,9 +78,14 @@ def sdr_cells(path):
         with open(path) as fh:
             for r in csv.DictReader(fh):
                 try:
-                    out[(int(r["earfcn"]), int(r["pci"]))] = r
+                    key = (int(r["earfcn"]), int(r["pci"]))
                 except (KeyError, ValueError, TypeError):
                     continue
+                if since is not None:
+                    e = _epoch(r.get("utc"))
+                    if e is None or e < since - 1:
+                        continue
+                out[key] = r
     except OSError:
         pass
     return out

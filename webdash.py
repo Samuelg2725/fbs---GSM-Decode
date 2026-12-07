@@ -159,7 +159,119 @@ def _targets_to_flags(name, targets):
         if all(t in ("2.4", "5", "6") for t in toks):
             return ["--bands"] + toks
         return ["--channels"] + toks
+    if name == "wifi_watch":
+        return ["--channel", toks[0]]                      # one channel only
+    if name == "cells":
+        return ["--cells"] + toks                          # EARFCN:PCI,PCI tokens, passed through
     return []
+
+
+# ----------------------------------------------------------------------------------------- the tool registry
+# One source of truth for every tool the dashboard can run and the options it exposes, grouped the way the page
+# shows them. "family" picks how the target box is turned into flags (see _targets_to_flags); "base" is the
+# command before target/option flags; "opts" are the extra controls:
+#   check : a tick box - when ticked, "flag" (and "value" if given) is added
+#   num   : a number box - when filled, [flag, value] is added
+#   text  : a text box   - when filled, [flag, value] is added
+# "need_target" tools refuse to start with an empty box. "cont" marks the ones that run until stopped.
+TOOLS = [
+ # ---- scan: keep running, find everything -------------------------------------------------------------------
+ {"k": "modem", "label": "Modem scan", "group": "Scan - keep running (find everything)", "family": "modem",
+  "base": ["modem_scan.py", "--loop", "--pick"], "cont": True, "sdr": False,
+  "target": "EARFCNs e.g. 6400 6175, or bands 20 3  -  blank = all LTE",
+  "opts": [{"k": "rat_all", "label": "+2G", "type": "check", "flag": "--rat", "value": "all"}]},
+ {"k": "lte", "label": "LTE 4G", "group": "Scan - keep running (find everything)", "family": "lte",
+  "base": ["lte_decode.py", "--loop", "--timing"], "cont": True, "sdr": True,
+  "target": "EARFCNs 6400 6175, or 816.0 for MHz  -  blank = all UK",
+  "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"},
+           {"k": "neighbours", "label": "neighbours", "type": "check", "flag": "--neighbours"},
+           {"k": "nocancel", "label": "no-cancel", "type": "check", "flag": "--no-cancel"},
+           {"k": "secs", "label": "secs", "type": "num", "flag": "--secs"}]},
+ {"k": "gsm", "label": "GSM 2G", "group": "Scan - keep running (find everything)", "family": "gsm",
+  "base": ["gsm_arfcn_fast.py", "--passes", "0"], "cont": True, "sdr": True, "dflt": ["--band", "900"],
+  "target": "band 900 or 1800, or ARFCNs 13 22  -  blank = 900",
+  "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "__gsm_dual"}]},
+ {"k": "nr", "label": "5G NR", "group": "Scan - keep running (find everything)", "family": "nr",
+  "base": ["nr_decode.py", "--loop"], "cont": True, "sdr": True,
+  "target": "bands n78 n1 n3, or 3549.12 for MHz  -  blank = UK bands",
+  "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"},
+           {"k": "raster", "label": "raster-only", "type": "check", "flag": "--raster-only"}]},
+ {"k": "wifi", "label": "Wi-Fi APs", "group": "Scan - keep running (find everything)", "family": "wifi",
+  "base": ["wifi_decode.py", "--loop"], "cont": True, "sdr": True,
+  "target": "channels 1 6 11, or bands 2.4 5  -  blank = all",
+  "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
+ # ---- camp on ONE target continuously (the base for direction finding) --------------------------------------
+ {"k": "lte_track", "label": "LTE track carrier", "group": "Camp on one target (continuous, for DF)",
+  "family": "lte", "base": ["lte_track.py"], "cont": True, "sdr": True, "need_target": True,
+  "target": "one EARFCN e.g. 6400  (required)",
+  "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"},
+           {"k": "saveiq", "label": "save all IQ", "type": "check", "flag": "--save-iq", "value": "all"}]},
+ {"k": "lte_mib", "label": "LTE MIB stream", "group": "Camp on one target (continuous, for DF)",
+  "family": "lte", "base": ["lte_mib_stream.py", "--loop"], "cont": True, "sdr": True, "need_target": True,
+  "target": "one EARFCN e.g. 1363  (required)",
+  "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
+ {"k": "gsm_track", "label": "GSM track cell", "group": "Camp on one target (continuous, for DF)",
+  "family": "gsm", "base": ["gsm_arfcn_fast.py"], "cont": True, "sdr": True, "need_target": True,
+  "target": "one ARFCN e.g. 13  (required)", "opts": []},
+ {"k": "wifi_watch", "label": "Wi-Fi watch channel", "group": "Camp on one target (continuous, for DF)",
+  "family": "wifi_watch", "base": ["wifi_watch.py"], "cont": True, "sdr": True, "need_target": True,
+  "target": "one channel e.g. 7  (required)",
+  "opts": [{"k": "band5", "label": "5 GHz", "type": "check", "flag": "--band", "value": "5"},
+           {"k": "bssid", "label": "BSSID", "type": "text", "flag": "--bssid"}]},
+ # ---- modem + SDR together ----------------------------------------------------------------------------------
+ {"k": "compare", "label": "Compare (modem+SDR)", "group": "Modem + SDR together", "family": "none",
+  "base": ["compare_scan.py"], "cont": True, "sdr": True, "target": None,
+  "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
+ {"k": "sync", "label": "Sync check (same cell)", "group": "Modem + SDR together", "family": "cells",
+  "base": ["sync_check.py"], "cont": False, "sdr": True, "need_target": True,
+  "target": "EARFCN:PCI e.g. 6300:21 6400:1  (required)",
+  "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
+ {"k": "modem_timing", "label": "Modem timing (2G+4G)", "group": "Modem + SDR together", "family": "none",
+  "base": ["modem_timing.py"], "cont": True, "sdr": False, "target": None,
+  "opts": [{"k": "perband", "label": "per-band", "type": "check", "flag": "--per-band"}]},
+ # ---- neighbours & signal -----------------------------------------------------------------------------------
+ {"k": "lte_neigh", "label": "LTE neighbours", "group": "Neighbours & signal", "family": "lte",
+  "base": ["lte_decode.py", "--neighbours"], "cont": False, "sdr": True,
+  "target": "EARFCNs e.g. 6300, or blank = --uk",
+  "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}], "dflt": ["--uk"]},
+ {"k": "gsm_neigh", "label": "GSM neighbours", "group": "Neighbours & signal", "family": "gsm",
+  "base": ["gsm_neigh.py"], "cont": False, "sdr": True, "need_target": True,
+  "target": "one ARFCN e.g. 13  (required)",
+  "opts": [{"k": "follow", "label": "follow", "type": "check", "flag": "--follow"}]},
+ {"k": "spectrum", "label": "Spectrum check", "group": "Neighbours & signal", "family": "none",
+  "base": ["spectrum_check.py"], "cont": False, "sdr": True, "target": None, "opts": []},
+]
+TOOLBYK = {t["k"]: t for t in TOOLS}
+
+
+def build_cmd(sup, name, targets="", opts=None):
+    """Build a tool's full command from the registry: base + target flags + the option controls the user set.
+    Returns (cmd, error). DF is handled separately (it follows the target file), so it is not in TOOLS."""
+    opts = opts or {}
+    spec = TOOLBYK.get(name)
+    if not spec:
+        return None, "unknown tool %s" % name
+    tgt_flags = _targets_to_flags(spec["family"], targets) if spec.get("target") else []
+    if spec.get("need_target") and not tgt_flags:
+        return None, "%s needs a target in its box" % spec["label"]
+    base = list(spec["base"])
+    # gsm "both antennas" is a different script
+    if any(o.get("flag") == "__gsm_dual" and opts.get(o["k"]) for o in spec["opts"]):
+        base = ["gsm_dual.py"] + base[1:]
+    extra = []
+    for o in spec["opts"]:
+        v = opts.get(o["k"])
+        if o["flag"] == "__gsm_dual":
+            continue
+        if o["type"] == "check":
+            if v:
+                extra += [o["flag"]] + ([o["value"]] if o.get("value") else [])
+        elif v not in (None, "", False):
+            extra += [o["flag"], str(v)]
+    cmd = [sys.executable] + base + tgt_flags + extra
+    if not tgt_flags and spec.get("dflt") and not any(f in extra for f in spec["dflt"]):
+        cmd += spec["dflt"]
+    return cmd, None
 
 
 # --------------------------------------------------------------------------------------------- the supervisor
@@ -177,35 +289,24 @@ class Supervisor(object):
         self.df_mode = "auto"                                          # "auto" or "manual"
         self.procs = {}                                                # name -> {proc, started, log}
         self.lock = threading.Lock()
+        self.t0 = time.time()                                          # session start - older SDR decodes don't count
 
     def df_target_path(self):
         return self.manual_target if self.df_mode == "manual" else self.auto_target
 
-    def spec(self, name, targets=""):
-        """The command for each tool, plus the carriers/bands/channels the user typed (blank = that tool's
-        default/all). The radio tools run as given (sudo inherited); the modem writes the auto-pick handover; the
-        DF follows whichever target file the current mode points at."""
-        py = sys.executable
-        flags = _targets_to_flags(name, targets)
-        if name == "modem":
-            # no inner sudo: the dashboard is already run with sudo, so children inherit root AND keep SUDO_USER,
-            # which is what makes them write to the real user's ~/field (an inner sudo would send it to /root)
-            return [py, "modem_scan.py", "--loop", "--pick"] + flags
-        if name == "lte":
-            return [py, "lte_decode.py", "--loop", "--timing"] + flags
-        if name == "gsm":
-            return [py, "gsm_arfcn_fast.py", "--passes", "0"] + (flags or ["--band", "900"])
-        if name == "nr":
-            return [py, "nr_decode.py", "--loop"] + flags
-        if name == "wifi":
-            return [py, "wifi_decode.py", "--loop"] + flags
+    def spec(self, name, targets="", opts=None):
+        """The command for each tool. DF follows the current target file; everything else is built from the tool
+        registry (base + the target box + the option tick boxes). Returns (cmd, error)."""
         if name == "df":
-            return [py, "df_blade.py", "--watch-target", self.df_target_path(), "--spacing", str(self.spacing),
-                    "--secs", "0.5", "--average", "5", "--timing"]
-        return None
+            return [sys.executable, "df_blade.py", "--watch-target", self.df_target_path(),
+                    "--spacing", str(self.spacing), "--secs", "0.5", "--average", str((opts or {}).get("average")
+                    or 5), "--timing"] + (["--bw-rb", str(opts["bw"])] if (opts or {}).get("bw") else []), None
+        return build_cmd(self, name, targets, opts)
 
-    def start(self, name, targets=""):
-        cmd = self.spec(name, targets)
+    def start(self, name, targets="", opts=None):
+        cmd, err = self.spec(name, targets, opts)
+        if err:
+            return err
         if cmd is None:
             return "unknown tool %s" % name
         with self.lock:
@@ -215,7 +316,7 @@ class Supervisor(object):
             logf = open(logpath, "ab", buffering=0)
             logf.write(("\n=== %s  start: %s ===\n" % (C.utc_iso(), " ".join(cmd))).encode())
             env = dict(os.environ, LD_LIBRARY_PATH=os.environ.get("LD_LIBRARY_PATH", "/usr/local/lib"),
-                       STATUS_LINES="1")
+                       STATUS_LINES="1", PYTHONUNBUFFERED="1")          # flush lines so the web terminal is live
             try:
                 proc = subprocess.Popen(cmd, cwd=HERE, stdout=logf, stderr=subprocess.STDOUT, env=env,
                                         start_new_session=True)
@@ -259,7 +360,7 @@ class Supervisor(object):
 
     def status(self):
         out = {}
-        for name in ("modem", "lte", "gsm", "nr", "wifi", "df"):
+        for name in [t["k"] for t in TOOLS] + ["df"]:
             info = self.procs.get(name)
             if info and info["proc"].poll() is None:
                 out[name] = {"running": True, "uptime": round(time.time() - info["started"]),
@@ -298,7 +399,7 @@ class Supervisor(object):
     def clear_log(self, name=None):
         """Truncate one tool's output log (or all of them) so the live-output pane starts fresh. A running tool
         keeps writing to the same file, so new lines appear again straight away."""
-        names = [name] if name else ("modem", "lte", "gsm", "nr", "wifi", "df")
+        names = [name] if name else ([t["k"] for t in TOOLS] + ["df"])
         for n in names:
             p = os.path.join(self.logdir, "%s.log" % n)
             try:
@@ -309,9 +410,9 @@ class Supervisor(object):
 
 
 # --------------------------------------------------------------------------------------------- state assembly
-def merged_cells(field):
-    """Every LTE cell the modem heard plus the SDR-decoded flag, as rows for the table."""
-    sdr = DB.sdr_cells(os.path.join(field, "lte_cells.csv"))
+def merged_cells(field, since=None):
+    """Every LTE cell the modem heard plus the SDR-decoded flag (only SDR decodes from this session), as rows."""
+    sdr = DB.sdr_cells(os.path.join(field, "lte_cells.csv"), since=since)
     modem = DB.modem_cells(os.path.join(field, "modem_cells.csv"))
     rows = []
     for m in modem:
@@ -323,6 +424,7 @@ def merged_cells(field):
 
 
 REC = {"on": False, "path": None}
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")              # strip terminal colour codes for the web view
 
 
 def build_state(sup):
@@ -343,13 +445,22 @@ def build_state(sup):
         b = DB.latest_bearing(os.path.join(field, "df.csv"), tgt["earfcn"], tgt["pci"])
         df = {"target": tgt, "bearing": b}
     logs = {}
-    for n in ("df", "lte", "modem", "gsm", "nr", "wifi"):
+    for n in ["df"] + [t["k"] for t in TOOLS]:
         p = os.path.join(sup.logdir, "%s.log" % n)
-        if os.path.exists(p):
-            logs[n] = DB.tail(p, 16)
+        try:
+            recent = os.path.getmtime(p) > time.time() - 900    # a one-shot tool's output stays visible ~15 min
+        except OSError:
+            recent = False
+        if sup.running(n) or recent:                       # running now, or finished recently (don't lose output)
+            logs[n] = [_ANSI.sub("", ln) for ln in DB.tail(p, 600)]   # the full terminal scrollback, colours stripped
+    try:
+        cells_age = round(time.time() - os.path.getmtime(os.path.join(field, "modem_cells.csv")))
+    except OSError:
+        cells_age = None
     state = {"time": time.strftime("%H:%M:%S"), "df_mode": sup.df_mode, "sys": sys_stats,
-             "jobs": sup.status(), "cells": merged_cells(field), "df": df, "logs": logs,
-             "timings": _timings(sup), "pcaps": _pcaps(field), "recording": REC["on"]}
+             "jobs": sup.status(), "cells": merged_cells(field, since=sup.t0), "df": df, "logs": logs,
+             "timings": _timings(sup), "pcaps": _pcaps(field), "recording": REC["on"],
+             "tools": TOOLS, "modem_on": sup.running("modem"), "cells_age": cells_age}
     if REC["on"] and REC["path"]:
         _record_row(state)
     return state
@@ -476,12 +587,19 @@ table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,t
 th{color:#8b949e;font-weight:600}.green{color:#3fb950}.grey{color:#8b949e}.yellow{color:#d29922}.red{color:#f85149}
 .big{font-size:30px;font-weight:700;font-variant-numeric:tabular-nums}.dial{font-family:ui-monospace,monospace;color:#8b949e}
 pre{margin:0;max-height:150px;overflow:auto;font:12px/1.35 ui-monospace,monospace;color:#8b949e;white-space:pre-wrap}
+pre.term{max-height:460px;background:#010409;border:1px solid #30363d;border-radius:6px;padding:10px;color:#c9d1d9;white-space:pre}
 .jobs{display:flex;gap:8px;flex-wrap:wrap}.tgt{outline:2px solid #2f81f7}
 small{color:#8b949e}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .grid3{display:grid;gap:10px 18px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
 .grid3 .tcard{background:#0d1117;border:1px solid #21262d;border-radius:6px;padding:8px 10px}
 .grid3 .tcard h3{font-size:12px;margin:0 0 6px;color:#58a6ff;text-transform:uppercase;letter-spacing:.03em}
 .grid3 .stat span:last-child{color:#e6edf3;font-weight:600}
+.grp{margin:12px 0 4px;color:#58a6ff;font-size:11px;text-transform:uppercase;letter-spacing:.05em;font-weight:700}
+.grp:first-child{margin-top:0}
+label.opt{display:inline-flex;gap:4px;align-items:center;font-size:12px;color:#adbac7;background:#0d1117;border:1px solid #30363d;border-radius:5px;padding:3px 7px;cursor:pointer;user-select:none}
+label.opt input{margin:0}.optin{width:62px}.tgtin{flex:1;min-width:150px}
+a.dl{color:#58a6ff;text-decoration:none}a.dl:hover{text-decoration:underline}
+.del{color:#f85149;cursor:pointer;padding:0 4px}
 </style></head><body>
 <header><h1>FBS field dashboard</h1><span id=clock class=grey></span>
 <span class=row>DF source: <b id=dfmode></b> <button onclick="ctl('auto')">back to AUTO</button></span>
@@ -490,43 +608,60 @@ small{color:#8b949e}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap
 <span class=row><button onclick="ctl('stop_all')" style="background:#6e1414;border-color:#f85149">■ STOP ALL</button></span>
 </header>
 <div class=wrap>
- <div class=card><h2>Tools</h2><div class=jobs id=jobs></div><small>type carriers/bands/channels in the box (blank = all), then click to start. Modem and the SDR tools are independent - start one or both. Radio tools need sudo (run this dashboard with sudo).</small></div>
+ <div class=card style="grid-column:1/-1"><h2>Tools - every tool from the README</h2><div id=jobs></div>
+   <small>Type the carriers/bands/channels/MACs in the box (blank = that tool's default), tick the options, then press ▶. <b>Only one SDR tool can use the BladeRF at a time</b> - start a second and it reports "no bladeRF device available". The modem uses its own USB modem, so it can run alongside one SDR tool. Press a running (green) button to stop it, or STOP ALL. Radio tools need sudo (run this dashboard with sudo).</small></div>
  <div class=card><h2>Mini PC</h2><div id=sys></div></div>
  <div class=card style="grid-column:1/-1"><h2>Timings &amp; IQ (measured, live)</h2><div id=timings class=grid3>waiting for the DF / LTE tools to run...</div>
    <small>last = the most recent reading; med = median over the recent window. These are measured on this mini PC, not assumptions.</small></div>
- <div class=card style="grid-column:1/-1"><h2>Direction finding</h2><div id=df>no target</div></div>
+ <div class=card style="grid-column:1/-1"><h2>Direction finding</h2>
+   <div class="row" style="margin-bottom:8px"><button id=dfbtn class=df onclick="dfctl()">▶ Direction find</button>
+     <small id=dfstat class=grey></small>
+     <span>average <input id=dfavg size=3 value="5" title="captures averaged (1 = most responsive, moving)"></span>
+     <span>bw-rb <input id=dfbw size=4 placeholder="auto" title="capture bandwidth in resource blocks (6/15/25/50/75/100)"></span>
+     <small class=grey>points at the target below (AUTO = modem's pick, or click a cell)</small></div>
+   <div id=df>no target</div></div>
  <div class=card style="grid-column:1/-1"><h2>Cells (modem + SDR) - click DF to point the blade</h2>
-   <table><thead><tr><th>EARFCN<th>PCI<th>Operator<th>Cell ID<th>RSRP<th>RSRQ<th>SDR<th></tr></thead><tbody id=cells></tbody></table></div>
- <div class=card style="grid-column:1/-1"><h2>Live output (raw, all timing lines)</h2>
+   <div id=cellnote style="margin-bottom:6px"></div>
+   <table><thead><tr><th>EARFCN<th>PCI<th>Operator<th>Cell ID<th>RSRP<th>RSRQ<th>SDR<th></tr></thead><tbody id=cells></tbody></table>
+   <small>SDR = decoded by the SDR <b>in this session</b> (a fresh ~/field/lte_cells.csv row). An old decode from a previous run is not counted.</small></div>
+ <div class=card style="grid-column:1/-1"><h2>Live output - everything the terminal shows</h2>
    <div class=row style="margin-bottom:8px"><div id=logtabs class=jobs style="flex:1;flex-direction:row;flex-wrap:wrap"></div>
-     <button onclick="ctl('clear',LOGTAB)">clear this</button><button onclick="ctl('clear')">clear all</button></div><pre id=logview></pre></div>
- <div class=card style="grid-column:1/-1"><h2>pcap files (~/field/pcap)</h2><div id=pcaps></div></div>
+     <button onclick="ctl('clear',LOGTAB)">clear this</button><button onclick="ctl('clear')">clear all</button></div>
+   <pre id=logview class=term></pre><small>the full output of the selected tool, live - gain lines, cell search, interference cancellation, the result tables, 5G sweep, track cycles. Follows the tail unless you scroll up.</small></div>
+ <div class=card style="grid-column:1/-1"><h2>pcap files (~/field/pcap)</h2><div id=pcaps></div>
+   <small>click a filename to download it onto this computer (the Mac). ✕ deletes it on the mini PC.</small></div>
 </div>
 <script>
-const JOBS={modem:["Modem scan","EARFCNs e.g. 6400 6175, or bands 20 3 — blank = all"],
- lte:["LTE 4G","EARFCNs e.g. 6400 6175, or 816.0 for MHz — blank = all"],
- gsm:["GSM 2G","band 900 or 1800, or ARFCNs 13 22 — blank = 900"],
- nr:["5G NR","bands n78 n1 n3, or 3549.12 for MHz — blank = UK bands"],
- wifi:["Wi-Fi","channels 1 6 11, or bands 2.4 5 — blank = all"],
- df:["Direction find",""]};
-const TARGETS={};
-let lastJobsSig="";
-let LOGTAB="df";
+const TARGETS={},OPTS={},META={};
+let lastSig="",LOGTAB="",CUR=null;
+function esc(x){return String(x==null?'':x).replace(/"/g,'&quot;')}
 function bar(pct,hot){let c=pct>85?"hot":pct>65?"warm":"";return `<div class=bar><i class="${c}" style="width:${Math.max(0,Math.min(100,pct||0))}%"></i></div>`}
-function ctl(action,job){fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({action,job,targets:TARGETS[job]||'',spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(load)}
-function buildJobs(s){let h='';for(const k in JOBS){let st=s.jobs[k]||{},on=st.running,nm=JOBS[k][0],ph=JOBS[k][1];
-  h+=`<div class=jobrow><button class="${on?'on':''}" onclick="ctl('${on?'stop':'start'}','${k}')">${on?'■ stop '+nm:'▶ '+nm}</button>`;
-  if(ph)h+=`<input id=in_${k} placeholder="${ph}" value="${(TARGETS[k]||'').replace(/"/g,'')}" oninput="TARGETS['${k}']=this.value">`;
-  h+=`<small id=st_${k}></small></div>`}
-  document.getElementById('jobs').innerHTML=h}
-function renderJobs(s){let sig=Object.keys(JOBS).map(k=>s.jobs[k]&&s.jobs[k].running?'1':'0').join('');
-  if(sig!==lastJobsSig){lastJobsSig=sig;buildJobs(s)}
-  for(const k in JOBS){let st=s.jobs[k]||{},el=document.getElementById('st_'+k);
-    if(el)el.textContent=st.running?`${st.uptime}s${st.cpu!=null?' '+st.cpu+'%':''}`:''}}
+function setopt(k,o,v){(OPTS[k]=OPTS[k]||{})[o]=v}
+function ctl(action,job,opts){fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({action,job,targets:TARGETS[job]||'',opts:opts||OPTS[job]||{},
+    spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(r=>{if(r&&r.msg&&/need|unknown|could not|no blade/i.test(r.msg))alert(r.msg);poll()})}
+function buildJobs(s){let tools=s.tools||[],h='',grp='';
+  for(const t of tools){META[t.k]=t;let st=s.jobs[t.k]||{},on=st.running;
+    if(t.group!==grp){grp=t.group;h+=`<div class=grp>${grp}</div>`}
+    h+=`<div class=jobrow><button style="min-width:150px" class="${on?'on':''}" onclick="ctl('${on?'stop':'start'}','${t.k}')">${on?'■ stop '+t.label:'▶ '+t.label}</button>`;
+    if(t.target)h+=`<input class=tgtin placeholder="${esc(t.target)}" value="${esc(TARGETS[t.k])}" oninput="TARGETS['${t.k}']=this.value">`;
+    for(const o of (t.opts||[])){let ov=(OPTS[t.k]||{})[o.k];
+      if(o.type==='check')h+=`<label class=opt><input type=checkbox ${ov?'checked':''} onchange="setopt('${t.k}','${o.k}',this.checked)">${o.label}</label>`;
+      else h+=`<input class=optin placeholder="${esc(o.label)}" value="${esc(ov)}" oninput="setopt('${t.k}','${o.k}',this.value)">`}
+    h+=`<small id=st_${t.k} class=grey></small></div>`}
+  document.getElementById('jobs').innerHTML=h||'<small class=grey>loading tools…</small>'}
+function renderJobs(s){let tools=s.tools||[];
+  let sig=tools.map(t=>t.k+(s.jobs[t.k]&&s.jobs[t.k].running?'1':'0')).join('');
+  if(sig!==lastSig){lastSig=sig;buildJobs(s)}
+  for(const t of tools){let st=s.jobs[t.k]||{},el=document.getElementById('st_'+t.k);
+    if(el)el.textContent=st.running?`${st.uptime}s${st.cpu!=null?' · '+st.cpu+'%':''}`:''}}
+function dfctl(){let on=CUR&&CUR.jobs&&CUR.jobs.df&&CUR.jobs.df.running;
+  ctl(on?'stop':'start','df',{average:parseInt(document.getElementById('dfavg').value)||5,
+    bw:document.getElementById('dfbw').value.trim()})}
 function dfcell(e,p,op,cid){fetch('/api/target',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({earfcn:e,pci:p,operator:op,cell_id:cid,spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(load)}
-function rec(){fetch('/api/record',{method:'POST'}).then(r=>r.json()).then(load)}
+  body:JSON.stringify({earfcn:e,pci:p,operator:op,cell_id:cid,spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(poll)}
+function pcapDel(n){if(confirm('Delete '+n+'?'))fetch('/api/pcap_delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})}).then(r=>r.json()).then(poll)}
+function rec(){fetch('/api/record',{method:'POST'}).then(r=>r.json()).then(poll)}
 function dial(deg){let w=31,i=Math.max(0,Math.min(w-1,Math.round((deg+90)/180*(w-1))));return '['+'-'.repeat(i)+'|'+'-'.repeat(w-1-i)+']'}
 function st(l,v){return `<div class=stat><span>${l}</span><span>${v}</span></div>`}
 function renderTimings(t){t=t||{};let d=t.df,l=t.lte,s=t.stability,cards='';
@@ -559,8 +694,12 @@ function renderTimings(t){t=t||{};let d=t.df,l=t.lte,s=t.stability,cards='';
    st('median jitter',`±${s.jitter}°`)+`</div>`}
  document.getElementById('timings').innerHTML=cards||'<small class=grey>waiting for the DF / LTE tools to run (start them with --timing, which the dashboard does automatically)...</small>'}
 function load(s){if(!s||!s.sys){return}
+ CUR=s;
  document.getElementById('clock').textContent=s.time;
  document.getElementById('dfmode').textContent=s.df_mode.toUpperCase();
+ let dfon=s.jobs.df&&s.jobs.df.running,dfb=document.getElementById('dfbtn');
+ dfb.textContent=dfon?'■ stop Direction find':'▶ Direction find';dfb.className=dfon?'on':'';
+ document.getElementById('dfstat').textContent=dfon?`running ${s.jobs.df.uptime}s`:'stopped';
  document.getElementById('recbtn').textContent=s.recording?'stop recording stats':'start recording stats';
  document.getElementById('recbtn').className=s.recording?'on':'';
  renderJobs(s);
@@ -587,12 +726,17 @@ function load(s){if(!s||!s.sys){return}
       `<td class="${r.decoded?'green':'grey'}">${r.decoded?'decoded':'-'}`+
       `<td><button class=df onclick="dfcell(${r.earfcn},${r.pci},'${(r.operator||'').replace(/'/g,'')}',${r.cell_id!=null?r.cell_id:'null'})">DF</button></tr>`}
  document.getElementById('cells').innerHTML=c||'<tr><td colspan=8 class=grey>no cells yet - start the modem scan</td></tr>';
+ let note=document.getElementById('cellnote');
+ if(note)note.innerHTML=s.modem_on?`<span class=green>modem running</span> · updated ${s.cells_age!=null?s.cells_age+'s ago':'-'}`
+   :`<span class=yellow>modem not running</span> - these cells are the last scan${s.cells_age!=null?' ('+s.cells_age+'s ago)':''}; start Modem scan for live cells`;
  let logs=s.logs||{},tabs=Object.keys(logs);
- if(!tabs.includes(LOGTAB))LOGTAB=tabs[0]||'df';
- document.getElementById('logtabs').innerHTML=tabs.map(t=>`<button class="${t===LOGTAB?'on':''}" onclick="LOGTAB='${t}';poll()">${JOBS[t]?JOBS[t][0]:t}</button>`).join('')||'<small class=grey>start a tool to see its live output</small>';
- document.getElementById('logview').textContent=(logs[LOGTAB]||[]).join('\\n')||'(no output yet)';
+ if(!tabs.includes(LOGTAB))LOGTAB=tabs[0]||'';
+ document.getElementById('logtabs').innerHTML=tabs.map(t=>`<button class="${t===LOGTAB?'on':''}" onclick="LOGTAB='${t}';poll()">${META[t]?META[t].label:t}</button>`).join('')||'<small class=grey>start a tool to see its full live output here</small>';
+ let lv=document.getElementById('logview'),atEnd=lv.scrollTop+lv.clientHeight>=lv.scrollHeight-40;
+ lv.textContent=(logs[LOGTAB]||[]).join('\\n')||'(no output yet)';
+ if(atEnd)lv.scrollTop=lv.scrollHeight;                       // follow the tail unless the user scrolled up
  let pc=s.pcaps||[];
- document.getElementById('pcaps').innerHTML=pc.length?pc.map(f=>`<div class=stat><span>${f.name}</span><span>${f.mb} MB · ${f.age}s ago</span></div>`).join(''):'<small class=grey>none yet</small>';
+ document.getElementById('pcaps').innerHTML=pc.length?pc.map(f=>`<div class=stat><span><a class=dl href="/api/pcap?name=${encodeURIComponent(f.name)}" download>${f.name}</a></span><span>${f.mb} MB · ${f.age}s ago <span class=del title="delete" onclick="pcapDel('${f.name}')">✕</span></span></div>`).join(''):'<small class=grey>none yet</small>';
 }
 function poll(){fetch('/api/state').then(r=>r.json()).then(load).catch(()=>{})}
 setInterval(poll,1000);poll();
@@ -627,7 +771,30 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, PAGE, "text/html; charset=utf-8")
         if self.path.startswith("/api/state"):
             return self._send(200, json.dumps(build_state(self.sup)))
+        if self.path.startswith("/api/pcap?"):
+            return self._serve_pcap()
         self._send(404, "{}")
+
+    def _serve_pcap(self):
+        """Download one pcap file to the browser (click a file in the list -> saves on the Mac). The name is
+        matched against the real listing so only files actually in ~/field/pcap can be fetched."""
+        from urllib.parse import urlparse, parse_qs
+        want = (parse_qs(urlparse(self.path).query).get("name") or [""])[0]
+        pdir = os.path.join(self.sup.field, "pcap")
+        path = os.path.join(pdir, os.path.basename(want))     # basename: no path traversal
+        if not want or not os.path.isfile(path) or os.path.dirname(os.path.abspath(path)) != os.path.abspath(pdir):
+            return self._send(404, "{}")
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            return self._send(404, "{}")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/vnd.tcpdump.pcap")
+        self.send_header("Content-Disposition", 'attachment; filename="%s"' % os.path.basename(path))
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_POST(self):
         b = self._body()
@@ -638,7 +805,7 @@ class Handler(BaseHTTPRequestHandler):
             if action == "auto":
                 msg = self.sup.set_auto()
             elif action == "start":
-                msg = self.sup.start(job, b.get("targets", ""))
+                msg = self.sup.start(job, b.get("targets", ""), b.get("opts") or {})
             elif action == "stop":
                 msg = self.sup.stop(job)
             elif action == "stop_all":
@@ -654,6 +821,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.sup.spacing = float(b["spacing"])
             msg = self.sup.set_manual_target(b)
             return self._send(200, json.dumps({"msg": msg}))
+        if self.path == "/api/pcap_delete":
+            pdir = os.path.join(self.sup.field, "pcap")
+            path = os.path.join(pdir, os.path.basename(b.get("name", "")))
+            ok = False
+            if os.path.dirname(os.path.abspath(path)) == os.path.abspath(pdir) and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                    ok = True
+                except OSError:
+                    pass
+            return self._send(200, json.dumps({"deleted": ok}))
         if self.path == "/api/record":
             REC["on"] = not REC["on"]
             if REC["on"]:

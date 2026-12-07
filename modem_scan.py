@@ -23,6 +23,7 @@ Before the first run after a reboot the serial ports need the driver:
   sudo modprobe option && echo 1d12 0101 | sudo tee /sys/bus/usb-serial/drivers/option1/new_id
 """
 import argparse
+import calendar
 import csv
 import glob
 import os
@@ -196,8 +197,21 @@ def parse(lines):
     return cells
 
 
-def sdr_results():
-    """(earfcn, pci) -> set of Cell IDs the SDR decoded, from lte_cells.csv."""
+START_EPOCH = time.time()                                # when this run started - older SDR decodes don't count
+
+
+def _epoch(s):
+    """An ISO 'YYYY-MM-DDTHH:MM:SS' UTC timestamp as a unix epoch, or None."""
+    try:
+        return calendar.timegm(time.strptime((s or "")[:19], "%Y-%m-%dT%H:%M:%S"))
+    except (ValueError, TypeError):
+        return None
+
+
+def sdr_results(since=START_EPOCH):
+    """(earfcn, pci) -> set of Cell IDs the SDR decoded in THIS session, from lte_cells.csv. Rows older than
+    `since` (by default when this program started) are ignored, so a decode left in the CSV by a PREVIOUS run is
+    not reported as 'SDR decoded' - the modem only credits the SDR for a cell it decoded while this run is going."""
     out = {}
     if not os.path.exists(SDR_CSV):
         return out
@@ -207,6 +221,10 @@ def sdr_results():
                 key = (int(r["earfcn"]), int(r["pci"]))
             except (ValueError, KeyError, TypeError):
                 continue
+            if since is not None:
+                e = _epoch(r.get("utc"))
+                if e is None or e < since - 1:            # 1 s slack for clock granularity
+                    continue
             out.setdefault(key, set())
             if r.get("cell_id"):
                 out[key].add(int(r["cell_id"]))
