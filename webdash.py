@@ -181,7 +181,7 @@ TOOLS = [
   "target": "EARFCNs e.g. 6400 6175, or bands 20 3  -  blank = all LTE",
   "opts": [{"k": "rat_all", "label": "+2G", "type": "check", "flag": "--rat", "value": "all"}]},
  {"k": "lte", "label": "LTE 4G", "group": "Scan - keep running (find everything)", "family": "lte",
-  "base": ["lte_decode.py", "--loop", "--timing"], "cont": True, "sdr": True,
+  "base": ["lte_decode.py", "--loop", "--timing"], "cont": True, "sdr": True, "dflt": ["--uk"],
   "target": "EARFCNs 6400 6175, or 816.0 for MHz  -  blank = all UK",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"},
            {"k": "neighbours", "label": "neighbours", "type": "check", "flag": "--neighbours"},
