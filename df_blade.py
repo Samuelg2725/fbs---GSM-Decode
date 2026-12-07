@@ -333,7 +333,8 @@ def _cell_instances(x1l, x2l, pci, offset_hz, spacing, freq_hz, cal_phase, max_i
     return out
 
 
-def _crs_bearing(x1, x2, pci, offset_hz, rate, spacing, freq_hz, cal_phase, n_rb=None, ports=2, align=None):
+def _crs_bearing(x1, x2, pci, offset_hz, rate, spacing, freq_hz, cal_phase, n_rb=None, ports=2, align=None,
+                 align_win=False):
     """Bearing to ONE cell from its cell-specific reference signals (CRS) - the pilot tones every LTE cell sends
     on a fixed comb in EVERY slot. This is what "decoding helps the DF" really means: knowing the PCI tells us
     exactly which subcarriers carry this cell's pilots (comb offset = PCI mod 6), and the MIB's bandwidth tells
@@ -389,7 +390,13 @@ def _crs_bearing(x1, x2, pci, offset_hz, rate, spacing, freq_hz, cal_phase, n_rb
             return None
         return cross, p1, p2, nre
 
-    offs = [int(align)] if align is not None else list(range(0, slot_len, max(1, slot_len // 24)))
+    step = max(1, slot_len // 24)
+    if align is None:
+        offs = list(range(0, slot_len, step))         # full sweep: we do not know where the slots sit
+    elif align_win:
+        offs = sorted({(int(align) + d * step) % slot_len for d in range(-2, 3)})   # 5 offsets around the seed
+    else:
+        offs = [int(align) % slot_len]
     best = None
     for off in offs:
         r = measure(off)
@@ -480,6 +487,14 @@ def run_cell_gated(args):
                % (cap_rate / 1e6, crs_nrb))
     from collections import deque
     crs_hist = deque(maxlen=max(1, args.average))     # recent CRS cross-vectors, summed for a steadier bearing
+    # the CRS bearing's slow part is sweeping 24 slot-alignments each reading. The PSS fold already finds the
+    # frame timing every reading, and the slot alignment is a fixed offset from it (the capture start shifts both
+    # together), so after one full sweep we anchor to the PSS peak and then search only a small window - cutting
+    # the bearing from seconds to a fraction of a second. A full sweep re-anchors periodically and on a lost lock.
+    import lte_cancel as _K
+    _slot_len = _K.grid(S.FS)[3]
+    crs_anchor = [None]                               # (winning align - pss_phase % slot_len), constant per cell
+    crs_count = [0]
     try:
         locked = [False]
         misses = [0]
@@ -548,12 +563,29 @@ def run_cell_gated(args):
                 crs = None
                 if len(tgt) == 1:
                     try:
-                        if cap_rate > LTE_FS:        # wide capture: use the full band's pilots
+                        if cap_rate > LTE_FS:        # wide capture: use the full band's pilots (full sweep)
                             crs = _crs_bearing(hi1, hi2, pci, offset_hz[0], cap_rate, args.spacing, freq_hz,
                                                args.cal_phase, n_rb=crs_nrb)
                         else:
-                            crs = _crs_bearing(x1, x2, pci, offset_hz[0], S.FS, args.spacing, freq_hz,
-                                               args.cal_phase)
+                            # seed the slot alignment from this reading's PSS peak; full-sweep only to (re)anchor
+                            p = tgt[0].get("phase")
+                            seed = None
+                            if crs_anchor[0] is not None and p is not None:
+                                seed = (p % _slot_len + crs_anchor[0]) % _slot_len
+                            if seed is None or crs_count[0] % 30 == 0:
+                                crs = _crs_bearing(x1, x2, pci, offset_hz[0], S.FS, args.spacing, freq_hz,
+                                                   args.cal_phase)
+                                if crs and p is not None:
+                                    crs_anchor[0] = (crs["align"] - p % _slot_len) % _slot_len
+                            else:
+                                crs = _crs_bearing(x1, x2, pci, offset_hz[0], S.FS, args.spacing, freq_hz,
+                                                   args.cal_phase, align=seed, align_win=True)
+                                if crs is None or crs["coh"] < CRS_MIN_COH:   # seed missed: full sweep, re-anchor
+                                    crs = _crs_bearing(x1, x2, pci, offset_hz[0], S.FS, args.spacing, freq_hz,
+                                                       args.cal_phase)
+                                    if crs and p is not None:
+                                        crs_anchor[0] = (crs["align"] - p % _slot_len) % _slot_len
+                            crs_count[0] += 1
                     except Exception:                # noqa: BLE001
                         crs = None
                     # the CRS bearing uses thousands of pilots across the band vs the PSS's handful, so it is the
