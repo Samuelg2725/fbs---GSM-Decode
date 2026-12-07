@@ -91,13 +91,16 @@ def sdr_cells(path, since=None):
     return out
 
 
-def modem_cells(path, keep_secs=120):
-    """The LTE cells the modem has reported recently -> list of dicts, strongest first. modem_cells.csv columns:
+def modem_cells(path, keep_secs=120, fresh_s=None):
+    """The LTE cells the modem reported -> list of dicts, strongest first. With `fresh_s` only cells the modem
+    has seen in the last `fresh_s` seconds are kept, so a cell the modem is no longer hearing drops off the list
+    instead of lingering. modem_cells.csv columns:
     utc,rat,freq,pci_or_bsic,plmn,tac_or_lac,cell_id,enb,sector,level_dbm,rsrq,barred."""
     rows = tail(path, 4000)
     if not rows:
         return []
-    best = {}
+    now = time.time()
+    best, last_seen = {}, {}
     for line in rows:
         f = line.split(",")
         if len(f) < 10 or f[1] != "LTE":
@@ -108,10 +111,17 @@ def modem_cells(path, keep_secs=120):
         except ValueError:
             continue
         key = (earfcn, pci)
+        e = _epoch(f[0])
+        if e:
+            last_seen[key] = max(last_seen.get(key, 0), e)
         if key not in best or level >= best[key]["level"]:
             best[key] = {"earfcn": earfcn, "pci": pci, "plmn": f[4], "cell_id": cid, "level": level,
                          "rsrq": f[10] if len(f) > 10 else ""}
-    return sorted(best.values(), key=lambda c: -c["level"])
+    out = []
+    for key, c in best.items():
+        if fresh_s is None or (last_seen.get(key) and last_seen[key] >= now - fresh_s):
+            out.append(c)
+    return sorted(out, key=lambda c: -c["level"])
 
 
 def latest_bearing(path, earfcn, pci, window_s=5.0):

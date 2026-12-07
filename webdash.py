@@ -413,7 +413,7 @@ class Supervisor(object):
 def merged_cells(field, since=None):
     """Every LTE cell the modem heard plus the SDR-decoded flag (only SDR decodes from this session), as rows."""
     sdr = DB.sdr_cells(os.path.join(field, "lte_cells.csv"), since=since)
-    modem = DB.modem_cells(os.path.join(field, "modem_cells.csv"))
+    modem = DB.modem_cells(os.path.join(field, "modem_cells.csv"), fresh_s=35)   # only cells seen in the last ~3 scans
     rows = []
     for m in modem:
         row = sdr.get((m["earfcn"], m["pci"]))
@@ -600,25 +600,27 @@ label.opt{display:inline-flex;gap:4px;align-items:center;font-size:12px;color:#a
 label.opt input{margin:0}.optin{width:62px}.tgtin{flex:1;min-width:150px}
 a.dl{color:#58a6ff;text-decoration:none}a.dl:hover{text-decoration:underline}
 .del{color:#f85149;cursor:pointer;padding:0 4px}
+button.gear{min-width:0;padding:5px 9px;color:#8b949e}button.gear.open{color:#58a6ff;border-color:#58a6ff}
 </style></head><body>
 <header><h1>FBS field dashboard</h1><span id=clock class=grey></span>
 <span class=row>DF source: <b id=dfmode></b> <button onclick="ctl('auto')">back to AUTO</button></span>
 <span class=row>spacing <input id=sp size=4 value="0.18"> m</span>
 <span class=row><button id=recbtn onclick="rec()">start recording stats</button></span>
+<span class=row><label class=opt><input type=checkbox id=adv onchange="SHOWADV=this.checked;lastSig='';buildJobs(CUR)">show all tools</label></span>
 <span class=row><button onclick="ctl('stop_all')" style="background:#6e1414;border-color:#f85149">■ STOP ALL</button></span>
 </header>
 <div class=wrap>
- <div class=card style="grid-column:1/-1"><h2>Tools - every tool from the README</h2><div id=jobs></div>
-   <small>Type the carriers/bands/channels/MACs in the box (blank = that tool's default), tick the options, then press ▶. <b>Only one SDR tool can use the BladeRF at a time</b> - start a second and it reports "no bladeRF device available". The modem uses its own USB modem, so it can run alongside one SDR tool. Press a running (green) button to stop it, or STOP ALL. Radio tools need sudo (run this dashboard with sudo).</small></div>
+ <div class=card style="grid-column:1/-1"><h2>Tools</h2><div id=jobs></div>
+   <small>Press ▶ to start a tool, press it again (it turns green ■) to stop, or <b>STOP ALL</b>. The <b>⚙</b> next to a tool opens its target box and options - most of the time you don't need them. Tick <b>show all tools</b> (top) for the full set beyond the three core ones. <b>Only one SDR tool can use the BladeRF at a time</b> (the modem is separate, so it can run alongside one). Radio tools need sudo.</small></div>
  <div class=card><h2>Mini PC</h2><div id=sys></div></div>
  <div class=card style="grid-column:1/-1"><h2>Timings &amp; IQ (measured, live)</h2><div id=timings class=grid3>waiting for the DF / LTE tools to run...</div>
    <small>last = the most recent reading; med = median over the recent window. These are measured on this mini PC, not assumptions.</small></div>
  <div class=card style="grid-column:1/-1"><h2>Direction finding</h2>
    <div class="row" style="margin-bottom:8px"><button id=dfbtn class=df onclick="dfctl()">▶ Direction find</button>
      <small id=dfstat class=grey></small>
-     <span>average <input id=dfavg size=3 value="5" title="captures averaged (1 = most responsive, moving)"></span>
-     <span>bw-rb <input id=dfbw size=4 placeholder="auto" title="capture bandwidth in resource blocks (6/15/25/50/75/100)"></span>
-     <small class=grey>points at the target below (AUTO = modem's pick, or click a cell)</small></div>
+     <span title="how many captures are averaged into one bearing: low = reacts fast while you move, high = steadier when standing still">steadiness <input id=dfavg size=3 value="5"> <small class=grey>1 fast · 8 steady</small></span>
+     <span title="how wide a slice of the cell to capture; auto uses the cell's own bandwidth">capture width <input id=dfbw size=4 placeholder="auto"> <small class=grey>auto is fine</small></span></div>
+   <div style="margin-bottom:6px"><small class=grey>Points at the cell shown below. <b>AUTO</b> = the modem's strongest pick; or click <b>DF</b> on any cell in the table to aim at that one.</small></div>
    <div id=df>no target</div></div>
  <div class=card style="grid-column:1/-1"><h2>Cells (modem + SDR) - click DF to point the blade</h2>
    <div id=cellnote style="margin-bottom:6px"></div>
@@ -633,25 +635,33 @@ a.dl{color:#58a6ff;text-decoration:none}a.dl:hover{text-decoration:underline}
 </div>
 <script>
 const TARGETS={},OPTS={},META={};
-let lastSig="",LOGTAB="",CUR=null;
+const CORE=['modem','lte'];                                   // shown by default; Direction find is its own panel
+const EXPANDED=new Set();
+let SHOWADV=false,lastSig="",LOGTAB="",CUR=null;
+function toggleOpt(k){EXPANDED.has(k)?EXPANDED.delete(k):EXPANDED.add(k);buildJobs(CUR)}
 function esc(x){return String(x==null?'':x).replace(/"/g,'&quot;')}
 function bar(pct,hot){let c=pct>85?"hot":pct>65?"warm":"";return `<div class=bar><i class="${c}" style="width:${Math.max(0,Math.min(100,pct||0))}%"></i></div>`}
 function setopt(k,o,v){(OPTS[k]=OPTS[k]||{})[o]=v}
 function ctl(action,job,opts){fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({action,job,targets:TARGETS[job]||'',opts:opts||OPTS[job]||{},
     spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(r=>{if(r&&r.msg&&/need|unknown|could not|no blade/i.test(r.msg))alert(r.msg);poll()})}
-function buildJobs(s){let tools=s.tools||[],h='',grp='';
+function buildJobs(s){if(!s)return;let tools=s.tools||[],h='',grp='';
   for(const t of tools){META[t.k]=t;let st=s.jobs[t.k]||{},on=st.running;
-    if(t.group!==grp){grp=t.group;h+=`<div class=grp>${grp}</div>`}
+    if(!SHOWADV && !CORE.includes(t.k))continue;              // default view: just the core tools
+    let hasopts=t.target||(t.opts&&t.opts.length);
+    let exp=EXPANDED.has(t.k)||t.need_target;                 // required-target tools open so the box shows
+    if(SHOWADV && t.group!==grp){grp=t.group;h+=`<div class=grp>${grp}</div>`}
     h+=`<div class=jobrow><button style="min-width:150px" class="${on?'on':''}" onclick="ctl('${on?'stop':'start'}','${t.k}')">${on?'■ stop '+t.label:'▶ '+t.label}</button>`;
-    if(t.target)h+=`<input class=tgtin placeholder="${esc(t.target)}" value="${esc(TARGETS[t.k])}" oninput="TARGETS['${t.k}']=this.value">`;
-    for(const o of (t.opts||[])){let ov=(OPTS[t.k]||{})[o.k];
-      if(o.type==='check')h+=`<label class=opt><input type=checkbox ${ov?'checked':''} onchange="setopt('${t.k}','${o.k}',this.checked)">${o.label}</label>`;
-      else h+=`<input class=optin placeholder="${esc(o.label)}" value="${esc(ov)}" oninput="setopt('${t.k}','${o.k}',this.value)">`}
+    if(hasopts)h+=`<button class="gear${exp?' open':''}" onclick="toggleOpt('${t.k}')" title="options / target">⚙</button>`;
+    if(exp){
+      if(t.target)h+=`<input class=tgtin placeholder="${esc(t.target)}" value="${esc(TARGETS[t.k])}" oninput="TARGETS['${t.k}']=this.value">`;
+      for(const o of (t.opts||[])){let ov=(OPTS[t.k]||{})[o.k];
+        if(o.type==='check')h+=`<label class=opt><input type=checkbox ${ov?'checked':''} onchange="setopt('${t.k}','${o.k}',this.checked)">${o.label}</label>`;
+        else h+=`<input class=optin placeholder="${esc(o.label)}" value="${esc(ov)}" oninput="setopt('${t.k}','${o.k}',this.value)">`}}
     h+=`<small id=st_${t.k} class=grey></small></div>`}
   document.getElementById('jobs').innerHTML=h||'<small class=grey>loading tools…</small>'}
 function renderJobs(s){let tools=s.tools||[];
-  let sig=tools.map(t=>t.k+(s.jobs[t.k]&&s.jobs[t.k].running?'1':'0')).join('');
+  let sig=(SHOWADV?'A':'')+tools.map(t=>t.k+(s.jobs[t.k]&&s.jobs[t.k].running?'1':'0')).join('');
   if(sig!==lastSig){lastSig=sig;buildJobs(s)}
   for(const t of tools){let st=s.jobs[t.k]||{},el=document.getElementById('st_'+t.k);
     if(el)el.textContent=st.running?`${st.uptime}s${st.cpu!=null?' · '+st.cpu+'%':''}`:''}}
