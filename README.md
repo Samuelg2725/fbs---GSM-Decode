@@ -122,6 +122,27 @@ and direction-finds it; a dashboard shows the lot on one screen. Each runs in it
 -110` ignores cells too weak for the SDR to decode. The dashboard takes `--dir` (default `~/field`),
 `--interval` (default 0.5 s) and `--rows`.
 
+### Web control dashboard (`webdash.py`)
+
+One web page, served by the mini PC and opened in a browser on the Mac over the switch (no internet needed). It
+turns the tools on and off, shows every cell, lets you click one to direction-find it, and shows all the timing
+and the mini PC's CPU / memory / temperature. It launches the same tools as separate processes (they still write
+`~/field` and the pcap files), so the command line keeps working unchanged.
+
+```bash
+sudo python3 webdash.py            # then open http://<mini-pc-ip>:8000 on the Mac (e.g. http://10.1.0.51:8000)
+```
+
+| On the page | Does |
+|---|---|
+| **Tools** buttons | start/stop Modem scan, LTE 4G, GSM 2G, 5G NR, Wi-Fi, Direction find |
+| **DF** button on a cell | point the blade at that cell (manual); **back to AUTO** returns to the modem's pick |
+| **Mini PC** panel | live CPU, memory, load, CPU + blade temperature, disk free |
+| **start recording stats** | append the mini-PC stats to `~/field/dashboard_stats.csv` |
+
+Run it with `sudo` (the radio tools need it). `--port` and `--field` change the port and the folder. It stops any
+tools it started when you quit it (Ctrl-C).
+
 ### Utilities
 
 | I want to… | Command |
@@ -319,7 +340,8 @@ once (setup step 3).
 | `df_blade.py` | Direction finding: bearing to a cell (PCI-gated) or Wi-Fi device (MAC-gated), and `--watch-target` to follow the modem's pick |
 | `df_target.py` | Decoder-to-DF handover file (cell fingerprint read/write) |
 | `modem_scan.py` | Reference cell scan with the CALYX modem (AT^NETSCAN); `--pick` hands the strongest cell to the DF blade |
-| `dashboard.py` | One live field screen: modem discovery + SDR decode + DF bearing (read-only) |
+| `dashboard.py` | One live field screen in the terminal: modem discovery + SDR decode + DF bearing (read-only) |
+| `webdash.py` | Web control dashboard (served by the mini PC): start/stop the tools, click a cell to direction-find, live system stats |
 | `sdr_lime.py` | LimeSDR support for the decoders (`SDR=lime`) |
 | `spectrum_check.py` | Antenna check: signal power per frequency, with and without the antennas |
 | `lte_track.py` | Tracks every LTE cell on one carrier and saves raw IQ |
