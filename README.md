@@ -1,13 +1,21 @@
-# GSM and LTE cell identity decoder (BladeRF 2.0 + Raspberry Pi 5)
+# Cellular and Wi-Fi survey, decode and direction finding (BladeRF 2.0)
 
-Finds the mobile-network cells around you and decodes their identity:
+Finds the mobile-network cells and Wi-Fi networks around you, decodes their identity, and direction-finds a
+chosen target:
 
 - **GSM (2G):** channel (ARFCN), operator, LAC and Cell ID — scan a whole band, or track one cell continuously.
 - **LTE (4G):** carrier, PCI, operator, TAC, eNB, sector and Cell ID — every cell the radio can hear on each
   carrier, not only the strongest.
+- **5G NR:** GSCN/SSB search, PCI and beams, MIB, and for standalone cells the NR Cell ID, TAC and operator.
+- **Wi-Fi:** every access point (name, BSSID, channel, security, standards, maker), and a single-channel watch
+  that lists every device from its unencrypted MAC headers.
+- **Direction finding:** a bearing to a chosen cell or Wi-Fi device from the BladeRF's two coherent receive
+  channels, gated to one target by PCI (cell) or MAC (Wi-Fi), with a decoder-to-DF handover.
 
 Results are printed as colour-coded tables, and saved to CSV files in `~/field/`. Every decoded message is also
 saved to a **pcap file** in `~/field/pcap/` that opens in Wireshark (see "pcap files" below).
+
+Runs on Linux with a BladeRF 2.0 micro (a LimeSDR is also supported for the decoders — see "LimeSDR").
 
 ---
 
@@ -20,29 +28,81 @@ cd ~/fbs-upload
 export LD_LIBRARY_PATH=/usr/local/lib
 ```
 
+Press **Ctrl-C** at any time: the tool stops cleanly and prints its summary table.
+Add `--help` to any command to see all options. Only one tool can use the BladeRF at a time.
+Add `--selftest` to most tools to check the processing on synthetic signals with no radio.
+
+### GSM (2G)
+
 | I want to… | Command |
 |---|---|
-| Find every GSM cell in the 900 MHz band (~4 min) | `python3 gsm_arfcn_fast.py --band 900` |
-| Find every GSM cell in the 1800 MHz band | `python3 gsm_arfcn_fast.py --band 1800` |
-| Check some GSM channels | `python3 gsm_arfcn_fast.py --arfcn 1 6 13 22 114 116 119` |
-| Track one GSM cell continuously | `python3 gsm_arfcn_fast.py --arfcn 13` |
-| Track one GSM cell with both antennas | `python3 gsm_dual.py --arfcn 13` |
-| Read a GSM cell's neighbour list | `python3 gsm_neigh.py --arfcn 13` |
-| Decode LTE carriers by frequency | `python3 lte_decode.py --freq-mhz 806 816 952.5` |
-| Decode LTE carriers by channel number | `python3 lte_decode.py --earfcn 6300 6400 3725 223` |
-| Decode LTE with both antennas | `python3 lte_decode.py --freq-mhz 816 --dual` |
-| Check how much signal the antennas bring in per band (no decoding) | `python3 spectrum_check.py` |
-| Compare antennas one after another (same gains) | `python3 spectrum_check.py --antennas whip panel` |
-| Look for the cells a phone lists (EARFCN:PCI,PCI) | `python3 lte_decode.py --cells 6175:216,272 1617:389,461` |
+| Find every cell in the 900 MHz band (~4 min) | `python3 gsm_arfcn_fast.py --band 900` |
+| Find every cell in the 1800 MHz band | `python3 gsm_arfcn_fast.py --band 1800` |
+| Check specific channels | `python3 gsm_arfcn_fast.py --arfcn 1 6 13 22 114` |
+| Scan in chunks (lower memory) / old single pass | `python3 gsm_arfcn_fast.py --band 1800 --chunk 120` / `--chunk 0` |
+| Repeat the scan until Ctrl-C | `python3 gsm_arfcn_fast.py --band 900 --passes 0` |
+| Track one cell continuously | `python3 gsm_arfcn_fast.py --arfcn 13` |
+| Track one cell with both antennas | `python3 gsm_dual.py --arfcn 13` |
+| Read a cell's neighbour list | `python3 gsm_neigh.py --arfcn 13` |
+
+### LTE (4G)
+
+| I want to… | Command |
+|---|---|
+| Decode carriers by frequency | `python3 lte_decode.py --freq-mhz 806 816 952.5` |
+| Decode carriers by channel number | `python3 lte_decode.py --earfcn 6300 6400 3725 223` |
+| Decode with both antennas (combined per cell) | `python3 lte_decode.py --freq-mhz 816 --dual` |
+| Look for the cells a phone lists (EARFCN:PCI,PCI) | `python3 lte_decode.py --cells 6175:216,272 1617:389` |
 | Decode only one cell | `python3 lte_decode.py --cells 6225:320 --only` |
 | …and keep repeating until Ctrl-C | `python3 lte_decode.py --cells 6225:320 --only --loop` |
-| Watch every LTE cell on one carrier, saving raw IQ | `python3 lte_track.py --earfcn 6400` |
-| …the same with both antennas (for direction finding) | `python3 lte_track.py --earfcn 6400 --dual` |
+| Read neighbour lists (SIB4/5) | `python3 lte_decode.py --earfcn 6300 --neighbours` |
+| Write a direction-finding handover file | `python3 lte_decode.py --earfcn 6300 --dual --df-target ~/field/df_target.json` |
+| Watch every cell on one carrier, saving raw IQ | `python3 lte_track.py --earfcn 6400` |
+| …the same with both antennas (for DF) | `python3 lte_track.py --earfcn 6400 --dual` |
+| Every MIB with its exact time | `python3 lte_mib_stream.py --earfcn 1363` |
 
-Press **Ctrl-C** at any time: the tool stops cleanly and prints its summary table.
-Add `--help` to any command to see all options.
+### 5G NR
 
-Only one tool can use the BladeRF at a time.
+| I want to… | Command |
+|---|---|
+| Scan the common UK 5G bands (n78, n28, n3) | `python3 nr_decode.py` |
+| …with both antennas | `python3 nr_decode.py --dual` |
+| Specific bands | `python3 nr_decode.py --bands n78 n1 n3` |
+| One SSB frequency | `python3 nr_decode.py --freq-mhz 3549.12` |
+| Standard sync-raster positions only (faster) | `python3 nr_decode.py --raster-only` |
+
+### Wi-Fi
+
+| I want to… | Command |
+|---|---|
+| Find access points across 2.4 and 5 GHz | `python3 wifi_decode.py` |
+| Keep sweeping, both antennas | `python3 wifi_decode.py --loop --dual` |
+| One band / specific channels | `python3 wifi_decode.py --bands 2.4` / `--channels 1 6 11` |
+| Camp on one channel, list every device | `sudo python3 wifi_watch.py --channel 7` |
+| A 5 GHz channel | `sudo python3 wifi_watch.py --channel 36 --band 5` |
+| Only one access point's devices | `sudo python3 wifi_watch.py --channel 6 --bssid aa:bb:cc:dd:ee:ff` |
+
+### Direction finding (two antennas on RX1 and RX2)
+
+| I want to… | Command |
+|---|---|
+| Point at a 4G cell by channel | `sudo python3 df_blade.py --earfcn 1617 --spacing 0.19` |
+| Point at a 2G / 5G cell | `sudo python3 df_blade.py --arfcn 13 --spacing 0.16` / `--nr-arfcn 628032 --spacing 0.04` |
+| PCI-gated: only one 4G cell (flags a clone) | `sudo python3 df_blade.py --earfcn 6300 --pci 21 --spacing 0.18` |
+| Follow a cell the decoder handed over | `sudo python3 df_blade.py --target ~/field/df_target.json --pci 21 --earfcn 6300 --spacing 0.18` |
+| Capture at the cell's bandwidth (more pilots) | add `--bw-rb 50` (set automatically by `--target`) |
+| Average over N captures / no averaging (moving) | add `--average 8` / `--average 1` |
+| Point at a Wi-Fi AP by frequency + MAC | `sudo python3 df_blade.py --mhz 2437 --mac AA:BB:CC:DD:EE:FF --spacing 0.06` |
+| MAC-gated: only one Wi-Fi device on a channel | `sudo python3 df_blade.py --channel 6 --mac AA:BB:CC:DD:EE:FF --spacing 0.06` |
+| Calibrate the cable phase offset on a known source | `sudo python3 df_blade.py --mhz 942.6 --cal 0` then reuse `--cal-phase <rad>` |
+
+### Utilities
+
+| I want to… | Command |
+|---|---|
+| Check signal per band (no decoding) | `python3 spectrum_check.py` |
+| Compare antennas one after another (same gains) | `python3 spectrum_check.py --antennas whip panel` |
+| Use a LimeSDR instead of the BladeRF | prefix any decoder with `SDR=lime` (see "LimeSDR") |
 
 ---
 
@@ -222,7 +282,17 @@ once (setup step 3).
 | `gsm_dual.py` | GSM with both antennas (tracking and scan) |
 | `gsm_neigh.py` | GSM neighbour lists |
 | `gsm_freqlist.py` | Decoder for GSM frequency lists (used by `gsm_neigh.py`) |
-| `lte_decode.py` | LTE cell identity decoder |
+| `lte_decode.py` | LTE cell identity decoder (and the `--df-target` handover writer) |
+| `lte_cancel.py` | LTE interference cancellation and reference-signal (CRS) generation |
+| `lte_mib_stream.py` | Every cell's MIB on one carrier, each timestamped to the microsecond |
+| `lte_neigh.py` | LTE neighbour-list decoding |
+| `nr_decode.py` | 5G NR cell decoder (GSCN/SSB search, MIB, SIB1) |
+| `wifi_decode.py` | Wi-Fi access-point scanner (beacons across 2.4/5/6 GHz) |
+| `wifi_phy.py` | Wi-Fi PHY decoders (802.11b DSSS and 802.11a/g OFDM) and MAC header parsing |
+| `wifi_watch.py` | Single-channel Wi-Fi watch: every device from its MAC headers |
+| `df_blade.py` | Direction finding: bearing to a cell (PCI-gated) or Wi-Fi device (MAC-gated) |
+| `df_target.py` | Decoder-to-DF handover file (cell fingerprint read/write) |
+| `sdr_lime.py` | LimeSDR support for the decoders (`SDR=lime`) |
 | `spectrum_check.py` | Antenna check: signal power per frequency, with and without the antennas |
 | `lte_track.py` | Tracks every LTE cell on one carrier and saves raw IQ |
 | `sigmf_join.py` | Joins the IQ recordings of a tracking run into one file (per sample rate) |
@@ -422,15 +492,32 @@ lengths, spacing <= half a wavelength at the target.
 Direction-find whatever the decoders found: a Wi-Fi AP by its MAC (with --mhz), or a cell by its channel number
 (--earfcn 4G, --arfcn 2G, --nr-arfcn/--gscn 5G). Every bearing in ~/field/df.csv is tagged with what it points at,
 so a MAC or cell ID is tied to its direction. wifi_watch.py prints the ready-made df_blade command, MAC included.
-Then feed the cable offset back with `--cal-phase <rad>`. One baseline can't tell front from back or mirror
-left/right; cross bearings from two spots, or move (the drone), to turn a direction into a location.
+
+Key options:
+
+- `--spacing M` — the measured distance between the two antennas, in metres. This is the number the bearing maths
+  divides by, so it must be the real spacing. It must be <= half a wavelength at the target (the tool warns if
+  not): 806 MHz ~18.6 cm, 1800 MHz ~8.1 cm, 2.4 GHz ~6.2 cm, 3.5 GHz ~4.3 cm.
+- `--cal DEG` / `--cal-phase RAD` — measure the fixed phase offset from unequal cables against a known source,
+  then feed it back so the bearing is referenced correctly.
+- `--average N` — for a PCI-gated cell, average the measurement over the last N captures (default 5) for a
+  steadier bearing on a stationary target; `--average 1` is the most responsive for a moving platform.
+- `--bw-rb RB` — capture at the cell's bandwidth (6/15/25/50/75/100 RB) so the whole channel's reference pilots
+  feed the bearing; set automatically from `--target`.
+
+The bearing updates several times a second. For a single (non-cloned) cell it is refined on the cell's reference
+pilots (CRS), shown as `[CRS N pilots]`. A reading marked "near endfire" means the target is roughly in line with
+the antenna baseline, where a single pair is least accurate and the phase wraps — move the antennas closer or
+rotate the pair so the target is off to the side. One baseline cannot tell front from back or mirror left/right;
+cross bearings from two spots, or move, to turn a direction into a location.
 
 ### Decoder -> DF handover (point at ONE specific cell, even when its EARFCN+PCI is cloned)
 
 An EARFCN and PCI are not unique - a fake base station clones them on purpose - so the decoder hands the DF the
-cell's whole fingerprint (PCI, frequency error/CFO, bandwidth, Cell ID, operator), and the DF points at that one
-physical cell. Anything sharing the PCI but not the rest shows up as a second bearing = a possible clone. In the
-full rig the decoding BladeRF writes the handover and the DF BladeRFs read it; on one blade, decode then DF.
+cell's whole fingerprint (PCI, frequency error/CFO, frame timing, bandwidth, Cell ID, operator), and the DF
+points at that one physical cell. Anything sharing the PCI but not the rest shows up as a second bearing with a
+different frame timing = a possible clone. In the full rig the decoding BladeRF writes the handover and the DF
+BladeRFs read it; on one blade, decode then DF.
 
     sudo python3 lte_decode.py --earfcn 6300 --dual --df-target ~/field/df_target.json   # decode, write handover
     sudo python3 df_blade.py --target ~/field/df_target.json --spacing 0.18              # DF points at that cell
@@ -463,8 +550,3 @@ strongest one.
     sudo python3 wifi_watch.py --channel 6 --bssid aa:bb:cc:dd:ee:ff   # only one access point's devices
 
 Devices are logged to ~/field/wifi_watch.csv.
-
-PCI-gated cell DF (`--earfcn` + `--pci`): many towers share one EARFCN. This folds the target PCI's sync over
-5 ms and measures the bearing to ONLY that cell, separating towers on the same frequency. Two towers sharing the
-PCI (same frequency, different place) are reported as two bearings and flagged - the signature of a cloned / fake
-base station. Get the PCI from lte_decode.py. Two antennas required.
