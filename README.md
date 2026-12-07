@@ -21,12 +21,18 @@ Runs on Linux with a BladeRF 2.0 micro (a LimeSDR is also supported for the deco
 
 ## Quick start
 
-Run everything from the repository folder, with the BladeRF library on the path:
+**Every command below must be run from inside the repository folder.** The scripts live in `~/fbs-upload`, so
+if you run `python3 wifi_decode.py` from your home folder you get `No such file or directory`. Each time you
+open a terminal or SSH in, first run these two lines (change the path if you cloned it elsewhere):
 
 ```bash
 cd ~/fbs-upload
 export LD_LIBRARY_PATH=/usr/local/lib
 ```
+
+`cd ~/fbs-upload` moves into the folder that holds the scripts; the `export` puts the BladeRF library on the
+path. After that, run any of the commands below. To skip the two lines every time, add them to the end of
+`~/.bashrc` so every new terminal starts ready.
 
 Press **Ctrl-C** at any time: the tool stops cleanly and prints its summary table.
 Add `--help` to any command to see all options. Only one tool can use the BladeRF at a time.
