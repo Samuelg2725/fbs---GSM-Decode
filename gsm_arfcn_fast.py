@@ -294,6 +294,7 @@ def scan(args, channels):
         while args.passes == 0 or passes < args.passes:
             passes += 1
             t_pass = time.time()
+            seen_this_pass = {}            # arfcn -> cell found on THIS pass, appended live so the dashboard fills
             for i, arfcn in enumerate(channels, 1):
                 freq = downlink(arfcn)
                 if freq is None:
@@ -323,7 +324,9 @@ def scan(args, channels):
                         C.info("  timing: ARFCN %d decode %.0f ms -> Cell ID %s" % (arfcn, took * 1e3, cell["cid"]))
                     prev = found.get(arfcn)
                     cell["seen"] = (prev["seen"] + 1) if prev else 1
+                    cell["pass"] = passes
                     found[arfcn] = cell
+                    seen_this_pass[arfcn] = cell
                 elif synced:
                     cellless += 1
                     print("%s          ARFCN %4d  %7.1f MHz  %s   (%.1fs)" % (
@@ -335,6 +338,10 @@ def scan(args, channels):
                                                                     C.c("no GSM signal", "grey")), flush=True)
                 else:
                     nosync += 1
+            if args.csv and seen_this_pass:
+                # append what this pass saw now, so the live dashboard's 2G table fills during the scan (in
+                # --passes 0 the loop never ends, so a single write at the end would never run)
+                write_scan_csv(args.csv, seen_this_pass)
             C.info("pass %d finished in %.0f s - %d cell(s) so far" % (passes, time.time() - t_pass, len(found)))
     except KeyboardInterrupt:
         C.clear_status()
@@ -359,8 +366,8 @@ def scan(args, channels):
                "%d/%d" % (x["seen"], passes)])
     if not getattr(args, "child", False):            # a chunk worker: the parent prints the merged table
         t.show("GSM cells found: %d   (%d pass(es), %.0f s)" % (len(found), passes, time.time() - t_all))
-    if args.csv:
-        write_scan_csv(args.csv, found)
+    # the CSV is written per pass in the loop above (so the live dashboard fills and --passes 0 still records),
+    # so nothing to write here
     return 0
 
 
@@ -370,10 +377,11 @@ def write_scan_csv(path, found):
     new = not os.path.exists(path)
     with open(path, "a") as fh:
         if new:
-            fh.write("utc,arfcn,mhz,operator,mcc,mnc,lac,cell_id,power\n")
+            fh.write("utc,arfcn,mhz,operator,mcc,mnc,lac,cell_id,power,pass\n")
         for a, x in sorted(found.items()):
-            fh.write("%s,%d,%.1f,%s,%d,%d,%d,%d,%s\n" % (C.utc_iso(), a, x["mhz"], x["operator"], x["mcc"], x["mnc"],
-                                                          x["lac"], x["cid"], x["power"]))
+            fh.write("%s,%d,%.1f,%s,%d,%d,%d,%d,%s,%s\n" % (C.utc_iso(), a, x["mhz"], x["operator"], x["mcc"],
+                                                            x["mnc"], x["lac"], x["cid"], x["power"],
+                                                            x.get("pass", "")))
     C.info("results added to %s" % path)
 
 

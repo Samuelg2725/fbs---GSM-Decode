@@ -250,46 +250,58 @@ def scan(args, channels):
     C.info("Two-antenna scan of %d channel(s): %s, %s. The radio is reopened for every channel (~4 s each). "
            "Ctrl-C to stop." % (len(channels), names[0], names[1]))
     found, t_all, tb = {}, time.time(), None
+    passes = 0
+    csv_path = getattr(args, "csv", None)
     try:
-        for i, arfcn in enumerate(channels, 1):
-            freq = G.downlink(arfcn)
-            if freq is None:
-                continue
-            C.status("  checking ARFCN %d (%.1f MHz)   channel %d of %d   %d cell(s) found so far"
-                     % (arfcn, freq / 1e6, i, len(channels), len(found)))
-            close_dual(tb)
-            tb = open_dual(args, freq)
-            t0, seen, got, cell = time.time(), [0, 0], set(), None
-            while time.time() - t0 < args.dwell:
-                for ch in (0, 1):
-                    try:
-                        n = tb.dbg[ch].num_messages()
-                    except Exception:
-                        continue
-                    while seen[ch] < n:
-                        blob = G.blob_of(tb.dbg[ch].get_message(seen[ch]))
-                        if G.PCAP[0] is not None:
-                            G.PCAP[0].gsm(blob, antenna=ch)
-                        x = G.si3_cell(blob, arfcn, freq)
-                        seen[ch] += 1
-                        if x:
-                            got.add(ch)
-                            cell = cell or x
-                if got == {0, 1} or (got and time.time() - t0 > 1.0):
-                    break                    # both antennas have it, or one has and the other had 1 s more
-                if not got and time.time() - t0 > args.sync_secs and not tb.synced(0) and not tb.synced(1):
-                    break                    # no GSM sync on either antenna
-                time.sleep(0.02)
-            if cell or args.verbose:
-                C.clear_status()
-            if cell:
-                tag, col = who(got)
-                print("%s  %s" % (G.cell_line(cell, time.time() - t0), C.c("[%s]" % tag, col)), flush=True)
-                prev = found.get(arfcn)
-                found[arfcn] = (cell, set(got) | (prev[1] if prev else set()))
-            elif args.verbose:
-                print("%s          ARFCN %4d  %7.1f MHz  %s" % (C.c(C.now_stamp(), "grey"), arfcn, freq / 1e6,
-                                                                C.c("no cell", "grey")), flush=True)
+        while getattr(args, "passes", 1) == 0 or passes < getattr(args, "passes", 1):
+            passes += 1
+            seen_this_pass = {}          # arfcn -> cell found on THIS pass, appended live so the dashboard fills
+            for i, arfcn in enumerate(channels, 1):
+                freq = G.downlink(arfcn)
+                if freq is None:
+                    continue
+                C.status("  pass %d: checking ARFCN %d (%.1f MHz)   channel %d of %d   %d cell(s) found so far"
+                         % (passes, arfcn, freq / 1e6, i, len(channels), len(found)))
+                close_dual(tb)
+                tb = open_dual(args, freq)
+                t0, seen, got, cell = time.time(), [0, 0], set(), None
+                while time.time() - t0 < args.dwell:
+                    for ch in (0, 1):
+                        try:
+                            n = tb.dbg[ch].num_messages()
+                        except Exception:
+                            continue
+                        while seen[ch] < n:
+                            blob = G.blob_of(tb.dbg[ch].get_message(seen[ch]))
+                            if G.PCAP[0] is not None:
+                                G.PCAP[0].gsm(blob, antenna=ch)
+                            x = G.si3_cell(blob, arfcn, freq)
+                            seen[ch] += 1
+                            if x:
+                                got.add(ch)
+                                cell = cell or x
+                    if got == {0, 1} or (got and time.time() - t0 > 1.0):
+                        break                # both antennas have it, or one has and the other had 1 s more
+                    if not got and time.time() - t0 > args.sync_secs and not tb.synced(0) and not tb.synced(1):
+                        break                # no GSM sync on either antenna
+                    time.sleep(0.02)
+                took = time.time() - t0
+                if cell or args.verbose:
+                    C.clear_status()
+                if cell:
+                    tag, col = who(got)
+                    print("%s  %s" % (G.cell_line(cell, took), C.c("[%s]" % tag, col)), flush=True)
+                    if getattr(args, "timing", False):
+                        C.info("  timing: ARFCN %d decode %.0f ms -> Cell ID %s" % (arfcn, took * 1e3, cell["cid"]))
+                    prev = found.get(arfcn)
+                    cell["pass"] = passes
+                    found[arfcn] = (cell, set(got) | (prev[1] if prev else set()))
+                    seen_this_pass[arfcn] = cell
+                elif args.verbose:
+                    print("%s          ARFCN %4d  %7.1f MHz  %s" % (C.c(C.now_stamp(), "grey"), arfcn, freq / 1e6,
+                                                                    C.c("no cell", "grey")), flush=True)
+            if csv_path and seen_this_pass:
+                G.write_scan_csv(csv_path, seen_this_pass)   # live per-pass write, same format as the single scan
     except KeyboardInterrupt:
         C.clear_status()
         print("")
@@ -329,6 +341,11 @@ def main():
     ap.add_argument("--label", default=None, help="track: name for this run in the summary CSV")
     ap.add_argument("--summary-csv", default="~/field/dual_summary.csv",
                     help="track: CSV file the summary row is added to (default ~/field/dual_summary.csv)")
+    ap.add_argument("--csv", default=None,
+                    help="scan: CSV file cells are added to (same format as gsm_arfcn_fast, with a pass column)")
+    ap.add_argument("--passes", type=int, default=1,
+                    help="scan: repeat the scan this many times (0 = until Ctrl-C); each pass records again")
+    ap.add_argument("--timing", action="store_true", help="scan: print how long each cell took to decode")
     pcap_out.add_args(ap)
     ap.add_argument("--no-color", action="store_true", help="plain text output")
     args = ap.parse_args()

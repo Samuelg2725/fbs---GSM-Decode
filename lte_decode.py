@@ -1702,15 +1702,16 @@ def write_csv(path, rows):
     new = not os.path.exists(path)
     with open(path, "a") as fh:
         if new:
-            fh.write("utc,mhz,earfcn,band,pci,status,operator,mcc,mnc,tac,enb,sector,cell_id,width_mhz,found_by\n")
+            fh.write("utc,mhz,earfcn,band,pci,status,operator,mcc,mnc,tac,enb,sector,cell_id,width_mhz,"
+                     "found_by,pass\n")
         for r in rows:
             x = r.get("ident") or {}
-            fh.write("%s,%.1f,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n" % (
+            fh.write("%s,%.1f,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n" % (
                 C.utc_iso(), r["mhz"], r.get("earfcn") or "", r.get("band") or "",
                 "" if r.get("pci") is None else r["pci"], r.get("status", "").replace(",", ";"),
                 x.get("operator", ""), x.get("mcc", ""), x.get("mnc", ""), x.get("tac", ""), x.get("enb", ""),
                 x.get("sector", ""), x.get("cell_id", ""), BW_MHZ.get(r.get("mib"), "") if x else "",
-                r.get("how", "")))
+                r.get("how", ""), r.get("pass", "")))
     C.info("results added to %s" % path)
 
 

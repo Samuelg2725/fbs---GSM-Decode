@@ -896,15 +896,16 @@ def write_csv(path, cells):
     new = not os.path.exists(path)
     with open(path, "a") as fh:
         if new:
-            fh.write("utc,ssb_mhz,nr_arfcn,band,pci,beams,sfn,cell_type,operator,mcc,mnc,tac,nci,strength,status\n")
+            fh.write("utc,ssb_mhz,nr_arfcn,band,pci,beams,sfn,cell_type,operator,mcc,mnc,tac,nci,strength,"
+                     "status,pass\n")
         for c in cells:
             x = c.get("ident") or {}
-            fh.write("%s,%.3f,%d,%s,%d,%s,%d,%s,%s,%s,%s,%s,%s,%.1f,%s\n" % (
+            fh.write("%s,%.3f,%d,%s,%d,%s,%d,%s,%s,%s,%s,%s,%s,%.1f,%s,%s\n" % (
                 C.utc_iso(), c["mhz"], nr_arfcn(c["mhz"]), c["band"], c["pci"],
                 " ".join(str(bm["ssb_idx"]) for bm in c["beams"]), c["mib"]["sfn"],
                 "SA" if x else ("NSA" if c["mib"]["kssb"] > 23 else "?"), x.get("operator", ""), x.get("mcc", ""),
                 x.get("mnc", ""), x.get("tac", ""), x.get("nci", ""), c["strength"],
-                (c.get("sib1_status") or "decoded").replace(",", ";")))
+                (c.get("sib1_status") or "decoded").replace(",", ";"), c.get("pass", "")))
     C.info("results added to %s" % path)
 
 
@@ -960,17 +961,22 @@ def main():
             passes += 1
             if args.loop:
                 C.heading("Pass %d   (Ctrl-C to stop)" % passes)
+            new_this_pass = []
             for band_name in sorted(set(bands), key=bands.index):
                 if band_name is None:
                     C.warn("frequency not in a known 5G band")
                     continue
                 freqs = [f for f in (args.freq_mhz or []) if band_of(f) == band_name] or None
                 for c in scan_band(args, band_name, freqs):
+                    c["pass"] = passes
                     key = (round(c["mhz"], 3), c["pci"])
                     if key not in cells or (c.get("ident") and not cells[key].get("ident")):
                         cells[key] = c
-                if args.csv:
-                    pass
+                    new_this_pass.append(c)
+            if args.csv and new_this_pass:
+                # write what this pass saw now, so the live dashboard's 5G table fills during a loop scan
+                # instead of only when the scan is stopped
+                write_csv(args.csv, new_this_pass)
             if not args.loop:
                 break
     except KeyboardInterrupt:
@@ -979,8 +985,8 @@ def main():
     finally:
         C.ignore_ctrl_c()
     summary(list(cells.values()), t_all)
-    if args.csv and cells:
-        write_csv(args.csv, list(cells.values()))
+    # the CSV is written per pass in the loop above (so the live dashboard fills during a scan), so nothing to
+    # write here
     pcap_out.report(PCAP[0])
     return 0
 
