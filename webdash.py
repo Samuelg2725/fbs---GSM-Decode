@@ -27,6 +27,7 @@ import glob
 import html
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -131,6 +132,36 @@ def blade_temp(cache=[0.0, None]):                      # noqa: B006  - slow cal
     return None
 
 
+def _targets_to_flags(name, targets):
+    """Turn what the user typed in a tool's box into that tool's command-line flags. Blank -> no flags (the
+    tool's own default / all). Tolerant of spaces or commas. The shape of the values picks the flag:
+      LTE   : 816.0 (a decimal) -> --freq-mhz ;  6400 (integer) -> --earfcn
+      modem : >100 -> --earfcn (LTE carriers) ;  small integers -> --band
+      GSM   : a lone 900/1800 -> --band ;  else -> --arfcn
+      5G    : n78 / n1 ... -> --bands ;  a number -> --freq-mhz
+      Wi-Fi : 2.4 / 5 / 6 -> --bands ;  else -> --channels"""
+    toks = [t for t in re.split(r"[\s,]+", (targets or "").strip()) if t]
+    if not toks:
+        return []
+    if name == "lte":
+        return (["--freq-mhz"] if any("." in t for t in toks) else ["--earfcn"]) + toks
+    if name == "modem":
+        if all(t.isdigit() and int(t) > 100 for t in toks):
+            return ["--earfcn"] + toks
+        return ["--band"] + toks
+    if name == "gsm":
+        if len(toks) == 1 and toks[0] in ("900", "1800"):
+            return ["--band", toks[0]]
+        return ["--arfcn"] + toks
+    if name == "nr":
+        return (["--bands"] if any(t.lower().startswith("n") for t in toks) else ["--freq-mhz"]) + toks
+    if name == "wifi":
+        if all(t in ("2.4", "5", "6") for t in toks):
+            return ["--bands"] + toks
+        return ["--channels"] + toks
+    return []
+
+
 # --------------------------------------------------------------------------------------------- the supervisor
 class Supervisor(object):
     """Starts and stops the field tools as child processes and tracks them. Each tool writes to ~/field as it
@@ -150,29 +181,31 @@ class Supervisor(object):
     def df_target_path(self):
         return self.manual_target if self.df_mode == "manual" else self.auto_target
 
-    def spec(self, name):
-        """The command for each tool. The radio tools run as given (sudo inherited); the modem writes the
-        auto-pick handover; the DF follows whichever target file the current mode points at."""
+    def spec(self, name, targets=""):
+        """The command for each tool, plus the carriers/bands/channels the user typed (blank = that tool's
+        default/all). The radio tools run as given (sudo inherited); the modem writes the auto-pick handover; the
+        DF follows whichever target file the current mode points at."""
         py = sys.executable
+        flags = _targets_to_flags(name, targets)
         if name == "modem":
             # no inner sudo: the dashboard is already run with sudo, so children inherit root AND keep SUDO_USER,
             # which is what makes them write to the real user's ~/field (an inner sudo would send it to /root)
-            return [py, "modem_scan.py", "--loop", "--pick"]
+            return [py, "modem_scan.py", "--loop", "--pick"] + flags
         if name == "lte":
-            return [py, "lte_decode.py", "--loop", "--timing"]
+            return [py, "lte_decode.py", "--loop", "--timing"] + flags
         if name == "gsm":
-            return [py, "gsm_arfcn_fast.py", "--band", "900", "--passes", "0"]
+            return [py, "gsm_arfcn_fast.py", "--passes", "0"] + (flags or ["--band", "900"])
         if name == "nr":
-            return [py, "nr_decode.py", "--loop"]
+            return [py, "nr_decode.py", "--loop"] + flags
         if name == "wifi":
-            return [py, "wifi_decode.py", "--loop"]
+            return [py, "wifi_decode.py", "--loop"] + flags
         if name == "df":
             return [py, "df_blade.py", "--watch-target", self.df_target_path(), "--spacing", str(self.spacing),
                     "--secs", "0.5", "--average", "5", "--timing"]
         return None
 
-    def start(self, name):
-        cmd = self.spec(name)
+    def start(self, name, targets=""):
+        cmd = self.spec(name, targets)
         if cmd is None:
             return "unknown tool %s" % name
         with self.lock:
@@ -334,6 +367,8 @@ h1{font-size:18px;margin:0}header{padding:10px 16px;background:#161b22;border-bo
 .stat{display:flex;justify-content:space-between;font-variant-numeric:tabular-nums}
 button{font:inherit;color:#e6edf3;background:#21262d;border:1px solid #30363d;border-radius:6px;padding:5px 10px;cursor:pointer}
 button:hover{border-color:#8b949e}button.on{background:#238636;border-color:#2ea043}button.df{padding:2px 8px;font-size:12px}
+input{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:4px 7px;font:inherit}
+.jobrow{display:flex;gap:8px;align-items:center}.jobrow button{min-width:118px}.jobrow input{flex:1;min-width:150px}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:3px 6px;border-bottom:1px solid #21262d;white-space:nowrap}
 th{color:#8b949e;font-weight:600}.green{color:#3fb950}.grey{color:#8b949e}.yellow{color:#d29922}.red{color:#f85149}
 .big{font-size:30px;font-weight:700;font-variant-numeric:tabular-nums}.dial{font-family:ui-monospace,monospace;color:#8b949e}
@@ -347,7 +382,7 @@ small{color:#8b949e}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap
 <span class=row><button id=recbtn onclick="rec()">start recording stats</button></span>
 </header>
 <div class=wrap>
- <div class=card><h2>Tools</h2><div class=jobs id=jobs></div><small>click to start/stop. Radio tools need sudo (run this dashboard with sudo).</small></div>
+ <div class=card><h2>Tools</h2><div class=jobs id=jobs></div><small>type carriers/bands/channels in the box (blank = all), then click to start. Modem and the SDR tools are independent - start one or both. Radio tools need sudo (run this dashboard with sudo).</small></div>
  <div class=card><h2>Mini PC</h2><div id=sys></div></div>
  <div class=card style="grid-column:1/-1"><h2>Direction finding</h2><div id=df>no target</div></div>
  <div class=card style="grid-column:1/-1"><h2>Cells (modem + SDR) - click DF to point the blade</h2>
@@ -356,10 +391,26 @@ small{color:#8b949e}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap
  <div class=card><h2>Decode (LTE) / modem</h2><pre id=loglte></pre><pre id=logmodem></pre></div>
 </div>
 <script>
-const JOBS={modem:"Modem scan",lte:"LTE 4G",gsm:"GSM 2G",nr:"5G NR",wifi:"Wi-Fi",df:"Direction find"};
+const JOBS={modem:["Modem scan","EARFCNs e.g. 6400 6175, or bands 20 3 — blank = all"],
+ lte:["LTE 4G","EARFCNs e.g. 6400 6175, or 816.0 for MHz — blank = all"],
+ gsm:["GSM 2G","band 900 or 1800, or ARFCNs 13 22 — blank = 900"],
+ nr:["5G NR","bands n78 n1 n3, or 3549.12 for MHz — blank = UK bands"],
+ wifi:["Wi-Fi","channels 1 6 11, or bands 2.4 5 — blank = all"],
+ df:["Direction find",""]};
+const TARGETS={};
+let lastJobsSig="";
 function bar(pct,hot){let c=pct>85?"hot":pct>65?"warm":"";return `<div class=bar><i class="${c}" style="width:${Math.max(0,Math.min(100,pct||0))}%"></i></div>`}
 function ctl(action,job){fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({action,job,spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(load)}
+  body:JSON.stringify({action,job,targets:TARGETS[job]||'',spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(load)}
+function buildJobs(s){let h='';for(const k in JOBS){let st=s.jobs[k]||{},on=st.running,nm=JOBS[k][0],ph=JOBS[k][1];
+  h+=`<div class=jobrow><button class="${on?'on':''}" onclick="ctl('${on?'stop':'start'}','${k}')">${nm}${on?' ●':''}</button>`;
+  if(ph)h+=`<input id=in_${k} placeholder="${ph}" value="${(TARGETS[k]||'').replace(/"/g,'')}" oninput="TARGETS['${k}']=this.value">`;
+  h+=`<small id=st_${k}></small></div>`}
+  document.getElementById('jobs').innerHTML=h}
+function renderJobs(s){let sig=Object.keys(JOBS).map(k=>s.jobs[k]&&s.jobs[k].running?'1':'0').join('');
+  if(sig!==lastJobsSig){lastJobsSig=sig;buildJobs(s)}
+  for(const k in JOBS){let st=s.jobs[k]||{},el=document.getElementById('st_'+k);
+    if(el)el.textContent=st.running?`${st.uptime}s${st.cpu!=null?' '+st.cpu+'%':''}`:''}}
 function dfcell(e,p,op,cid){fetch('/api/target',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({earfcn:e,pci:p,operator:op,cell_id:cid,spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(load)}
 function rec(){fetch('/api/record',{method:'POST'}).then(r=>r.json()).then(load)}
@@ -369,10 +420,7 @@ function load(s){if(!s||!s.sys){return}
  document.getElementById('dfmode').textContent=s.df_mode.toUpperCase();
  document.getElementById('recbtn').textContent=s.recording?'stop recording stats':'start recording stats';
  document.getElementById('recbtn').className=s.recording?'on':'';
- let j='';for(const k in JOBS){let st=s.jobs[k]||{};let on=st.running;
-   j+=`<button class="${on?'on':''}" onclick="ctl('${on?'stop':'start'}','${k}')">${JOBS[k]}${on?' ●':''}</button>`;
-   if(on)j+=`<small>${st.uptime}s${st.cpu!=null?' '+st.cpu+'%':''}</small> `}
- document.getElementById('jobs').innerHTML=j;
+ renderJobs(s);
  let sy=s.sys,h='';
  h+=`<div class=stat><span>CPU</span><span>${sy.cpu!=null?sy.cpu+'%':'-'}</span></div>`+bar(sy.cpu);
  let mp=sy.mem_total?100*sy.mem_used/sy.mem_total:0;
@@ -443,7 +491,7 @@ class Handler(BaseHTTPRequestHandler):
             if action == "auto":
                 msg = self.sup.set_auto()
             elif action == "start":
-                msg = self.sup.start(job)
+                msg = self.sup.start(job, b.get("targets", ""))
             elif action == "stop":
                 msg = self.sup.stop(job)
             else:
