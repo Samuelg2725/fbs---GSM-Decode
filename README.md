@@ -62,6 +62,7 @@ Add `--selftest` to most tools to check the processing on synthetic signals with
 | Decode only one cell | `python3 lte_decode.py --cells 6225:320 --only` |
 | …and keep repeating until Ctrl-C | `python3 lte_decode.py --cells 6225:320 --only --loop` |
 | Read neighbour lists (SIB4/5) | `python3 lte_decode.py --earfcn 6300 --neighbours` |
+| Time each cell's decode (MIB+SIB1) | add `--timing` |
 | Write a direction-finding handover file | `python3 lte_decode.py --earfcn 6300 --dual --df-target ~/field/df_target.json` |
 | Watch every cell on one carrier, saving raw IQ | `python3 lte_track.py --earfcn 6400` |
 | …the same with both antennas (for DF) | `python3 lte_track.py --earfcn 6400 --dual` |
@@ -100,6 +101,7 @@ Add `--selftest` to most tools to check the processing on synthetic signals with
 | Capture at the cell's bandwidth (more pilots) | add `--bw-rb 50` (set automatically by `--target`) |
 | Average over N captures / no averaging (moving) | add `--average 8` / `--average 1` |
 | Print per-reading timing (capture + acquire + bearing) | add `--timing` |
+| Stress/stability stats (readings, re-acquires, jitter) | printed every minute and on exit (no flag) |
 | Point at a Wi-Fi AP by frequency + MAC | `sudo python3 df_blade.py --mhz 2437 --mac AA:BB:CC:DD:EE:FF --spacing 0.06` |
 | MAC-gated: only one Wi-Fi device on a channel | `sudo python3 df_blade.py --channel 6 --mac AA:BB:CC:DD:EE:FF --spacing 0.06` |
 | Calibrate the cable phase offset on a known source | `sudo python3 df_blade.py --mhz 942.6 --cal 0` then reuse `--cal-phase <rad>` |

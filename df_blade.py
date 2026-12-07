@@ -413,6 +413,20 @@ def _crs_bearing(x1, x2, pci, offset_hz, rate, spacing, freq_hz, cal_phase, n_rb
             "cross": complex(cross) * complex(math.cos(-cal_phase), math.sin(-cal_phase)), "p1": p1, "p2": p2}
 
 
+def _print_stats(stats, heartbeat=False):
+    """Stress / stability summary of a PCI-gated DF run: how steady the lock and the bearing have been. Printed
+    every minute while running and once at the end - the numbers to read after a drive/walk around the city."""
+    import statistics
+    up = max(1e-6, time.time() - stats["t0"])
+    n = stats["readings"]
+    conf = statistics.median(stats["conf"]) if stats["conf"] else float("nan")
+    jit = statistics.median(stats["jitter"]) if stats["jitter"] else float("nan")
+    C.info("  stability (%s): up %.0f s  %d readings (%.1f/s)  acquired %dx  not-seen %dx  clone-flags %dx  "
+           "median confidence %.2f  median jitter +-%.0f deg"
+           % ("heartbeat" if heartbeat else "summary", up, n, n / up, stats["acquired"], stats["notseen"],
+              stats["clone"], conf, jit))
+
+
 def run_cell_gated(args):
     """PCI-gated LTE DF: a bearing to ONE cell tower (by PCI) on a given EARFCN, separating towers that share the
     frequency - and flagging two towers that share the PCI (a possible clone / fake base station)."""
@@ -472,6 +486,8 @@ def run_cell_gated(args):
         secs = max(args.secs, 0.12)
         last_poll = [0.0]
         timing = getattr(args, "timing", False)
+        stats = {"t0": time.time(), "readings": 0, "acquired": 0, "notseen": 0, "clone": 0,
+                 "conf": [], "jitter": [], "last_beat": time.time()}
         while True:
             # following the modem's handover file: if its pick changed, hand back so main re-targets the SDR
             if getattr(args, "_watch", None) and time.time() - last_poll[0] >= getattr(args, "_watch_poll", 2.0):
@@ -493,6 +509,7 @@ def run_cell_gated(args):
             hi2 = L._to_iq(raw, 2)
             x1 = resample_to_lte(hi1, cap_rate)       # the 1.92 MHz centre: PSS fold + clone separation, as before
             x2 = resample_to_lte(hi2, cap_rate)
+            stats["readings"] += 1
             # the frequency-offset search is the slow part, so only run it to acquire (or re-acquire if the
             # target drops out for a while) - once locked, every reading is just the fast 5 ms fold
             t_acq = 0.0
@@ -504,6 +521,7 @@ def run_cell_gated(args):
                         offset_hz[0] = res["best_offset_hz"]
                         locked[0] = True
                         misses[0] = 0
+                        stats["acquired"] += 1
                 except Exception:                    # noqa: BLE001
                     pass
                 t_acq = time.perf_counter() - t0
@@ -518,6 +536,7 @@ def run_cell_gated(args):
                                   if i["strength"] >= CLONE_MIN_FRAC * smax and i["coh"] >= CLONE_MIN_COH]
             C.clear_status()
             if not tgt:
+                stats["notseen"] += 1
                 seen = ", ".join("PCI %s" % i["pci"] for i in inst[:4]) or "none"
                 C.status("  %s  EARFCN %d PCI %d: not seen (strongest here: %s)"
                          % (C.now_stamp(), args.earfcn, pci, seen))
@@ -587,17 +606,25 @@ def run_cell_gated(args):
                                   % (C.utc_iso(), args.earfcn, pci, tag, freq_mhz, i["bearing"], i["coh"]))
                         csv.flush()
                 if len(tgt) >= 2:
+                    stats["clone"] += 1
                     of = (" of %s" % who.strip(" []")) if who else ""
                     C.warn("  PCI %d seen from %d DIFFERENT directions on the same frequency - possible cloned / "
                            "fake cell%s (a real cell is one tower = one bearing)" % (pci, len(tgt), of))
+                stats["conf"].append(tgt[0]["coh"])
+                if tgt[0].get("jitter") is not None:
+                    stats["jitter"].append(tgt[0]["jitter"])
             if timing:
                 t_bear = time.perf_counter() - t_bear
                 C.info("  timing: capture %.0f ms + acquire %.0f ms + bearing %.0f ms = %.0f ms/reading "
                        "(chunk %.0f ms at %.2f Msps)" % (t_cap * 1e3, t_acq * 1e3, t_bear * 1e3,
                        (t_cap + t_acq + t_bear) * 1e3, secs * 1e3, cap_rate / 1e6))
+            if time.time() - stats["last_beat"] >= 60:
+                stats["last_beat"] = time.time()
+                _print_stats(stats, heartbeat=True)
     except KeyboardInterrupt:
         C.clear_status()
         print("")
+        _print_stats(stats)
         if getattr(args, "_watch", None):
             return STOP
     finally:

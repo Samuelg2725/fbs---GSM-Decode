@@ -675,6 +675,20 @@ def run_pdsch(path, pci, n_prb, n_sf, timeout, ports=2, extra=(), mib_only=False
 
 
 def decode_cell(samples, rate, hit, args, freq_mhz, aligned=None):
+    """MIB + SIB1 of one PCI. Times the decode when --timing is set (printed once per top-level cell, not for the
+    internal 5 ms-shifted retry)."""
+    if hit.get("_half") or not getattr(args, "timing", False):
+        return _decode_cell(samples, rate, hit, args, freq_mhz, aligned)
+    t0 = time.perf_counter()
+    r = _decode_cell(samples, rate, hit, args, freq_mhz, aligned)
+    dt = (time.perf_counter() - t0) * 1e3
+    got = "identity (MIB+SIB1)" if r.get("ident") else ("MIB only" if (r.get("mib") or r.get("mib_odd"))
+                                                        else "nothing")
+    C.info("  timing: PCI %s decode %.0f ms -> %s" % (hit.get("pci"), dt, got))
+    return r
+
+
+def _decode_cell(samples, rate, hit, args, freq_mhz, aligned=None):
     """MIB + SIB1 of one PCI with srsRAN (see _decode_cell_once). When the MIB does not decode, the frame start
     5 ms away is tried too: subframes 0 and 5 carry the same sync signal, and a stronger cell with the same PSS
     (PCI mod 3) can make the SSS pick the wrong half of the frame."""
@@ -1749,6 +1763,8 @@ def main():
                          "each cell decoded in")
     ap.add_argument("--only", action="store_true",
                     help="with --cells: decode only the listed PCIs (other cells found are not decoded)")
+    ap.add_argument("--timing", action="store_true",
+                    help="print how long each cell takes to decode (MIB+SIB1), to size the capture window")
     ap.add_argument("--file", default=None,
                     help="decode a recording instead of the radio: .sc16 (16-bit I/Q), .cf32, or a .sigmf-data/-meta "
                          "pair (rate, frequency and format then come from the .sigmf-meta)")
