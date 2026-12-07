@@ -181,6 +181,7 @@ def process(args, band, ch, freq, rate, xs, t0, aps, pcap, n_sweep):
     """Decode one channel's recording(s) and add what was heard to aps. Returns the number of beacons."""
     found = {}
     st = {}
+    _t_dec = time.perf_counter()
     for fr in decode_frames(xs, rate, band, stats=st):
         info = W.parse_mgmt(fr["psdu"])
         if info is None:
@@ -192,6 +193,9 @@ def process(args, band, ch, freq, rate, xs, t0, aps, pcap, n_sweep):
                 found[key] = (dict(fr, ant=found[key][0]["ant"]), info)
         else:
             found[key] = (fr, info)
+    if getattr(args, "timing", False):
+        C.info("  timing: ch %s decode %.0f ms -> %d beacon(s), %d AP(s)"
+               % (ch, (time.perf_counter() - _t_dec) * 1e3, st.get("packets", 0), len({k[0] for k in found})))
     args._activity[(band, ch)] = (st.get("packets", 0), st.get("signal", 0), len(found),
                                   float(np.median(st["snr"])) if st.get("snr") else None)
     for fr, info in sorted(found.values(), key=lambda v: v[0]["start"]):
@@ -391,6 +395,7 @@ def main():
                     help="recording per channel (default 0.25 s: 2-3 beacons per access point)")
     ap.add_argument("--dual", action="store_true", help="both antennas (a beacon heard on either counts)")
     ap.add_argument("--gain", type=float, default=40, help="starting gain (adjusted automatically)")
+    ap.add_argument("--timing", action="store_true", help="print how long each channel takes to decode its beacons")
     ap.add_argument("--loop", action="store_true", help="sweep again and again (Ctrl-C to stop)")
     ap.add_argument("--quiet", action="store_true", help="no line per new access point, only the tables")
     ap.add_argument("--radio", choices=("lib", "cli"), default="lib",

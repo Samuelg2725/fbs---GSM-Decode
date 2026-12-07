@@ -613,6 +613,7 @@ def scan_band(args, band_name, freqs=None, signal=None):
         else:
             cands = search_recording(x_list, fc, band_name, gscns, args, None)
         C.status("  %.1f MHz: %d sync peak%s, checking..." % (fc / 1e6, len(cands), "" if len(cands) == 1 else "s"))
+        _t_mib = time.perf_counter()
         found = check_candidates(cands, args, b) if cands else []
         if not args.raster_only and has_signal(x_list):
             # cells off the sync raster (non-standalone cells may put their block anywhere)
@@ -624,11 +625,15 @@ def scan_band(args, band_name, freqs=None, signal=None):
                     found.append(c)
             cands = cands or extra
         C.clear_status()
+        _mib_ms = (time.perf_counter() - _t_mib) * 1e3            # SSS + MIB check for every candidate here
         seen = {(c["gscn"], c["pci"]) for c in cells}
         new = [c for c in found if (c["gscn"], c["pci"]) not in seen]
+        if getattr(args, "timing", False) and found:
+            C.info("  timing: %.1f MHz  MIB-check %.0f ms for %d cell(s)" % (fc / 1e6, _mib_ms, len(found)))
         for cell in new:
             cell["fc"] = fc
             cell["band"] = band_name
+            _t_sib = time.perf_counter()
             if not args.no_sib1:
                 C.status("  PCI %d: decoding SIB1..." % cell["pci"])
                 decode_sib1(cell, x_list, fc, b, args)
@@ -637,6 +642,11 @@ def scan_band(args, band_name, freqs=None, signal=None):
                     sib1_second_chance(args, cell, b)
             show_cell(cell)
             write_pcap(cell)
+            if getattr(args, "timing", False):
+                got = ("NCI %s" % cell["ident"]["nci"]) if cell.get("ident") else (
+                    cell.get("sib1_status") or "SIB1 not decoded")
+                C.info("  timing: PCI %d SIB1 decode %.0f ms -> %s"
+                       % (cell["pci"], (time.perf_counter() - _t_sib) * 1e3, got))
         cells += new
         if not new:
             print(C.c("  %.1f MHz: %s  (%.1f s)" % (fc / 1e6, "no 5G cell" if not cands else
@@ -917,6 +927,8 @@ def main():
     ap.add_argument("--sib1-secs", type=float, default=0.19,
                     help="a cell whose SIB1 was not in the first recording is recorded again this long, centred on "
                          "it (default 0.19 s: 180 ms after the radio's first 10 ms; 0 = off)")
+    ap.add_argument("--timing", action="store_true",
+                    help="print how long the MIB check and each cell's SIB1 decode take")
     ap.add_argument("--loop", action="store_true", help="scan again and again (Ctrl-C to stop)")
     ap.add_argument("--low-if-mhz", type=float, default=0.6, help="radio tuned this far above (default 0.6)")
     ap.add_argument("--csv", default="~/field/nr_cells.csv", help="CSV file results are added to ('' = none)")

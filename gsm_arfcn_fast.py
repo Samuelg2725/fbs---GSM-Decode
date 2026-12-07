@@ -319,6 +319,8 @@ def scan(args, channels):
                     C.clear_status()
                 if cell:
                     print("%s   (%.1fs)" % (cell_line(cell), took), flush=True)
+                    if getattr(args, "timing", False):
+                        C.info("  timing: ARFCN %d decode %.0f ms -> Cell ID %s" % (arfcn, took * 1e3, cell["cid"]))
                     prev = found.get(arfcn)
                     cell["seen"] = (prev["seen"] + 1) if prev else 1
                     found[arfcn] = cell
@@ -555,6 +557,8 @@ def scan_chunked(args, channels):
             cmd = [sys.executable, "-u", os.path.abspath(__file__), "--arfcn"] + [str(a) for a in part]
             cmd += ["--csv", master_csv, "--_child", "--dwell", str(args.dwell),
                     "--sync-secs", str(args.sync_secs), "--passes", str(args.passes)]
+            if getattr(args, "timing", False):
+                cmd += ["--timing"]
             if args.agc:
                 cmd.append("--agc")
             else:
@@ -607,6 +611,7 @@ def main():
                          "neighbouring channel overloads the radio")
     ap.add_argument("--scan", action="store_true",
                     help="with one --arfcn: scan it once (cell identity, then stop) instead of tracking it")
+    ap.add_argument("--timing", action="store_true", help="print how long each cell took to decode its Cell ID")
     ap.add_argument("--dwell", type=float, default=2.5, help="scan: longest wait per channel in s (default 2.5)")
     ap.add_argument("--sync-secs", type=float, default=1.2,
                     help="scan: leave a channel after this long without GSM sync (default 1.2)")

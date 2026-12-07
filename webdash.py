@@ -188,16 +188,16 @@ TOOLS = [
            {"k": "nocancel", "label": "no-cancel", "type": "check", "flag": "--no-cancel"},
            {"k": "secs", "label": "secs", "type": "num", "flag": "--secs"}]},
  {"k": "gsm", "label": "GSM 2G", "group": "Scan - keep running (find everything)", "family": "gsm",
-  "base": ["gsm_arfcn_fast.py", "--passes", "0"], "cont": True, "sdr": True, "dflt": ["--band", "900"],
+  "base": ["gsm_arfcn_fast.py", "--passes", "0", "--timing"], "cont": True, "sdr": True, "dflt": ["--band", "900"],
   "target": "band 900 or 1800, or ARFCNs 13 22  -  blank = 900",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "__gsm_dual"}]},
  {"k": "nr", "label": "5G NR", "group": "Scan - keep running (find everything)", "family": "nr",
-  "base": ["nr_decode.py", "--loop"], "cont": True, "sdr": True,
+  "base": ["nr_decode.py", "--loop", "--timing"], "cont": True, "sdr": True,
   "target": "bands n78 n1 n3, or 3549.12 for MHz  -  blank = UK bands",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"},
            {"k": "raster", "label": "raster-only", "type": "check", "flag": "--raster-only"}]},
  {"k": "wifi", "label": "Wi-Fi APs", "group": "Scan - keep running (find everything)", "family": "wifi",
-  "base": ["wifi_decode.py", "--loop"], "cont": True, "sdr": True,
+  "base": ["wifi_decode.py", "--loop", "--timing"], "cont": True, "sdr": True,
   "target": "channels 1 6 11, or bands 2.4 5  -  blank = all",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
  # ---- camp on ONE target continuously (the base for direction finding) --------------------------------------
@@ -472,6 +472,9 @@ _RE_STAB = re.compile(r"stability \((\w+)\): up ([\d.]+) s\s+(\d+) readings \(([
                       r"\s+not-seen (\d+)x\s+clone-flags (\d+)x\s+median confidence ([\d.n-]+)"
                       r"\s+median jitter \+-([\d.nan-]+) deg")
 _RE_LTET = re.compile(r"timing: PCI (\S+) decode ([\d.]+) ms -> (.+)")
+_RE_DEC = re.compile(r"timing:\s+(.*?)\s+decode\s+([\d.]+)\s*ms\s*->\s*(.+)")   # any module's per-cell decode line
+_RE_NRMIB = re.compile(r"MIB-check ([\d.]+) ms for (\d+) cell")                 # 5G search+MIB time per recording
+_MODLABEL = {"lte": "LTE 4G", "nr": "5G NR", "gsm": "GSM 2G", "wifi": "Wi-Fi"}
 
 
 def _med(xs):
@@ -523,16 +526,29 @@ def _timings(sup, window=25):
                                 "rate": float(g[3]), "acquired": int(g[4]), "notseen": int(g[5]),
                                 "clone": int(g[6]), "conf": g[7], "jitter": g[8]}
             break
-    # ---- LTE decode time (identity + MIB + SIB1) -----------------------------------------------------------
-    lte = []
-    for line in DB.tail(os.path.join(sup.logdir, "lte.log"), 400):
-        m = _RE_LTET.search(line)
-        if m:
-            lte.append((m.group(1), float(m.group(2)), m.group(3).strip()))
-    if lte:
-        recent = [r[1] for r in lte[-window:]]
-        out["lte"] = {"pci": lte[-1][0], "decode_last": round(lte[-1][1]), "decode_med": _med(recent),
-                      "result": lte[-1][2], "n": len(lte)}
+    # ---- decode time per module (LTE 4G / 5G NR / GSM 2G / Wi-Fi), from each tool's --timing lines ----------
+    dec = {}
+    for mod, label in _MODLABEL.items():
+        rows, mib = [], None
+        for line in DB.tail(os.path.join(sup.logdir, "%s.log" % mod), 400):
+            m = _RE_DEC.search(line)
+            if m:
+                try:
+                    rows.append((m.group(1).strip(), float(m.group(2)), m.group(3).strip()))
+                except ValueError:
+                    pass
+            mm = _RE_NRMIB.search(line)
+            if mm:
+                mib = round(float(mm.group(1)))
+        if rows:
+            recent = [r[1] for r in rows[-window:]]
+            d = {"label": label, "id": rows[-1][0], "last": round(rows[-1][1]), "med": _med(recent),
+                 "result": rows[-1][2], "n": len(rows)}
+            if mib is not None:                                # 5G: the search+MIB time per recording
+                d["mib"] = mib
+            dec[mod] = d
+    if dec:
+        out["decode"] = dec
     return out
 
 
@@ -674,7 +690,7 @@ function pcapDel(n){if(confirm('Delete '+n+'?'))fetch('/api/pcap_delete',{method
 function rec(){fetch('/api/record',{method:'POST'}).then(r=>r.json()).then(poll)}
 function dial(deg){let w=31,i=Math.max(0,Math.min(w-1,Math.round((deg+90)/180*(w-1))));return '['+'-'.repeat(i)+'|'+'-'.repeat(w-1-i)+']'}
 function st(l,v){return `<div class=stat><span>${l}</span><span>${v}</span></div>`}
-function renderTimings(t){t=t||{};let d=t.df,l=t.lte,s=t.stability,cards='';
+function renderTimings(t){t=t||{};let d=t.df,s=t.stability,dec=t.decode||{},cards='';
  if(d){cards+=`<div class=tcard><h3>Direction find — per reading</h3>`+
    st('capture IQ (both ch)',`${d.capture_last} ms <small class=grey>med ${d.capture_med}</small>`)+
    st('acquire (CFO/sync, one-off)',`${d.acquire_last} ms`)+
@@ -689,12 +705,15 @@ function renderTimings(t){t=t||{};let d=t.df,l=t.lte,s=t.stability,cards='';
    st('held per reading',`${d.held_mb} MB <small class=grey>(${d.channels} ch, cf32)</small>`)+
    st('stream rate',`${d.stream_mb_s} MB/s`)+
    `<small class=grey>one 0.5 s chunk per reading — no ring buffer needed (measured)</small></div>`}
- if(l){cards+=`<div class=tcard><h3>LTE decode (ID+MIB+SIB1)</h3>`+
-   st('last decode',`${l.decode_last} ms`)+
-   st('median decode',`${l.decode_med} ms`)+
-   st('last PCI',`${l.pci}`)+
-   st('got',`${l.result}`)+
-   `<small class=grey>n=${l.n} decodes</small></div>`}
+ for(const mod of ['lte','nr','gsm','wifi']){let x=dec[mod];if(!x)continue;
+   let sub=mod==='nr'?'SIB1 decode':mod==='wifi'?'per channel':mod==='gsm'?'to Cell ID':'ID+MIB+SIB1';
+   cards+=`<div class=tcard><h3>${x.label} decode <small class=grey>(${sub})</small></h3>`+
+     (x.mib!=null?st('5G MIB-check',`${x.mib} ms`):'')+
+     st('last decode',`${x.last} ms`)+
+     st('median decode',`${x.med} ms`)+
+     st('last',`${x.id}`)+
+     st('got',`${x.result}`)+
+     `<small class=grey>n=${x.n} decodes</small></div>`}
  if(s){cards+=`<div class=tcard><h3>Stability (${s.kind})</h3>`+
    st('up',`${s.up_s} s`)+
    st('readings',`${s.readings} (${s.rate}/s)`)+
