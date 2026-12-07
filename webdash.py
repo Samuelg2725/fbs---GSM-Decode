@@ -179,7 +179,8 @@ TOOLS = [
  {"k": "modem", "label": "Modem scan", "group": "Scan - keep running (find everything)", "family": "modem",
   "base": ["modem_scan.py", "--loop", "--pick"], "cont": True, "sdr": False,
   "target": "EARFCNs e.g. 6400 6175, or bands 20 3  -  blank = all LTE",
-  "opts": [{"k": "rat_all", "label": "+2G", "type": "check", "flag": "--rat", "value": "all"}]},
+  "opts": [{"k": "rat_all", "label": "+2G (4G&2G)", "type": "check", "flag": "--rat", "value": "all"},
+           {"k": "rat_gsm", "label": "2G only", "type": "check", "flag": "--rat", "value": "gsm"}]},
  {"k": "lte", "label": "LTE 4G", "group": "Scan - keep running (find everything)", "family": "lte",
   "base": ["lte_decode.py", "--loop", "--timing"], "cont": True, "sdr": True, "dflt": ["--uk"],
   "target": "EARFCNs 6400 6175, or 816.0 for MHz  -  blank = all UK",
@@ -333,18 +334,27 @@ class Supervisor(object):
                 return "%s not running" % name
             proc = info["proc"]
             try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)       # the whole process group (sudo + child)
+                # SIGINT = Ctrl-C: the tools catch it and print their summary table before exiting, exactly as
+                # they do from the command line. (SIGTERM would kill them before the summary.)
+                os.killpg(os.getpgid(proc.pid), signal.SIGINT)
             except (OSError, ProcessLookupError):
                 pass
-        for _ in range(20):
+        for _ in range(80):                                          # give it up to ~8 s to print its summary
             if proc.poll() is not None:
                 break
             time.sleep(0.1)
-        if proc.poll() is None:
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except (OSError, ProcessLookupError):
-                pass
+        if proc.poll() is None:                                      # still going: escalate TERM then KILL
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(os.getpgid(proc.pid), sig)
+                except (OSError, ProcessLookupError):
+                    pass
+                for _ in range(20):
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.1)
+                if proc.poll() is not None:
+                    break
         with self.lock:
             info = self.procs.pop(name, None)
             if info:
@@ -493,7 +503,7 @@ def _timings(sup, window=25):
     out = {}
     # ---- direction finding: per-reading breakdown (capture + acquire + bearing = delay/reading) -------------
     dft = []
-    for line in DB.tail(os.path.join(sup.logdir, "df.log"), 400):
+    for line in (DB.tail(os.path.join(sup.logdir, "df.log"), 400) if sup.running("df") else []):
         m = _RE_DFT.search(line)
         if m:
             cap, acq, bear, tot, chunk, msps = (float(x) for x in m.groups())
@@ -518,7 +528,7 @@ def _timings(sup, window=25):
             "held_mb": round(held_mb, 2), "stream_mb_s": round(bytes_per_s / 1e6, 1), "channels": chan,
             "samples_per_chunk": int(msps * 1e6 * (chunk_ms / 1e3)), "n": len(dft)}
     # ---- stability (the drive/walk summary line) -----------------------------------------------------------
-    for line in reversed(DB.tail(os.path.join(sup.logdir, "df.log"), 400)):
+    for line in (reversed(DB.tail(os.path.join(sup.logdir, "df.log"), 400)) if sup.running("df") else []):
         m = _RE_STAB.search(line)
         if m:
             g = m.groups()
@@ -529,6 +539,8 @@ def _timings(sup, window=25):
     # ---- decode time per module (LTE 4G / 5G NR / GSM 2G / Wi-Fi), from each tool's --timing lines ----------
     dec = {}
     for mod, label in _MODLABEL.items():
+        if not sup.running(mod):                               # only show a module's decode time while it runs
+            continue
         rows, mib = [], None
         for line in DB.tail(os.path.join(sup.logdir, "%s.log" % mod), 400):
             m = _RE_DEC.search(line)
