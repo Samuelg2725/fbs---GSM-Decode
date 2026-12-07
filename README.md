@@ -124,10 +124,10 @@ and direction-finds it; a dashboard shows the lot on one screen. Each runs in it
 
 ### Web control dashboard (`webdash.py`)
 
-One web page, served by the mini PC and opened in a browser on the Mac over the switch (no internet needed). It
-turns the tools on and off, shows every cell, lets you click one to direction-find it, and shows all the timing
-and the mini PC's CPU / memory / temperature. It launches the same tools as separate processes (they still write
-`~/field` and the pcap files), so the command line keeps working unchanged.
+One web page, served by the mini PC and opened in a browser on the Mac over the switch (no internet needed). It is
+the whole command line with buttons: every tool below can be started and stopped from it, and its full terminal
+output is shown live on the page, so you run everything by clicking instead of typing. It launches the same tools
+as separate processes (they still write `~/field` and the pcap files), so the command line keeps working unchanged.
 
 ```bash
 sudo python3 webdash.py            # then open http://<mini-pc-ip>:8000 on the Mac (e.g. http://10.1.0.51:8000)
@@ -135,13 +135,21 @@ sudo python3 webdash.py            # then open http://<mini-pc-ip>:8000 on the M
 
 | On the page | Does |
 |---|---|
-| **Tools** buttons | start/stop Modem scan, LTE 4G, GSM 2G, 5G NR, Wi-Fi, Direction find |
-| **DF** button on a cell | point the blade at that cell (manual); **back to AUTO** returns to the modem's pick |
+| **Tools** (grouped) | start/stop every tool, with its options as tick-boxes and a target box. Groups: **Scan - keep running** (Modem, LTE, GSM, 5G, Wi-Fi); **Camp on one target** (LTE track, LTE MIB stream, GSM track, Wi-Fi watch); **Modem + SDR together** (Compare, Sync check, Modem timing); **Neighbours & signal** (LTE / GSM neighbours, Spectrum check) |
+| Target box | type the EARFCNs / bands / ARFCNs / channels / MACs (as on the command line); blank = that tool's default |
+| Option tick-boxes | both antennas (`--dual`), neighbours, no-cancel, save IQ, raster-only, per-band, follow, 5 GHz / BSSID for the Wi-Fi watch, `--secs` |
+| **STOP ALL** | stop every running tool at once; each tool button is also a start/stop toggle |
+| **Direction finding** | start/stop the DF, set **average** and **bw-rb**; **DF** on a cell points the blade at it (manual), **back to AUTO** follows the modem's pick |
+| **Timings & IQ** | the measured per-reading DF breakdown (capture / acquire / bearing / delay), readings/s, the IQ held per reading and stream rate, LTE decode ms, and the stability line - last value and median, live |
+| **Cells (modem + SDR)** | every cell the modem heard, with whether the **SDR has decoded it in this session** (a stale decode from a previous run is not counted), and whether the modem is running |
+| **Live output** | the full terminal scrollback of the selected tool - gain lines, cell search, interference cancellation, the result tables, the 5G sweep, the track cycles - following the tail unless you scroll up |
+| **pcap files** | click a filename to download it onto the viewing computer (the Mac); the cross deletes it on the mini PC |
 | **Mini PC** panel | live CPU, memory, load, CPU + blade temperature, disk free |
 | **start recording stats** | append the mini-PC stats to `~/field/dashboard_stats.csv` |
 
-Run it with `sudo` (the radio tools need it). `--port` and `--field` change the port and the folder. It stops any
-tools it started when you quit it (Ctrl-C).
+Only one SDR tool can use the BladeRF at a time (start a second and it reports "no bladeRF device available"); the
+modem uses its own USB modem, so it can run alongside one SDR tool. Run it with `sudo` (the radio tools need it).
+`--port` and `--field` change the port and the folder. It stops any tools it started when you quit it (Ctrl-C).
 
 ### Utilities
 
