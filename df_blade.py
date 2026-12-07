@@ -55,6 +55,8 @@ import lte_decode as L
 
 C_LIGHT = 299792458.0
 RATE = 2e6                   # 2 Msps is plenty: we only need the carrier's phase, not to decode it
+SWITCH = "switch"            # run_cell_gated returns this when the watched handover target changed
+STOP = "stop"               # ...and this when the user pressed Ctrl-C while watching
 
 
 def gsm_arfcn_to_mhz(n):
@@ -468,8 +470,22 @@ def run_cell_gated(args):
         locked = [False]
         misses = [0]
         secs = max(args.secs, 0.12)
+        last_poll = [0.0]
+        timing = getattr(args, "timing", False)
         while True:
+            # following the modem's handover file: if its pick changed, hand back so main re-targets the SDR
+            if getattr(args, "_watch", None) and time.time() - last_poll[0] >= getattr(args, "_watch_poll", 2.0):
+                last_poll[0] = time.time()
+                import df_target
+                try:
+                    nfp, _ = df_target.read_target(args._watch)
+                except (OSError, ValueError):
+                    nfp = None
+                if nfp and (nfp.get("earfcn"), nfp.get("pci")) != args._watch_key:
+                    return SWITCH
+            t_cap = time.perf_counter()
             raw = L.capture_raw(freq_hz, cap_rate, secs, args.gain, True, args.gain)
+            t_cap = time.perf_counter() - t_cap
             if raw is None:
                 time.sleep(0.2)
                 continue
@@ -479,7 +495,9 @@ def run_cell_gated(args):
             x2 = resample_to_lte(hi2, cap_rate)
             # the frequency-offset search is the slow part, so only run it to acquire (or re-acquire if the
             # target drops out for a while) - once locked, every reading is just the fast 5 ms fold
+            t_acq = 0.0
             if not locked[0] or misses[0] >= 3:
+                t0 = time.perf_counter()
                 try:
                     res = S.search_cell(x1)
                     if res["hits"]:
@@ -488,6 +506,8 @@ def run_cell_gated(args):
                         misses[0] = 0
                 except Exception:                    # noqa: BLE001
                     pass
+                t_acq = time.perf_counter() - t0
+            t_bear = time.perf_counter()
             inst = _cell_instances(x1, x2, pci, offset_hz[0], args.spacing, freq_hz, args.cal_phase)
             misses[0] = 0 if any(i["pci"] in (pci, None) for i in inst) else misses[0] + 1
             tgt = [i for i in inst if i["pci"] in (pci, None)]
@@ -570,9 +590,16 @@ def run_cell_gated(args):
                     of = (" of %s" % who.strip(" []")) if who else ""
                     C.warn("  PCI %d seen from %d DIFFERENT directions on the same frequency - possible cloned / "
                            "fake cell%s (a real cell is one tower = one bearing)" % (pci, len(tgt), of))
+            if timing:
+                t_bear = time.perf_counter() - t_bear
+                C.info("  timing: capture %.0f ms + acquire %.0f ms + bearing %.0f ms = %.0f ms/reading "
+                       "(chunk %.0f ms at %.2f Msps)" % (t_cap * 1e3, t_acq * 1e3, t_bear * 1e3,
+                       (t_cap + t_acq + t_bear) * 1e3, secs * 1e3, cap_rate / 1e6))
     except KeyboardInterrupt:
         C.clear_status()
         print("")
+        if getattr(args, "_watch", None):
+            return STOP
     finally:
         C.ignore_ctrl_c()
         if L.RADIO[0] is not None:
@@ -815,6 +842,44 @@ def run_wifi_gated(args):
     return 0
 
 
+def watch_targets(args):
+    """Follow the modem's handover file: wait for a target, direction-find it, and switch automatically whenever
+    the modem's pick changes (modem_scan.py --pick writes the file). This is the modem -> SDR -> DF chain: the
+    modem finds and picks a cell, the DF blade points at it, and when the modem picks a different cell the DF
+    blade re-targets without being restarted."""
+    import df_target
+    path = args.watch_target
+    cur = None
+    try:
+        while True:
+            try:
+                fp, _allf = df_target.read_target(path)
+            except (OSError, ValueError):
+                fp = None
+            if not fp or fp.get("earfcn") is None or fp.get("pci") is None:
+                C.status("  waiting for a handover target in %s ... (run modem_scan.py --pick)" % path)
+                time.sleep(args.poll)
+                continue
+            key = (fp["earfcn"], fp["pci"])
+            if key != cur:
+                cur = key
+                C.clear_status()
+                C.info("handover: pointing at %s%s" % (df_target.label(fp),
+                       ("  CFO %+.0f Hz" % fp["cfo_hz"]) if fp.get("cfo_hz") is not None else ""))
+            args.earfcn, args.pci, args._fp = fp["earfcn"], fp["pci"], fp
+            args._watch, args._watch_key, args._watch_poll = path, key, args.poll
+            rc = run_cell_gated(args)
+            if rc == SWITCH:
+                continue                                 # the pick changed - loop and re-target
+            if rc == STOP:
+                return 0                                 # Ctrl-C
+            return rc
+    except KeyboardInterrupt:
+        C.clear_status()
+        print("")
+        return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description="Direction finding on the BladeRF's two coherent RX channels.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -851,6 +916,13 @@ def main():
                     help="cell bandwidth in resource blocks (6/15/25/50/75/100) for PCI-gated DF: captures wider "
                          "so far more CRS pilots feed the bearing. Set automatically from --target; this forces "
                          "it without a handover file.")
+    ap.add_argument("--watch-target", dest="watch_target", default=None, metavar="FILE",
+                    help="follow the modem's handover: poll this file (modem_scan.py --pick writes it) and "
+                         "direction-find whichever cell it names, switching automatically when the pick changes")
+    ap.add_argument("--poll", type=float, default=2.0,
+                    help="with --watch-target: seconds between checks of the handover file (default 2)")
+    ap.add_argument("--timing", action="store_true",
+                    help="print how long each reading takes (capture + acquire + bearing) to size the chunk")
     ap.add_argument("--selftest", action="store_true", help="check the maths with a synthetic signal, no radio")
     ap.add_argument("--no-color", action="store_true", help="plain text output")
     args = ap.parse_args()
@@ -866,6 +938,9 @@ def main():
         return crs_bearing_selftest() or rc
     C.stop_on_first_ctrl_c()
     args._fp = None
+    args._watch = None
+    if args.watch_target:
+        return watch_targets(args)
     if args.target:
         import df_target
         try:

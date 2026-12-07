@@ -96,11 +96,29 @@ Add `--selftest` to most tools to check the processing on synthetic signals with
 | Point at a 2G / 5G cell | `sudo python3 df_blade.py --arfcn 13 --spacing 0.16` / `--nr-arfcn 628032 --spacing 0.04` |
 | PCI-gated: only one 4G cell (flags a clone) | `sudo python3 df_blade.py --earfcn 6300 --pci 21 --spacing 0.18` |
 | Follow a cell the decoder handed over | `sudo python3 df_blade.py --target ~/field/df_target.json --pci 21 --earfcn 6300 --spacing 0.18` |
+| Follow whichever cell the modem picks (auto) | `sudo python3 df_blade.py --watch-target ~/field/df_target.json --spacing 0.18` |
 | Capture at the cell's bandwidth (more pilots) | add `--bw-rb 50` (set automatically by `--target`) |
 | Average over N captures / no averaging (moving) | add `--average 8` / `--average 1` |
+| Print per-reading timing (capture + acquire + bearing) | add `--timing` |
 | Point at a Wi-Fi AP by frequency + MAC | `sudo python3 df_blade.py --mhz 2437 --mac AA:BB:CC:DD:EE:FF --spacing 0.06` |
 | MAC-gated: only one Wi-Fi device on a channel | `sudo python3 df_blade.py --channel 6 --mac AA:BB:CC:DD:EE:FF --spacing 0.06` |
 | Calibrate the cable phase offset on a known source | `sudo python3 df_blade.py --mhz 942.6 --cal 0` then reuse `--cal-phase <rad>` |
+
+### Live field survey (modem → SDR → DF, three terminals)
+
+The modem finds every cell fast, picks the strongest decodable one, and hands it to the SDR; the SDR decodes it
+and direction-finds it; a dashboard shows the lot on one screen. Each runs in its own terminal, from `~/fbs-upload`:
+
+| Terminal | Command | Does |
+|---|---|---|
+| 1 — discover + pick | `sudo python3 modem_scan.py --loop --pick` | scans all bands over and over, writes the strongest cell to `~/field/df_target.json` |
+| 2 — decode + DF | `sudo python3 df_blade.py --watch-target ~/field/df_target.json --spacing 0.18 --average 5` | follows that pick, re-targeting automatically when it changes |
+| 3 — dashboard | `python3 dashboard.py` | one live screen: target, SDR-decode match, bearing + confidence, clone flag, cells heard |
+
+`--pick 6175:181` forces one cell instead of the strongest; `--lock` holds the first pick for the whole run;
+`--relock-margin 6` sets how many dB stronger another cell must be before it switches (default 6); `--pick-floor
+-110` ignores cells too weak for the SDR to decode. The dashboard takes `--dir` (default `~/field`),
+`--interval` (default 0.5 s) and `--rows`.
 
 ### Utilities
 
@@ -296,8 +314,10 @@ once (setup step 3).
 | `wifi_decode.py` | Wi-Fi access-point scanner (beacons across 2.4/5/6 GHz) |
 | `wifi_phy.py` | Wi-Fi PHY decoders (802.11b DSSS and 802.11a/g OFDM) and MAC header parsing |
 | `wifi_watch.py` | Single-channel Wi-Fi watch: every device from its MAC headers |
-| `df_blade.py` | Direction finding: bearing to a cell (PCI-gated) or Wi-Fi device (MAC-gated) |
+| `df_blade.py` | Direction finding: bearing to a cell (PCI-gated) or Wi-Fi device (MAC-gated), and `--watch-target` to follow the modem's pick |
 | `df_target.py` | Decoder-to-DF handover file (cell fingerprint read/write) |
+| `modem_scan.py` | Reference cell scan with the CALYX modem (AT^NETSCAN); `--pick` hands the strongest cell to the DF blade |
+| `dashboard.py` | One live field screen: modem discovery + SDR decode + DF bearing (read-only) |
 | `sdr_lime.py` | LimeSDR support for the decoders (`SDR=lime`) |
 | `spectrum_check.py` | Antenna check: signal power per frequency, with and without the antennas |
 | `lte_track.py` | Tracks every LTE cell on one carrier and saves raw IQ |
@@ -323,6 +343,7 @@ At the end it prints the `lte_decode.py --cells ...` command for the cells the S
     sudo python3 modem_scan.py --band 20 3     # only bands 20 and 3 (faster)
     sudo python3 modem_scan.py --rat all       # LTE + GSM
     sudo python3 modem_scan.py --sdr           # then the SDR decodes the same cells, and the two are compared
+    sudo python3 modem_scan.py --loop --pick   # loop, and hand the strongest cell to df_blade.py --watch-target
 
 `sudo python3 modem_lock.py --cells 6300:21 76:229` locks the modem to each exact cell (or `--earfcn` to a carrier)
 and reads the Cell ID it camps on, to check the SDR's result (the modem is restarted at the end to undo the lock).

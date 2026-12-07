@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""One live screen tying the modem, the SDR decoder and the direction finder together.
+
+It does not touch any radio - it only reads the files the three tools write, and redraws a single screen every
+half second. Run it in its own terminal alongside the modem loop and the DF blade:
+
+  terminal 1:  sudo python3 modem_scan.py --loop --pick          # discover + hand the strongest cell over
+  terminal 2:  sudo python3 df_blade.py --watch-target ~/field/df_target.json --average 5   # DF follows the pick
+  terminal 3:  python3 dashboard.py                              # this screen
+
+It shows, at a glance:
+  * the current handover target (the cell the modem picked for the SDR), its identity, and whether the SDR has
+    decoded it yet;
+  * the latest bearing and confidence the DF blade is reporting for that cell, with a clone warning if the same
+    PCI is being seen from more than one direction;
+  * the strongest cells the modem is hearing, and which of them the SDR has decoded.
+
+Everything is read from ~/field (or --dir): df_target.json, df.csv, lte_cells.csv, modem_cells.csv. Missing
+files just show as "-" - start the other tools and the panels fill in.
+"""
+import argparse
+import csv
+import json
+import os
+import sys
+import time
+
+import common as C
+
+C_LIGHT = 299792458.0
+
+
+def tail(path, n):
+    """The last n lines of a text file (cheaply, from the end), or [] if it is missing."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            end = fh.tell()
+            block, data = 65536, b""
+            while end > 0 and data.count(b"\n") <= n:
+                step = min(block, end)
+                end -= step
+                fh.seek(end)
+                data = fh.read(step) + data
+        return data.decode(errors="replace").splitlines()[-n:]
+    except OSError:
+        return []
+
+
+def read_target(path):
+    """The one handover target the modem picked, or None."""
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+        t = data.get("targets") if isinstance(data, dict) else data
+        return (t or [None])[0]
+    except (OSError, ValueError):
+        return None
+
+
+def sdr_cells(path):
+    """(earfcn, pci) -> the SDR decoder's row for it (latest wins), from lte_cells.csv."""
+    out = {}
+    if not os.path.exists(path):
+        return out
+    try:
+        with open(path) as fh:
+            for r in csv.DictReader(fh):
+                try:
+                    out[(int(r["earfcn"]), int(r["pci"]))] = r
+                except (KeyError, ValueError, TypeError):
+                    continue
+    except OSError:
+        pass
+    return out
+
+
+def modem_cells(path, keep_secs=120):
+    """The LTE cells the modem has reported recently -> list of dicts, strongest first. modem_cells.csv columns:
+    utc,rat,freq,pci_or_bsic,plmn,tac_or_lac,cell_id,enb,sector,level_dbm,rsrq,barred."""
+    rows = tail(path, 4000)
+    if not rows:
+        return []
+    best = {}
+    for line in rows:
+        f = line.split(",")
+        if len(f) < 10 or f[1] != "LTE":
+            continue
+        try:
+            earfcn, pci, level = int(f[2]), int(f[3]), int(f[9])
+            cid = int(f[6]) if f[6] else None
+        except ValueError:
+            continue
+        key = (earfcn, pci)
+        if key not in best or level >= best[key]["level"]:
+            best[key] = {"earfcn": earfcn, "pci": pci, "plmn": f[4], "cell_id": cid, "level": level,
+                         "rsrq": f[10] if len(f) > 10 else ""}
+    return sorted(best.values(), key=lambda c: -c["level"])
+
+
+def latest_bearing(path, earfcn, pci, window_s=5.0):
+    """The most recent DF reading for this cell from df.csv, plus a clone flag if the same PCI shows from more
+    than one direction in the last window. df.csv columns: utc,target,mhz,bearing_deg,confidence,dphi_rad."""
+    rows = tail(path, 3000)
+    want = "EARFCN %d PCI %d" % (earfcn, pci)
+    hits = []
+    for line in rows:
+        f = line.split(",")
+        if len(f) < 5 or want not in f[1]:
+            continue
+        try:
+            hits.append({"utc": f[0], "target": f[1], "bearing": float(f[3]), "conf": float(f[4])})
+        except ValueError:
+            continue
+    if not hits:
+        return None
+    last = hits[-1]
+    # clone: within the final window, the same cell tagged from more than one instance (#1, #2 ...)
+    tags = {h["target"].split("PCI %d" % pci, 1)[-1].split()[0] for h in hits[-6:]
+            if ("#" in h["target"].split("PCI %d" % pci, 1)[-1][:6])}
+    last["clone"] = len(tags) >= 2
+    return last
+
+
+def dial(deg):
+    width = 31
+    i = max(0, min(width - 1, int(round((deg + 90) / 180.0 * (width - 1)))))
+    return "[" + "-" * i + "|" + "-" * (width - 1 - i) + "]"
+
+
+def operator_of(plmn):
+    digits = "".join(ch for ch in (plmn or "") if ch.isdigit())
+    if len(digits) >= 5:
+        return C.operator(digits[:3], digits[3:]) or digits
+    return digits or "-"
+
+
+def draw(args):
+    tgt = read_target(args.target)
+    sdr = sdr_cells(args.lte_csv)
+    modem = modem_cells(args.modem_csv)
+    lines = []
+    lines.append(C.c("  FBS field dashboard", "cyan+bold") + C.c("   %s   (Ctrl-C to quit)"
+                 % time.strftime("%H:%M:%S"), "grey"))
+    lines.append("")
+
+    # ---- the current handover target + its live bearing -------------------------------------------------
+    lines.append(C.c("  TARGET (modem -> SDR -> DF)", "bold"))
+    if not tgt or tgt.get("earfcn") is None or tgt.get("pci") is None:
+        lines.append(C.c("    no target yet - run:  sudo python3 modem_scan.py --loop --pick", "yellow"))
+    else:
+        earfcn, pci = tgt["earfcn"], tgt["pci"]
+        op = tgt.get("operator") or "-"
+        who = "EARFCN %d  PCI %d  %s" % (earfcn, pci, op)
+        if tgt.get("cell_id") is not None:
+            who += "  Cell ID %s" % tgt["cell_id"]
+        lines.append("    " + C.c(who, "cyan"))
+        row = sdr.get((earfcn, pci))
+        if row:
+            same = str(row.get("cell_id") or "") == str(tgt.get("cell_id") or "")
+            st = row.get("status") or "decoded"
+            lines.append("    SDR decode: " + C.c("%s, Cell ID %s%s" % (st, row.get("cell_id") or "-",
+                         "  (matches modem)" if same else "  (DIFFERENT from modem!)"),
+                         "green" if same else "yellow"))
+        else:
+            lines.append("    SDR decode: " + C.c("not decoded yet (run lte_decode.py on EARFCN %d, or "
+                         "modem_scan.py --sdr)" % earfcn, "grey"))
+        b = latest_bearing(args.df_csv, earfcn, pci)
+        if not b:
+            lines.append("    bearing:    " + C.c("no DF reading yet - run df_blade.py --watch-target %s"
+                         % args.target, "grey"))
+        else:
+            col = "green" if b["conf"] > 0.6 else ("yellow" if b["conf"] > 0.3 else "grey")
+            lines.append("    bearing:    " + C.c("%+6.1f deg" % b["bearing"], col + "+bold") + "  "
+                         + C.c(dial(b["bearing"]), col) + "   confidence " + C.c("%.2f" % b["conf"], col)
+                         + C.c("   @ %s" % b["utc"].split("T")[-1], "grey"))
+            if b.get("clone"):
+                lines.append("    " + C.c("** PCI %d seen from more than one direction - possible clone / "
+                             "fake cell **" % pci, "red+bold"))
+    lines.append("")
+
+    # ---- what the modem is hearing ----------------------------------------------------------------------
+    lines.append(C.c("  MODEM is hearing %d LTE cells (strongest first)" % len(modem), "bold"))
+    if not modem:
+        lines.append(C.c("    nothing yet - run:  sudo python3 modem_scan.py --loop", "grey"))
+    else:
+        hdr = "    %-7s %-5s %-9s %-10s %-6s %-5s %s" % ("EARFCN", "PCI", "Operator", "Cell ID", "RSRP",
+                                                         "RSRQ", "SDR")
+        lines.append(C.c(hdr, "grey"))
+        tkey = (tgt.get("earfcn"), tgt.get("pci")) if tgt else (None, None)
+        for m in modem[:args.rows]:
+            row = sdr.get((m["earfcn"], m["pci"]))
+            mark = C.c("decoded", "green") if row else C.c("-", "grey")
+            star = C.c(">", "cyan+bold") if (m["earfcn"], m["pci"]) == tkey else " "
+            line = "  %s %-7d %-5d %-9s %-10s %-6d %-5s %s" % (star, m["earfcn"], m["pci"],
+                   operator_of(m["plmn"]), m["cell_id"] if m["cell_id"] is not None else "-", m["level"],
+                   m["rsrq"], mark)
+            lines.append(line)
+    lines.append("")
+    lines.append(C.c("  files: %s" % args.dir, "grey"))
+
+    sys.stdout.write("\x1b[H\x1b[J" + "\n".join(lines) + "\n")
+    sys.stdout.flush()
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Live field dashboard: modem + SDR decode + direction finding.",
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    ap.add_argument("--dir", default="~/field", help="folder the tools write to (default ~/field)")
+    ap.add_argument("--interval", type=float, default=0.5, help="redraw every N seconds (default 0.5)")
+    ap.add_argument("--rows", type=int, default=12, help="how many modem cells to list (default 12)")
+    ap.add_argument("--no-color", action="store_true", help="plain text output")
+    args = ap.parse_args()
+    if args.no_color:
+        C.set_colour(False)
+    args.dir = os.path.expanduser(args.dir)
+    args.target = os.path.join(args.dir, "df_target.json")
+    args.df_csv = os.path.join(args.dir, "df.csv")
+    args.lte_csv = os.path.join(args.dir, "lte_cells.csv")
+    args.modem_csv = os.path.join(args.dir, "modem_cells.csv")
+    sys.stdout.write("\x1b[2J")                          # clear once on entry
+    try:
+        while True:
+            draw(args)
+            time.sleep(max(0.1, args.interval))
+    except KeyboardInterrupt:
+        sys.stdout.write("\n")
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

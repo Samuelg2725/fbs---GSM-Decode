@@ -8,6 +8,7 @@ EARFCN, PCI, TAC and Cell ID - then a comparison with what the SDR decoder has d
   sudo python3 modem_scan.py --earfcn 6300 76 --loop   # only these carriers, scanned again and again
   sudo python3 modem_scan.py --loop             # repeat, adding new cells to the list
   sudo python3 modem_scan.py --sdr              # then decode the same cells with the SDR and compare
+  sudo python3 modem_scan.py --loop --pick      # loop, and hand the strongest cell to df_blade.py --watch-target
 
 Uses the ALA440's AT^NETSCAN command (manual section 8.15). It works without a SIM and lists the cells of all
 operators, like a phone's network-monitor scan, but each line is decoded by the modem from the cell itself.
@@ -301,6 +302,66 @@ def cells_arg(todo):
     return ["--cells"] + ["%d:%s" % (f, ",".join(map(str, sorted(set(p))))) for f, p in sorted(todo.items())]
 
 
+def pick_target(seen, args, state):
+    """Choose ONE LTE cell to hand to the direction-finding SDR and write it to the handover file. The modem
+    finds every cell fast; this picks which one the SDR should point at. By default the strongest decodable cell,
+    held steady (hysteresis) so it does not flap between two equally strong cells; --lock pins the first pick and
+    --pick EARFCN:PCI forces one. Returns the chosen cell dict, or None if nothing qualifies."""
+    lte = [c for c in seen.values() if c["rat"] == "LTE" and c.get("cell_id") is not None]
+    if args.pick and ":" in args.pick:                   # forced EARFCN:PCI
+        try:
+            fe, fp = (int(x) for x in args.pick.split(":", 1))
+        except ValueError:
+            C.warn("  --pick wants EARFCN:PCI, e.g. --pick 6175:181"); return None
+        chosen = next((c for c in lte if c["freq"] == fe and c["pci"] == fp), None)
+    else:                                                # strongest, with hysteresis / lock
+        strong = sorted((c for c in lte if c["level"] >= args.pick_floor), key=lambda c: -c["level"])
+        cur = next((c for c in strong if (c["freq"], c["pci"]) == state.get("key")), None)
+        if not strong:
+            chosen = None
+        elif cur is None:
+            chosen = strong[0]                           # current pick gone (or first run) -> strongest
+        elif args.lock:
+            chosen = cur                                 # pinned to the first pick
+        elif (strong[0]["freq"], strong[0]["pci"]) != (cur["freq"], cur["pci"]) \
+                and strong[0]["level"] >= cur["level"] + args.relock_margin:
+            chosen = strong[0]                           # another cell is clearly stronger -> switch
+        else:
+            chosen = cur                                 # hold the current pick
+    if chosen is None:
+        return None
+    state["key"] = (chosen["freq"], chosen["pci"])
+    write_target(chosen, args)
+    return chosen
+
+
+def write_target(cell, args):
+    """Write the chosen cell's partial fingerprint to the handover file (EARFCN, PCI, Cell ID, operator). The
+    SDR fills in CFO, frame timing and bandwidth when it decodes; those are what isolate a clone, and the modem
+    cannot measure them. The file holds exactly the one current target so df_blade.py --watch-target can follow
+    it without ambiguity."""
+    import json
+    import df_target
+    mcc = mnc = None
+    digits = re.sub(r"\D", "", cell.get("plmn") or "")
+    if len(digits) >= 5:
+        mcc, mnc = digits[:3], digits[3:]
+    shaped = {"pci": cell["pci"], "earfcn": cell["freq"], "band": band_of(cell["freq"]), "mhz": None,
+              "offset": None, "timing_ms": None, "mib": None, "ports": None, "mib_hex": None, "sib1_hex": None,
+              "status": "modem", "ident": {"cell_id": cell.get("cell_id"), "enb": cell.get("enb"),
+                                           "sector": cell.get("sector"), "tac": cell.get("tac"), "mcc": mcc,
+                                           "mnc": mnc, "operator": operator(cell.get("plmn"))}}
+    fp = df_target.fingerprint(shaped, source="modem_scan", radio="CALYX")
+    path = os.path.expanduser(args.target)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w") as fh:
+        json.dump({"targets": [fp]}, fh, indent=1, default=str)
+    give_back(path)
+    C.info("  handover target -> EARFCN %d PCI %d (%s, Cell ID %s, %d dBm)%s -> %s"
+           % (cell["freq"], cell["pci"], operator(cell.get("plmn")), cell.get("cell_id"), cell["level"],
+              "  [locked]" if args.lock else "", path))
+
+
 def run_sdr(todo, extra):
     """Decode the same cells with the SDR right now (lte_decode.py as the normal user, not root)."""
     import subprocess
@@ -333,6 +394,20 @@ def main():
     ap.add_argument("--sdr-args", default="",
                     help="extra lte_decode.py options for --sdr, e.g. '--dual --retries 4'")
     ap.add_argument("--no-color", action="store_true", help="plain text output")
+    ap.add_argument("--pick", nargs="?", const="strongest", default=None, metavar="MODE",
+                    help="hand ONE cell to the direction-finding SDR each loop: --pick (strongest decodable cell) "
+                         "or --pick EARFCN:PCI to force one. Writes the handover file --target.")
+    ap.add_argument("--target", default="~/field/df_target.json", metavar="FILE",
+                    help="handover file written for --pick / df_blade.py --watch-target (default "
+                         "~/field/df_target.json)")
+    ap.add_argument("--pick-floor", dest="pick_floor", type=float, default=-110.0, metavar="DBM",
+                    help="when auto-picking, ignore cells weaker than this RSRP (default -110 dBm; the SDR cannot "
+                         "decode much below this)")
+    ap.add_argument("--lock", action="store_true",
+                    help="hold the first picked cell for the whole run; do not switch to a stronger one")
+    ap.add_argument("--relock-margin", dest="relock_margin", type=float, default=6.0, metavar="DB",
+                    help="only switch the picked target when another cell is at least this many dB stronger "
+                         "(default 6), so it does not flap between equally strong cells")
     args, passthrough = ap.parse_known_args()
     if passthrough and not args.sdr:
         ap.error("unrecognised arguments: %s" % " ".join(passthrough))
@@ -356,7 +431,7 @@ def main():
         args.band = sorted(set(args.band or []) | set(bands))
         C.info("EARFCN %s -> scanning band %s" % (" ".join(map(str, args.earfcn)), " ".join(map(str, args.band))))
     keep = (lambda f: f in args.earfcn) if args.earfcn else (lambda f: True)
-    seen, neigh, n = {}, {}, 0
+    seen, neigh, n, pick_state = {}, {}, 0, {}
     try:
         while True:
             n += 1
@@ -388,6 +463,9 @@ def main():
             C.heading("Scan %d - %s" % (n, time.strftime("%H:%M:%S")))
             todo = show([c for c in seen.values() if keep(c["freq"])], sdr_results(),
                         [x for x in neigh.values() if keep(x["freq"])])
+            if args.pick is not None:
+                if pick_target(seen, args, pick_state) is None:
+                    C.warn("  no cell above %.0f dBm to hand over yet" % args.pick_floor)
             if args.sdr and todo:
                 os.close(fd)
                 run_sdr(todo, args.sdr_args.split())
