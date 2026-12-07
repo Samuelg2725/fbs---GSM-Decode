@@ -155,7 +155,9 @@ class Supervisor(object):
         auto-pick handover; the DF follows whichever target file the current mode points at."""
         py = sys.executable
         if name == "modem":
-            return ["sudo", py, "modem_scan.py", "--loop", "--pick"]
+            # no inner sudo: the dashboard is already run with sudo, so children inherit root AND keep SUDO_USER,
+            # which is what makes them write to the real user's ~/field (an inner sudo would send it to /root)
+            return [py, "modem_scan.py", "--loop", "--pick"]
         if name == "lte":
             return [py, "lte_decode.py", "--loop", "--timing"]
         if name == "gsm":
