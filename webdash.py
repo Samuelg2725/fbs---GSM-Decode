@@ -217,6 +217,32 @@ def _targets_to_flags(name, targets):
         return ["--channel", toks[0]]                      # one channel only
     if name == "cells":
         return ["--cells"] + toks                          # EARFCN:PCI,PCI tokens, passed through
+    if name == "synctgt":
+        # Sync check: a box that takes whole carriers or exact cells, 4G or 2G.
+        #   6300          -> --earfcn 6300      (whole 4G carrier: every cell on it)
+        #   6300:21,94    -> --cells 6300:21,94 (exact 4G cells - the comma PCIs stay together)
+        #   g13  or  a13  -> --arfcn 13         (a 2G GSM channel; the g/a prefix marks 2G)
+        # Split on whitespace only so a cell spec keeps its "PCI,PCI" list intact.
+        cells, earfcns, arfcns = [], [], []
+        for t in re.split(r"\s+", (targets or "").strip()):
+            if not t:
+                continue
+            if ":" in t:
+                cells.append(t)                                # EARFCN:PCI or EARFCN:PCI,PCI, passed through
+            elif t and t[0] in "gGaA" and t[1:].isdigit():
+                arfcns.append(t[1:])
+            else:
+                for part in t.split(","):                      # bare numbers may be comma-joined EARFCNs
+                    if part.isdigit():
+                        earfcns.append(part)
+        out = []
+        if cells:
+            out += ["--cells"] + cells
+        if earfcns:
+            out += ["--earfcn"] + earfcns
+        if arfcns:
+            out += ["--arfcn"] + arfcns
+        return out
     if name == "earfcn":
         return ["--earfcn"] + toks                          # compare 4G/both: specific LTE carriers to sweep
     if name == "arfcn":
@@ -285,9 +311,9 @@ TOOLS = [
   "base": ["compare_scan.py", "--rat", "both", "--loop"], "cont": True, "sdr": True,
   "target": "LTE EARFCNs  -  blank = UK list; the 2G side sweeps what the modem heard / band 900",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
- {"k": "sync", "label": "Sync check (same cell)", "group": "Modem + SDR together", "family": "cells",
+ {"k": "sync", "label": "Sync check (same cell)", "group": "Modem + SDR together", "family": "synctgt",
   "base": ["sync_check.py"], "cont": False, "sdr": True, "need_target": True,
-  "target": "EARFCN:PCI e.g. 6300:21 6400:1  (required)",
+  "target": "EARFCN 6300, cell 6300:21, or 2G g13  (required)",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
  {"k": "modem_timing", "label": "Modem timing (2G+4G)", "group": "Modem + SDR together", "family": "none",
   "base": ["modem_timing.py"], "cont": True, "sdr": False, "target": None,
@@ -764,7 +790,8 @@ def _this_run(lines):
 _RE_CAR = re.compile(r"==\s*([\d.]+)\s*MHz\s+EARFCN\s+(\d+)\s+band\s+(\S+)")
 _RE_AUTOGAIN = re.compile(r"auto gain:\s*(?:RX1 )?(\d+)\s*->\s*(\d+)\s*dB")
 _RE_RXGAIN = re.compile(r"RX1 level.*\bgain (\d+)")
-_RE_FOUND = re.compile(r"PCI (\d+)\s*\(strength (\d+)")
+_RE_RXLEVEL = re.compile(r"RX[12] level\s+([-\d.]+)\s*dBFS")   # received carrier power (rises as you near a tower)
+_RE_FOUND = re.compile(r"PCI (\d+)\s*\(strength ([\d.]+)")
 _RE_TIMING = re.compile(r"timing:\s*PCI (\d+)\s+decode\s+([\d.]+)\s*ms\s*->\s*(.+?)\s*$")
 _RE_DECODED = re.compile(r"PCI (\d+)\s+(?:decoded|still on air)\s+Cell ID (\d+)"
                          r"(?: \(eNB (\d+), sector (\d+)\))?(?:\s+TAC (\d+))?\s+(.+?)\s+(\d{3})-(\d{2,3})\b")
@@ -798,12 +825,13 @@ def _lte_attempts(sup):
         gain = c["gain"]
         if c["gain_from"] and gain and c["gain_from"] != gain:
             gain = "%s (%s→%s)" % (gain, c["gain_from"], gain)
+        level = c["level"]
         base = {"loop": c["loop"], "started": c["started"], "mhz": c["mhz"], "earfcn": c["earfcn"],
-                "band": c["band"], "gain": gain, "took": c["took"]}
+                "band": c["band"], "gain": gain, "took": c["took"], "level": level}
 
         def mkrow(**kw):
             r = dict(base, pci="", result="", cat="empty", cell_id="", operator="",
-                     enb="", sector="", tac="", rx="", decode_ms="")
+                     enb="", sector="", tac="", rx="", decode_ms="", strength="")
             r.update(kw)
             atts.append(r)
 
@@ -814,9 +842,11 @@ def _lte_attempts(sup):
             for d in cells:
                 mkrow(pci=d["pci"], result=d["label"], cat=d["cat"], cell_id=d.get("cell_id", ""),
                       operator=d.get("operator", ""), enb=d.get("enb", ""), sector=d.get("sector", ""),
-                      tac=d.get("tac", ""), rx=d.get("rx", ""), decode_ms=d.get("ms", ""))
+                      tac=d.get("tac", ""), rx=d.get("rx", ""), decode_ms=d.get("ms", ""),
+                      strength=c["strength"].get(d["pci"], ""))
             for p in undecoded:
-                mkrow(pci=p, result="nothing", cat="none", decode_ms=c["attempt_ms"].get(p, ""))
+                mkrow(pci=p, result="nothing", cat="none", decode_ms=c["attempt_ms"].get(p, ""),
+                      strength=c["strength"].get(p, ""))
         else:
             mkrow(pci="-", result="no cell", cat="empty")
         cur[0] = None
@@ -832,7 +862,8 @@ def _lte_attempts(sup):
             mst = _RE_STARTED.search(line)
             cur[0] = {"loop": cur_pass[0] or 1, "started": mst.group(1) if mst else "", "mhz": mc.group(1),
                       "earfcn": mc.group(2), "band": mc.group(3), "gain": "", "gain_from": "", "took": "",
-                      "heard": [], "cells": {}, "last_ms": {}, "attempt_ms": {}, "full": set()}
+                      "heard": [], "cells": {}, "last_ms": {}, "attempt_ms": {}, "full": set(),
+                      "level": "", "strength": {}}
             continue
         c = cur[0]
         if not c:
@@ -845,9 +876,15 @@ def _lte_attempts(sup):
             c["gain_from"], c["gain"] = g.group(1), g.group(2)
         elif _RE_RXGAIN.search(line):
             c["gain"] = _RE_RXGAIN.search(line).group(1)
-        for pci, _strength in _RE_FOUND.findall(line):     # PCIs the cell search actually heard
+        ml = _RE_RXLEVEL.search(line)                        # strongest antenna level this carrier (received power)
+        if ml:
+            lv = float(ml.group(1))
+            if c["level"] == "" or lv > float(c["level"]):
+                c["level"] = "%.0f" % lv
+        for pci, strength in _RE_FOUND.findall(line):      # PCIs the cell search actually heard, with sync strength
             if int(pci) not in c["heard"]:
                 c["heard"].append(int(pci))
+            c["strength"][int(pci)] = ("%.0f" % float(strength)) if strength else ""
         mt = _RE_TIMING.search(line)
         if mt:
             pci, ms = int(mt.group(1)), round(float(mt.group(2)))
@@ -869,7 +906,8 @@ def _lte_attempts(sup):
                 "ms": c["last_ms"].get(pci, ""), "rx": ("%s/%s" % (mr.group(1), mr.group(2))) if mr else ""}
     close()
     cols = [("Loop", "loop"), ("Started", "started"), ("MHz", "mhz"), ("EARFCN", "earfcn"), ("Band", "band"),
-            ("Gain", "gain"), ("PCI", "pci"), ("Result", "result"), ("Cell ID", "cell_id"),
+            ("Gain", "gain"), ("PCI", "pci"), ("Strength", "strength"), ("Level dBFS", "level"),
+            ("Result", "result"), ("Cell ID", "cell_id"),
             ("Operator", "operator"), ("eNB", "enb"), ("Sector", "sector"), ("TAC", "tac"), ("RX1/RX2", "rx"),
             ("decode ms", "decode_ms"), ("Took s", "took")]
     return _finish(atts, cols, TOOLBYK["lte"]["label"])
@@ -1277,15 +1315,17 @@ def _compare_attempts(sup, tool):
             res = d.get("Result", "")
             cat = "ok" if res == "both" else ("none" if "neither" in res else ("empty" if not res else "part"))
             atts.append({"tech": "2G" if is_gsm else "4G",
-                         "chan": _nd(d.get("ARFCN") or d.get("EARFCN")), "pci": _nd(d.get("PCI")),
-                         "operator": _nd(d.get("Operator")), "mcid": _nd(d.get("Modem Cell ID")),
-                         "scid": _nd(d.get("SDR Cell ID")), "lac": _nd(d.get("LAC")),
+                         "chan": _nd(d.get("ARFCN") or d.get("EARFCN")), "band": _nd(d.get("Band")),
+                         "pci": _nd(d.get("PCI")), "operator": _nd(d.get("Operator")),
+                         "mcid": _nd(d.get("Modem Cell ID")), "scid": _nd(d.get("SDR Cell ID")),
+                         "enb": _nd(d.get("eNB")), "sector": _nd(d.get("Sector")),
+                         "tac": _nd(d.get("TAC")), "lac": _nd(d.get("LAC")),
                          "sig": _nd(d.get("Modem RSRP") or d.get("Modem RSSI") or d.get("RSRP") or d.get("RSSI")),
                          "result": res, "cat": cat})
     label = TOOLBYK[tool]["label"] + (("  (" + summary[0] + ")") if summary[0] else "")
-    cols_out = [("Tech", "tech"), ("Chan", "chan"), ("PCI", "pci"), ("Operator", "operator"),
-                ("Modem Cell ID", "mcid"), ("SDR Cell ID", "scid"), ("LAC", "lac"), ("Signal", "sig"),
-                ("Result", "result")]
+    cols_out = [("Tech", "tech"), ("Chan", "chan"), ("Band", "band"), ("PCI", "pci"), ("Operator", "operator"),
+                ("Modem Cell ID", "mcid"), ("SDR Cell ID", "scid"), ("eNB", "enb"), ("Sector", "sector"),
+                ("TAC", "tac"), ("LAC", "lac"), ("Modem RSRP/RSSI", "sig"), ("Result", "result")]
     return _finish(atts, cols_out, label)
 
 

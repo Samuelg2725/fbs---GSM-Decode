@@ -147,8 +147,10 @@ def compare_lte(modem, sdr_csv, out_csv, secs):
         cells, neigh, scans = dict(modem.cells), dict(modem.neigh), modem.scans
     sdr = sdr_rows(sdr_csv)
     keys = sorted(set(cells) | set(sdr) | {k for k in neigh if k not in cells})
-    t = C.Table(["EARFCN", "PCI", "Operator", "Modem Cell ID", "SDR Cell ID", "Modem RSRP", "Result"],
-                align={k: "right" for k in ("EARFCN", "PCI", "Modem Cell ID", "SDR Cell ID", "Modem RSRP")})
+    t = C.Table(["EARFCN", "Band", "PCI", "Operator", "Modem Cell ID", "SDR Cell ID", "eNB", "Sector", "TAC",
+                 "Modem RSRP", "Result"],
+                align={k: "right" for k in ("EARFCN", "Band", "PCI", "Modem Cell ID", "SDR Cell ID", "eNB",
+                                            "Sector", "TAC", "Modem RSRP")})
     count = {"both": 0, "modem only": 0, "SDR only": 0, "different ID": 0, "neither decoded": 0}
     rows = []
     for key in keys:
@@ -157,6 +159,14 @@ def compare_lte(modem, sdr_csv, out_csv, secs):
         sid = int(s["cell_id"]) if s and s.get("cell_id") else None
         op = M.operator(m["plmn"]) if m else (s.get("operator") if s and s.get("operator") else "-")
         rsrp = m["level"] if m else (n["rsrp"] if n else None)
+        # identity extras: the SDR's SIB1 decode is authoritative; otherwise split the known Cell ID (eNB*256 + sector)
+        band = (s.get("band") if s and s.get("band") else (M.band_of(key[0]) or "")) or ""
+        cid = sid if sid else mid
+        enb = (s.get("enb") if s and s.get("enb") else (m.get("enb") if m and m.get("enb") is not None
+                                                        else (cid // 256 if cid else "")))
+        sector = (s.get("sector") if s and s.get("sector") else (m.get("sector") if m and m.get("sector") is not None
+                                                                 else (cid % 256 if cid else "")))
+        tac = (s.get("tac") if s and s.get("tac") else (m.get("tac") if m and m.get("tac") is not None else ""))
         if mid and sid:
             res = ("both" if mid == sid else "different ID")
         elif mid:
@@ -174,9 +184,11 @@ def compare_lte(modem, sdr_csv, out_csv, secs):
         elif res == "neither decoded":
             note += " (modem neighbour list%s)" % ("; SDR: %s" % s.get("status") if s else ", SDR did not find it")
         colour = {"both": "green", "modem only": "red", "SDR only": "cyan", "different ID": "yellow"}.get(res, "grey")
-        t.add([key[0], key[1], C.op_cell(op), mid if mid else "-", sid if sid else "-",
+        t.add([key[0], band or "-", key[1], C.op_cell(op), mid if mid else "-", sid if sid else "-",
+               enb if enb != "" else "-", sector if sector != "" else "-", tac if tac != "" else "-",
                "%g" % rsrp if rsrp is not None else "-", (note, colour)])
-        rows.append([key[0], key[1], op, mid or "", sid or "", "" if rsrp is None else rsrp, note])
+        rows.append([key[0], band, key[1], op, mid or "", sid or "", enb, sector, tac,
+                     "" if rsrp is None else rsrp, note])
     C.heading("4G: modem vs SDR - same %.0f minutes, %d modem scans" % (secs / 60, scans))
     t.show("Every LTE cell found by either")
     C.info("  ".join("%s: %d" % (k, v) for k, v in count.items() if v))
@@ -184,7 +196,8 @@ def compare_lte(modem, sdr_csv, out_csv, secs):
            "(it lists only the best cell per operator per carrier).")
     with open(out_csv, "w") as fh:
         w = csv.writer(fh)
-        w.writerow(["earfcn", "pci", "operator", "modem_cell_id", "sdr_cell_id", "modem_rsrp", "result"])
+        w.writerow(["earfcn", "band", "pci", "operator", "modem_cell_id", "sdr_cell_id", "enb", "sector", "tac",
+                    "modem_rsrp", "result"])
         w.writerows(rows)
     M.give_back(out_csv)
     C.info("saved %s" % out_csv)
