@@ -1129,12 +1129,74 @@ def _lte_track_attempts(sup):
     return _finish(atts, cols, label)
 
 
+# ---- Modem + SDR compare: one row per cell either side found, from the "found by either" tables ----
+_RE_CMP_COUNT = re.compile(r"both:\s*(\d+).*?neither decoded:\s*(\d+)")
+
+
+def _nd(v):
+    v = (v or "").strip()
+    return "" if v in ("", "-") else v
+
+
+def _compare_attempts(sup, tool):
+    ok, path = _running_or_recent(sup, tool)
+    if not ok:
+        return None
+    lines = _this_run(DB.tail(path, 2500))
+    # compare_scan reprints a pipe table each pass; keep the newest table of each shape (LTE vs GSM header).
+    tables, cols, rows, summary = {}, [None], [None], [""]
+
+    def flush():
+        if cols[0] is not None:
+            tables[tuple(cols[0])] = rows[0]
+        cols[0], rows[0] = None, None
+
+    for raw in lines:
+        line = _ANSI.sub("", raw)
+        mcnt = _RE_CMP_COUNT.search(line)
+        if mcnt:
+            summary[0] = line.strip()
+        if line.strip().startswith("|"):
+            fields = [f.strip() for f in line.strip().strip("|").split("|")]
+            if "Result" in fields and ("EARFCN" in fields or "ARFCN" in fields):
+                flush()
+                cols[0], rows[0] = fields, []
+            elif cols[0] is not None and len(fields) == len(cols[0]):
+                rows[0].append(dict(zip(cols[0], fields)))
+        elif cols[0] is not None and not line.strip().startswith("+"):
+            flush()
+    flush()
+    if not tables:
+        return None
+
+    atts = []
+    for cset, drows in tables.items():
+        is_gsm = "ARFCN" in cset
+        for d in drows:
+            res = d.get("Result", "")
+            cat = "ok" if res == "both" else ("none" if "neither" in res else ("empty" if not res else "part"))
+            atts.append({"tech": "2G" if is_gsm else "4G",
+                         "chan": _nd(d.get("ARFCN") or d.get("EARFCN")), "pci": _nd(d.get("PCI")),
+                         "operator": _nd(d.get("Operator")), "mcid": _nd(d.get("Modem Cell ID")),
+                         "scid": _nd(d.get("SDR Cell ID")), "lac": _nd(d.get("LAC")),
+                         "sig": _nd(d.get("Modem RSRP") or d.get("Modem RSSI")), "result": res, "cat": cat})
+    label = TOOLBYK[tool]["label"] + (("  (" + summary[0] + ")") if summary[0] else "")
+    cols_out = [("Tech", "tech"), ("Chan", "chan"), ("PCI", "pci"), ("Operator", "operator"),
+                ("Modem Cell ID", "mcid"), ("SDR Cell ID", "scid"), ("LAC", "lac"), ("Signal", "sig"),
+                ("Result", "result")]
+    return _finish(atts, cols_out, label)
+
+
 def _attempts(sup):
     """Per-frequency attempts table for each SDR scan/track that is running or recently ran."""
     out = {}
     for tool, fn in (("lte", _lte_attempts), ("nr", _nr_attempts), ("gsm", _gsm_attempts),
                      ("wifi", _wifi_attempts), ("lte_track", _lte_track_attempts)):
         t = fn(sup)
+        if t:
+            out[tool] = t
+    for tool in ("compare", "compare_gsm", "compare_both"):
+        t = _compare_attempts(sup, tool)
         if t:
             out[tool] = t
     return out
