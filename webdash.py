@@ -702,9 +702,10 @@ RESULTS = {
             "cols": [("Loop", "pass"), ("ARFCN", "arfcn"), ("MHz", "mhz"), ("Operator", "operator"),
                      ("MCC", "mcc"), ("MNC", "mnc"), ("LAC", "lac"), ("Cell ID", "cell_id"), ("Power", "power")]},
     "wifi": {"csv": "wifi_aps.csv", "key": "bssid", "utc": "time_utc",
-             "cols": [("Sweep", "sweep"), ("SSID", "ssid"), ("BSSID", "bssid"), ("Band", "band_ghz"),
-                      ("Ch", "channel"), ("Width", "width_mhz"), ("Security", "security"), ("Std", "standards"),
-                      ("SNR", "snr_db"), ("Beacons", "beacons")]},
+             "cols": [("Sweep", "sweep"), ("SSID", "ssid"), ("BSSID", "bssid"), ("Maker / device", "device"),
+                      ("Band", "band_ghz"), ("Ch", "channel"), ("Width", "width_mhz"), ("Security", "security"),
+                      ("Std", "standards"), ("SNR", "snr_db"), ("Beacons", "beacons"),
+                      ("Last heard", "last_seen_utc")]},
 }
 _RE_RX = re.compile(r"RX1 (\d+)% ?/ ?RX2 (\d+)%")
 
@@ -758,7 +759,12 @@ def _results(sup, since):
         cols = [c[0] for c in cfg["cols"]] + (["RX1/RX2", "decode ms"] if tool in ("lte", "nr") else ["decode ms"])
         rows = []
         for r in best.values():
-            row = [r.get(src, "") for _lbl, src in cfg["cols"]]
+            row = []
+            for _lbl, src in cfg["cols"]:
+                v = r.get(src, "")
+                if src.endswith("_utc") and isinstance(v, str) and len(v) >= 19 and v[10] == "T":
+                    v = v[11:19]                          # show a UTC stamp as just HH:MM:SS
+                row.append(v)
             k = str(r.get(cfg["key"], ""))
             if tool in ("lte", "nr"):
                 row.append(rx.get(k, ""))
