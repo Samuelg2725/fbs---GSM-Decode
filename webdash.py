@@ -401,9 +401,12 @@ class Supervisor(object):
         """The command for each tool. DF follows the current target file; everything else is built from the tool
         registry (base + the target box + the option tick boxes). Returns (cmd, error)."""
         if name == "df":
+            # save the target's raw IQ on lock (rate-limited, pruned) so a recording always carries the
+            # ground-truth samples for the cell being direction-found - the evidence for a congested-channel hit.
             return [sys.executable, "df_blade.py", "--watch-target", self.df_target_path(),
                     "--spacing", str(self.spacing), "--secs", "0.5", "--average", str((opts or {}).get("average")
-                    or 5), "--timing"] + (["--bw-rb", str(opts["bw"])] if (opts or {}).get("bw") else []), None
+                    or 5), "--timing", "--save-iq", "lock"] + (
+                    ["--bw-rb", str(opts["bw"])] if (opts or {}).get("bw") else []), None
         return build_cmd(self, name, targets, opts)
 
     def start(self, name, targets="", opts=None):

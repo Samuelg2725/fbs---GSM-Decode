@@ -501,6 +501,42 @@ def run_cell_gated(args):
     if cap_rate > LTE_FS:
         C.info("  capturing %.2f MHz wide (%d RB) so the cell's CRS pilots across the band feed the bearing"
                % (cap_rate / 1e6, crs_nrb))
+    # optionally keep the target's raw IQ as evidence: a short slice each time the bearing locks (good coherence),
+    # so a capture can be re-decoded and the phase re-checked. The dashboard pulls these into the recording zip.
+    iq_writer = iq_last = None
+    if getattr(args, "save_iq", "none") != "none":
+        try:
+            import json as _json
+            from lte_track import IQWriter
+            iq_writer = IQWriter(args.iq_dir, args.iq_max_gb, prefix="df_")
+            iq_last = [0.0]
+            C.info("  saving target IQ to %s (%s)" % (args.iq_dir,
+                   "every reading" if args.save_iq == "all" else "on lock, <=1 per %.0fs" % args.iq_every))
+        except Exception as e:                           # noqa: BLE001  - IQ is optional, DF carries on
+            C.warn("  could not start IQ saving: %s" % e)
+            iq_writer = None
+
+    def _save_iq(raw, coh):
+        if iq_writer is None or raw is None:
+            return
+        now = time.time()
+        if args.save_iq == "lock" and (coh is None or coh < 0.5 or now - iq_last[0] < args.iq_every):
+            return
+        iq_last[0] = now
+        name = "df_e%d_pci%d_%s" % (args.earfcn, pci, time.strftime("%Y%m%d_%H%M%S", time.gmtime(now)))
+        meta = {"global": {"core:datatype": "ci16_le", "core:sample_rate": cap_rate, "core:version": "1.0.0",
+                           "core:num_channels": 2, "core:hw": "BladeRF 2.0 micro",
+                           "core:description": "Direction-find target EARFCN %d PCI %d (%.1f MHz), RX1+RX2 "
+                                               "interleaved per sample (I1 Q1 I2 Q2), 12-bit, full scale 2048."
+                                               % (args.earfcn, pci, freq_mhz),
+                           "lte:earfcn": args.earfcn, "lte:pci": pci, "lte:coherence": round(float(coh or 0), 3)},
+                "captures": [{"core:sample_start": 0, "core:frequency": freq_hz,
+                              "core:datetime": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + "Z"}],
+                "annotations": []}
+        try:
+            iq_writer.save(name, raw, meta)
+        except Exception as e:                           # noqa: BLE001
+            C.warn("  could not save IQ: %s" % e)
     from collections import deque
     crs_hist = deque(maxlen=max(1, args.average))     # recent CRS cross-vectors, summed for a steadier bearing
     # the CRS bearing's slow part is sweeping 24 slot-alignments each reading. The PSS fold already finds the
@@ -661,6 +697,7 @@ def run_cell_gated(args):
                 stats["conf"].append(tgt[0]["coh"])
                 if tgt[0].get("jitter") is not None:
                     stats["jitter"].append(tgt[0]["jitter"])
+            _save_iq(raw, tgt[0]["coh"] if tgt else None)
             if timing:
                 t_bear = time.perf_counter() - t_bear
                 C.info("  timing: capture %.0f ms + acquire %.0f ms + bearing %.0f ms = %.0f ms/reading "
@@ -1000,6 +1037,16 @@ def main():
                     help="with --watch-target: seconds between checks of the handover file (default 2)")
     ap.add_argument("--timing", action="store_true",
                     help="print how long each reading takes (capture + acquire + bearing) to size the chunk")
+    ap.add_argument("--save-iq", dest="save_iq", choices=("none", "lock", "all"), default="none",
+                    help="save the target's raw IQ to --iq-dir: 'lock' = a short slice each time the bearing locks "
+                         "(coherence >=0.5), 'all' = every reading, 'none' = off (default). The dashboard pulls "
+                         "these into the recording zip as the ground-truth evidence for the target.")
+    ap.add_argument("--iq-dir", dest="iq_dir", default="~/field/iq",
+                    help="folder for IQ recordings (default ~/field/iq)")
+    ap.add_argument("--iq-every", dest="iq_every", type=float, default=5.0,
+                    help="with --save-iq lock: at most one slice saved per this many seconds (default 5)")
+    ap.add_argument("--iq-max-gb", dest="iq_max_gb", type=float, default=20.0,
+                    help="keep the IQ folder under this many GB, deleting the oldest df_ recordings (default 20)")
     ap.add_argument("--selftest", action="store_true", help="check the maths with a synthetic signal, no radio")
     ap.add_argument("--no-color", action="store_true", help="plain text output")
     args = ap.parse_args()

@@ -104,10 +104,11 @@ class IQWriter(object):
     """Writes recordings in a background thread so saving never slows the tracking down. Keeps the folder
     under --iq-max-gb by deleting the oldest recordings this tool made."""
 
-    def __init__(self, folder, max_gb):
+    def __init__(self, folder, max_gb, prefix="lte_"):
         self.folder = os.path.expanduser(folder)
         os.makedirs(self.folder, exist_ok=True)
         self.max_bytes = max_gb * 1e9
+        self.prefix = prefix
         self.q = queue.Queue()
         self.saved = 0
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -137,7 +138,7 @@ class IQWriter(object):
         if self.max_bytes <= 0:
             return
         files = sorted((os.path.getmtime(os.path.join(self.folder, f)), f) for f in os.listdir(self.folder)
-                       if f.startswith("lte_") and f.endswith(".sigmf-data"))
+                       if f.startswith(self.prefix) and f.endswith(".sigmf-data"))
         total = sum(os.path.getsize(os.path.join(self.folder, f)) for _t, f in files)
         while files and total > self.max_bytes:
             _t, f = files.pop(0)
