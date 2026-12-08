@@ -1632,7 +1632,7 @@ h2.toggle{cursor:pointer;user-select:none}h2.toggle #termcar{color:#8b949e;font-
    <div class=row style="margin-bottom:8px"><div id=logtabs class=jobs style="flex:1;flex-direction:row;flex-wrap:wrap"></div>
      <button onclick="ctl('clear',LOGTAB)">clear this</button><button onclick="ctl('clear')">clear all</button></div>
    <pre id=logview class=term></pre><small>the full output of the selected tool, live - gain lines, cell search, interference cancellation, the result tables, 5G sweep, track cycles. Follows the tail unless you scroll up. Click the heading to collapse this section.</small></div></div>
- <div class=card style="grid-column:1/-1"><h2>pcap files (~/field/pcap)</h2><div id=pcaps></div>
+ <div class=card style="grid-column:1/-1"><h2>pcap files (~/field/pcap) <button style="float:right;font-size:11px" onclick="pcapClear()">clear all</button></h2><div id=pcaps></div>
    <small>click a filename to download it onto this computer (the Mac). ✕ deletes it on the mini PC.</small></div>
  <div class=card style="grid-column:1/-1"><h2>field captures (~/field/records)</h2><div id=records></div>
    <small>each is one named session: stats over time (CPU/RAM/temp), the decoded results + timings, the terminal output of each tool used, and its pcaps. Click to download the whole session as a zip.</small></div>
@@ -1676,6 +1676,7 @@ function dfcell(e,p,op,cid){fetch('/api/target',{method:'POST',headers:{'Content
   body:JSON.stringify({earfcn:e,pci:p,operator:op,cell_id:cid,spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(poll)}
 function pcapDel(n){if(confirm('Delete '+n+'?'))fetch('/api/pcap_delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})}).then(r=>r.json()).then(poll)}
 function recDel(n){if(confirm('Delete capture '+n+' (the whole folder)?'))fetch('/api/record_delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})}).then(r=>r.json()).then(poll)}
+function pcapClear(){if(confirm('Delete ALL pcap files in ~/field/pcap? (files already saved inside a capture folder are kept)'))fetch('/api/pcap_clear',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.json()).then(poll)}
 function rec(){let lb=(document.getElementById('reclabel')||{}).value||'';
  fetch('/api/record',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label:lb})}).then(r=>r.json()).then(poll)}
 function dial(deg){let w=31,i=Math.max(0,Math.min(w-1,Math.round((deg+90)/180*(w-1))));return '['+'-'.repeat(i)+'|'+'-'.repeat(w-1-i)+']'}
@@ -1930,6 +1931,16 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
             return self._send(200, json.dumps({"deleted": ok}))
+        if self.path == "/api/pcap_clear":
+            pdir = os.path.join(self.sup.field, "pcap")
+            n = 0
+            for p in glob.glob(os.path.join(pdir, "*.pcap*")):
+                try:
+                    os.remove(p)
+                    n += 1
+                except OSError:
+                    pass
+            return self._send(200, json.dumps({"deleted": n}))
         if self.path == "/api/record":
             if REC["on"]:
                 msg = rec_stop()
