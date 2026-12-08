@@ -476,8 +476,19 @@ def _write_cell_bursts(fh, args, pci, freq_mhz, inst_list, t_first, spacing, lam
     import lte_sync as S
     now = time.time()
     rows = []
+    half = S.FS * 0.005                            # PSS comes twice a 10 ms frame (subframes 0 and 5)
     for k, inst in enumerate(inst_list):
-        for i, a, b, snr in inst.get("occ") or []:
+        occ = inst.get("occ") or []
+        # Some towers send the two sync bursts of each frame from different transmit antennas, so alternate bursts
+        # arrive at different strengths and bearings. Split them by which half-frame they fall in and name the
+        # halves by strength ("strong" / "weak"), which stays the same from one capture to the next.
+        par = [int(round((o[0] - occ[0][0]) / half)) % 2 for o in occ] if occ else []
+        name = {0: "", 1: ""}
+        if par.count(0) >= 2 and par.count(1) >= 2:
+            m = [float(np.median([o[3] for o, q in zip(occ, par) if q == g])) for g in (0, 1)]
+            hi = 0 if m[0] >= m[1] else 1
+            name = {hi: " strong", 1 - hi: " weak"}
+        for (i, a, b, snr), q in zip(occ, par):
             cross = np.conj(a) * b
             dphi = math.atan2(cross.imag, cross.real) - cal_phase
             dphi = (dphi + math.pi) % (2 * math.pi) - math.pi
@@ -485,7 +496,7 @@ def _write_cell_bursts(fh, args, pci, freq_mhz, inst_list, t_first, spacing, lam
             t_b = t_first + i / S.FS
             stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t_b)) + ".%06d" % int((t_b % 1) * 1e6)
             rows.append((t_b, "%s,lte:%d:%d,LTE,%d,PSS,sync%s,,%.0f,71,%.1f,%.2f,,%.4f,%.0f,capture\n" % (
-                stamp, args.earfcn, pci, args.earfcn, "" if k == 0 else "#%d" % (k + 1), (t_b % 1) * 1e6, snr, br,
+                stamp, args.earfcn, pci, args.earfcn, ("" if k == 0 else "#%d" % (k + 1)) + name[q], (t_b % 1) * 1e6, snr, br,
                 dphi, (now - t_b) * 1e3)))
     rows.sort()
     fh.write("".join(r[1] for r in rows))
@@ -823,7 +834,7 @@ def cell_gated_selftest():
     rows = [r.split(",") for r in fh.getvalue().strip().split("\n")]
     by = {}
     for r in rows:
-        by.setdefault(r[5], []).append((float(r[0][17:]), float(r[10])))
+        by.setdefault(r[5].split(" ")[0], []).append((float(r[0][17:]), float(r[10])))
     ok_b = len(by) >= 2
     for name, lst in sorted(by.items()):
         ts = [t for t, _ in lst]

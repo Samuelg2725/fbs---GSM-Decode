@@ -1851,11 +1851,25 @@ function burstFeed(bs,sm,cellmode){
     `<small class=grey>grey rows = gaps with nothing from ${who}${sm&&sm.analysed_pct<100?' ('+(cellmode?'record-then-process':'continuous mode')+' analyses '+sm.analysed_pct+'% of air time, so most gaps are skipped air, not silence)':''}${cellmode?' · one 71 µs burst is weak on its own, so single-burst bearings scatter; the big bearing above averages them':''}</small>`+
     `<a class=dl href="/api/df_bursts" download>download all bursts (df_bursts.csv)</a>`+
     `<label class=opt><input type=checkbox ${FEEDHOLD?'checked':''} onchange="FEEDHOLD=this.checked">pause feed</label></div>`;
+ if(cellmode)h+=syncGroups(bs);
  let rows='';
  for(let i=0;i<bs.length;i++){let r=bs[i];
    if(i>0){let g=tsec(bs[i-1].t)-tsec(r.t);if(g>(cellmode?0.05:0.3))rows+=`<tr><td colspan=9 class=grey style="text-align:center;font-size:11px">··· ${g.toFixed(2)} s with nothing from ${who} ···</td></tr>`}
    rows+=`<tr><td>${r.t}<td>${r.kind}<td>${r.frame}<td>${r.mbps}<td>${r.dur_us}<td>${cell(r.snr)}<td>${r.bearing!==''?r.bearing+'°':'-'}<td>${cell(r.coh)}<td>${r.delay_ms}</tr>`}
  return h+`<div id=feedbox style="max-height:420px;overflow:auto"><table><thead><tr><th>on air (UTC)<th>type<th>frame<th>Mbps<th>length µs<th>SNR<th>bearing<th>coh<th>delay ms</tr></thead><tbody>${rows}</tbody></table></div>`}
+function med(a){if(!a.length)return null;a=a.slice().sort((x,y)=>x-y);let m=a.length>>1;return a.length%2?a[m]:(a[m-1]+a[m])/2}
+// The two sync bursts of each 10 ms frame can come from different tower antennas: show one bearing per group
+// (strong / weak) instead of only the blend, and highlight the stronger one.
+function syncGroups(bs){let g={};
+ for(const r of bs){let k=String(r.frame||'sync');(g[k]=g[k]||{snr:[],br:[]});
+   if(r.snr!=='')g[k].snr.push(parseFloat(r.snr));if(r.bearing!=='')g[k].br.push(parseFloat(r.bearing))}
+ let ks=Object.keys(g).filter(k=>/strong|weak/.test(k));if(!ks.length)return '';
+ ks.sort((a,b)=>(med(g[b].snr)||0)-(med(g[a].snr)||0));
+ let mx=med(g[ks[0]].snr),rows=ks.map(k=>{let s=med(g[k].snr),b=med(g[k].br),top=k===ks[0];
+   return `<tr${top?' style="color:#3fb950;font-weight:600"':''}><td>${k}${top?' ★ stronger':''}<td>${g[k].br.length}<td>${s==null?'-':s.toFixed(1)}<td>${b==null?'-':b.toFixed(1)+'°'}</tr>`}).join('');
+ let spread='';if(ks.length>=2){let b0=med(g[ks[0]].br),b1=med(g[ks[1]].br);if(b0!=null&&b1!=null)spread=Math.abs(b0-b1).toFixed(0)}
+ return `<div style="margin:4px 0 8px"><small class=grey>This tower's bursts alternate every 5 ms between two groups (likely two of its antennas). Each group's own bearing (median over the bursts below)${spread?' - they differ by '+spread+'°':''}. The stronger one is usually the more direct path, but check it against the real tower position when testing.</small>`+
+   `<table style="max-width:520px"><thead><tr><th>group<th>bursts<th>SNR<th>bearing</tr></thead><tbody>${rows}</tbody></table></div>`}
 function dfwifi(ch,band,mac,ssid,std){if(!mac||!ch){alert('give the Wi-Fi MAC and its channel');return}
   band=String(band||'');band=band.startsWith('2')?'2.4':band.startsWith('6')?'6':band?'5':(parseInt(ch)<=14?'2.4':'5');
   fetch('/api/wifi_target',{method:'POST',headers:{'Content-Type':'application/json'},
