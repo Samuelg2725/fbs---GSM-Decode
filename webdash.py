@@ -541,7 +541,7 @@ def merged_cells(field, since=None):
     return rows
 
 
-REC = {"on": False, "dir": None, "label": "", "started": 0.0, "pcaps": set(), "rows": 0, "logstart": {}}
+REC = {"on": False, "dir": None, "label": "", "started": 0.0, "pcaps": set(), "iq": set(), "rows": 0, "logstart": {}}
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")              # strip terminal colour codes for the web view
 
 
@@ -593,7 +593,7 @@ def build_state(sup):
              "timings": _timings(sup), "results": _results(sup, sup.t0), "pcaps": _pcaps(field),
              "records": _records(field), "attempts": _attempts(sup),
              "recording": REC["on"], "rec_label": REC["label"], "rec_dir": os.path.basename(REC["dir"] or ""),
-             "rec_rows": REC["rows"], "rec_pcaps": len(REC["pcaps"]),
+             "rec_rows": REC["rows"], "rec_pcaps": len(REC["pcaps"]), "rec_iq": len(REC["iq"]),
              "tools": TOOLS, "modem_on": sup.running("modem"), "cells_age": cells_age}
     if REC["on"] and REC["dir"]:
         _record_snapshot(state, field)
@@ -1443,9 +1443,10 @@ def _records(field):
             files = glob.glob(os.path.join(d, "*"))
             mb = round(sum(os.path.getsize(f) for f in files) / 1e6, 2)
             pcaps = sum(1 for f in files if ".pcap" in f)
+            iq = sum(1 for f in files if f.endswith(".sigmf-data") or f.endswith(".cf32"))
             terms = sum(1 for f in files if os.path.basename(f).startswith("terminal_"))
             out.append({"name": os.path.basename(d), "mb": mb, "files": len(files), "pcaps": pcaps,
-                        "terminals": terms, "age": round(time.time() - os.path.getmtime(d))})
+                        "iq": iq, "terminals": terms, "age": round(time.time() - os.path.getmtime(d))})
         except OSError:
             continue
     return out
@@ -1463,7 +1464,7 @@ def rec_start(field, label):
         os.makedirs(d, exist_ok=True)
     except OSError as e:
         return "could not start recording: %s" % e
-    REC.update(on=True, dir=d, label=label, started=time.time(), pcaps=set(), rows=0, logstart={})
+    REC.update(on=True, dir=d, label=label, started=time.time(), pcaps=set(), iq=set(), rows=0, logstart={})
     try:
         with open(os.path.join(d, "session.json"), "w") as fh:
             json.dump({"label": label, "started": C.utc_iso(), "host": socket.gethostname()}, fh)
@@ -1475,8 +1476,9 @@ def rec_start(field, label):
 def rec_stop():
     d, label, rows, started = REC["dir"], REC["label"], REC["rows"], REC["started"]
     pcaps = sorted(REC["pcaps"])
+    iq = sorted(REC["iq"])
     logstart = dict(REC["logstart"])
-    REC.update(on=False, dir=None, label="", started=0.0, pcaps=set(), rows=0, logstart={})
+    REC.update(on=False, dir=None, label="", started=0.0, pcaps=set(), iq=set(), rows=0, logstart={})
     if not d:
         return "not recording"
     # save each used tool's terminal for the session window (from where we first saw it running to now)
@@ -1497,11 +1499,12 @@ def rec_stop():
         with open(os.path.join(d, "session.json"), "w") as fh:
             json.dump({"label": label, "stopped": C.utc_iso(), "duration_s": round(time.time() - started),
                        "snapshots": rows, "pcaps": [os.path.basename(p) for p in pcaps],
+                       "iq": [os.path.basename(p) for p in iq],
                        "terminals": sorted(terminals), "host": socket.gethostname()}, fh, indent=1)
     except OSError:
         pass
-    return "saved recording records/%s (%d snapshots, %d pcap(s), %d terminal(s))" % (
-        os.path.basename(d), rows, len(pcaps), len(terminals))
+    return "saved recording records/%s (%d snapshots, %d pcap(s), %d IQ, %d terminal(s))" % (
+        os.path.basename(d), rows, len(pcaps), len(iq), len(terminals))
 
 
 def _record_snapshot(state, field):
@@ -1555,6 +1558,24 @@ def _record_snapshot(state, field):
             except OSError:
                 shutil.copy2(p, dest)
             REC["pcaps"].add(p)
+    except OSError:
+        pass
+    # pull in the raw IQ the tools saved (~/field/iq, SigMF .sigmf-data/.sigmf-meta, or .cf32) since recording
+    # began - the ground-truth samples for every target, so a capture can be re-decoded and the phase re-checked.
+    # IQ only lands here when a tool's "save IQ" is on, so this is automatically opt-in. Hard link (no copy cost).
+    try:
+        iqfiles = glob.glob(os.path.join(field, "iq", "**", "*.sigmf-*"), recursive=True)
+        iqfiles += glob.glob(os.path.join(field, "iq", "**", "*.cf32"), recursive=True)
+        for p in iqfiles:
+            if p in REC["iq"] or os.path.getmtime(p) < REC["started"] - 2:
+                continue
+            dest = os.path.join(d, "%s_%s" % (REC["label"], os.path.basename(p)))
+            try:
+                if not os.path.exists(dest):
+                    os.link(p, dest)
+            except OSError:
+                shutil.copy2(p, dest)
+            REC["iq"].add(p)
     except OSError:
         pass
 
@@ -1644,7 +1665,7 @@ h2.toggle{cursor:pointer;user-select:none}h2.toggle #termcar{color:#8b949e;font-
  <div class=card style="grid-column:1/-1"><h2>pcap files (~/field/pcap) <button style="float:right;font-size:11px" onclick="pcapClear()">clear all</button></h2><div id=pcaps></div>
    <small>click a filename to download it onto this computer (the Mac). ✕ deletes it on the mini PC.</small></div>
  <div class=card style="grid-column:1/-1"><h2>field captures (~/field/records)</h2><div id=records></div>
-   <small>each is one named session: stats over time (CPU/RAM/temp), the decoded results + timings, the terminal output of each tool used, and its pcaps. Click to download the whole session as a zip.</small></div>
+   <small>each is one named session: stats over time (CPU/RAM/temp), the decoded results + timings, the terminal output of each tool used, its pcaps, and the raw IQ of each target (when a tool's "save IQ" is on) so a capture can be re-decoded and the phase re-checked. Click to download the whole session as a zip.</small></div>
 </div>
 <script>
 const TARGETS={},OPTS={},META={};
@@ -1752,7 +1773,7 @@ function load(s){if(!s||!s.sys){return}
  document.getElementById('dfstat').textContent=dfon?`running ${s.jobs.df.uptime}s`:'stopped';
  document.getElementById('recbtn').textContent=s.recording?'■ stop recording':'● record';
  document.getElementById('recbtn').className=s.recording?'on':'';
- document.getElementById('recstat').innerHTML=s.recording?` <span class=green>REC</span> ${s.rec_label||''} · ${s.rec_rows||0} snapshots · ${s.rec_pcaps||0} pcap(s)`:'';
+ document.getElementById('recstat').innerHTML=s.recording?` <span class=green>REC</span> ${s.rec_label||''} · ${s.rec_rows||0} snapshots · ${s.rec_pcaps||0} pcap(s)${s.rec_iq?' · '+s.rec_iq+' IQ':''}`:'';
  {let rl=document.getElementById('reclabel');if(rl&&s.recording&&rl.value!==s.rec_label)rl.value=s.rec_label;}
  renderJobs(s);
  let sy=s.sys,h='';
@@ -1809,7 +1830,7 @@ function load(s){if(!s||!s.sys){return}
  let pc=s.pcaps||[];
  document.getElementById('pcaps').innerHTML=pc.length?pc.map(f=>`<div class=stat><span><a class=dl href="/api/pcap?name=${encodeURIComponent(f.name)}" download>${f.name}</a></span><span>${f.mb} MB · ${f.age}s ago <span class=del title="delete" onclick="pcapDel('${f.name}')">✕</span></span></div>`).join(''):'<small class=grey>none yet</small>';
  let rc=s.records||[],re=document.getElementById('records');
- if(re)re.innerHTML=rc.length?rc.map(f=>`<div class=stat><span><a class=dl href="/api/record_zip?dir=${encodeURIComponent(f.name)}" download>${f.name}.zip</a></span><span>${f.mb} MB · ${f.files} file(s)${f.pcaps?', '+f.pcaps+' pcap':''}${f.terminals?', '+f.terminals+' terminal':''} · ${f.age}s ago <span class=del title="delete" onclick="recDel('${f.name}')">✕</span></span></div>`).join(''):'<small class=grey>none yet - type a label and hit ● record</small>';
+ if(re)re.innerHTML=rc.length?rc.map(f=>`<div class=stat><span><a class=dl href="/api/record_zip?dir=${encodeURIComponent(f.name)}" download>${f.name}.zip</a></span><span>${f.mb} MB · ${f.files} file(s)${f.pcaps?', '+f.pcaps+' pcap':''}${f.iq?', '+f.iq+' IQ':''}${f.terminals?', '+f.terminals+' terminal':''} · ${f.age}s ago <span class=del title="delete" onclick="recDel('${f.name}')">✕</span></span></div>`).join(''):'<small class=grey>none yet - type a label and hit ● record</small>';
 }
 function poll(){fetch('/api/state').then(r=>r.json()).then(load).catch(()=>{})}
 try{if(localStorage.getItem('termhide')){document.getElementById('termbody').classList.add('hide');document.getElementById('termcar').textContent='▸'}}catch(e){}
@@ -1852,7 +1873,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, "{}")
 
     def _serve_record_zip(self):
-        """Download a whole capture session as one zip (stats.csv, results.jsonl, session.json and its pcaps)."""
+        """Download a whole capture session as one zip (stats.csv, results.jsonl, session.json, its pcaps and raw IQ)."""
         import io
         import zipfile
         from urllib.parse import urlparse, parse_qs
