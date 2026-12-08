@@ -754,7 +754,7 @@ button.gear{min-width:0;padding:5px 9px;color:#8b949e}button.gear.open{color:#58
 const TARGETS={},OPTS={},META={};
 const CORE=['modem','lte'];                                   // shown by default; Direction find is its own panel
 const EXPANDED=new Set();
-let SHOWADV=false,lastSig="",LOGTAB="",CUR=null;
+let SHOWADV=false,lastSig="",LOGTAB="",CUR=null,lastLog="";
 function toggleOpt(k){EXPANDED.has(k)?EXPANDED.delete(k):EXPANDED.add(k);buildJobs(CUR)}
 function esc(x){return String(x==null?'':x).replace(/"/g,'&quot;')}
 function bar(pct,hot){let c=pct>85?"hot":pct>65?"warm":"";return `<div class=bar><i class="${c}" style="width:${Math.max(0,Math.min(100,pct||0))}%"></i></div>`}
@@ -868,10 +868,19 @@ function load(s){if(!s||!s.sys){return}
  document.getElementById('results').innerHTML=rh||'<small class=grey>start a scan (LTE 4G / 5G NR / GSM 2G / Wi-Fi) to see its results table here</small>';
  let logs=s.logs||{},tabs=Object.keys(logs);
  if(!tabs.includes(LOGTAB))LOGTAB=tabs[0]||'';
- document.getElementById('logtabs').innerHTML=tabs.map(t=>`<button class="${t===LOGTAB?'on':''}" onclick="LOGTAB='${t}';poll()">${META[t]?META[t].label:t}</button>`).join('')||'<small class=grey>start a tool to see its full live output here</small>';
- let lv=document.getElementById('logview'),atEnd=lv.scrollTop+lv.clientHeight>=lv.scrollHeight-40;
- lv.textContent=(logs[LOGTAB]||[]).join('\\n')||'(no output yet)';
- if(atEnd)lv.scrollTop=lv.scrollHeight;                       // follow the tail unless the user scrolled up
+ document.getElementById('logtabs').innerHTML=tabs.map(t=>`<button class="${t===LOGTAB?'on':''}" onclick="LOGTAB='${t}';lastLog='';poll()">${META[t]?META[t].label:t}</button>`).join('')||'<small class=grey>start a tool to see its full live output here</small>';
+ let lv=document.getElementById('logview');
+ let txt=(logs[LOGTAB]||[]).join('\\n')||'(no output yet)';
+ // Only touch the terminal when the text actually changed AND the user is not mid-selection in it. Rewriting
+ // textContent every second wiped any highlight (so copy failed) and fought with scrolling; this leaves it alone
+ // while you read, select or scroll up, and only follows the tail when you are already at the bottom.
+ let sel=window.getSelection();
+ let selecting=sel&&!sel.isCollapsed&&lv.contains(sel.anchorNode);
+ if(txt!==lastLog&&!selecting){
+   let atEnd=lv.scrollTop+lv.clientHeight>=lv.scrollHeight-40;
+   lv.textContent=txt;lastLog=txt;
+   if(atEnd)lv.scrollTop=lv.scrollHeight;                     // follow the tail unless the user scrolled up
+ }
  let pc=s.pcaps||[];
  document.getElementById('pcaps').innerHTML=pc.length?pc.map(f=>`<div class=stat><span><a class=dl href="/api/pcap?name=${encodeURIComponent(f.name)}" download>${f.name}</a></span><span>${f.mb} MB · ${f.age}s ago <span class=del title="delete" onclick="pcapDel('${f.name}')">✕</span></span></div>`).join(''):'<small class=grey>none yet</small>';
 }
