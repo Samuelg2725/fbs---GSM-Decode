@@ -1157,7 +1157,11 @@ def _wifi_setup(args):
     band = args.band
     freq = WD.ch_freq(band, args.channel)
     lam = C_LIGHT / (freq * 1e6)
-    rate = W.DSSS_RATE if band == "2.4" else WIFI_RATE
+    # 2.4 GHz is recorded at 22 Msps for the 802.11b search; an AP with 802.11b off (no "b" in its standards) sends
+    # only OFDM, so --ofdm-only records at 20 Msps and skips the 802.11b search and the 22->20 Msps conversion.
+    rate = W.DSSS_RATE if (band == "2.4" and not getattr(args, "ofdm_only", False)) else WIFI_RATE
+    if band == "2.4" and getattr(args, "ofdm_only", False):
+        C.info("  OFDM only: 802.11b off for this target - recording 20 Msps, no 802.11b search (faster)")
     if args.spacing > lam / 2 * 1.02:
         C.warn("antenna spacing %.0f mm is more than half a wavelength (%.0f mm) at %.0f MHz - bearings will be "
                "ambiguous. Move the antennas closer." % (args.spacing * 1000, lam / 2 * 1000, freq))
@@ -1531,6 +1535,9 @@ def main():
     ap.add_argument("--stream", action="store_true",
                     help="MAC-gated Wi-Fi DF: listen continuously (rolling buffer) instead of record-decode-repeat; "
                          "--secs is then the block analysed at a time. Falls back to capture mode if it cannot start")
+    ap.add_argument("--ofdm-only", dest="ofdm_only", action="store_true",
+                    help="2.4 GHz Wi-Fi DF: the target sends no 802.11b frames (its standards have no 'b') - record "
+                         "at 20 Msps and skip the 802.11b search, about 2-3x faster")
     ap.add_argument("--workers", type=int, default=3,
                     help="with --stream: decode this many blocks in parallel processes (default 3; the mini PC has 4 "
                          "cores, one is left for the radio stream and the dashboard)")

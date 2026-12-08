@@ -410,7 +410,8 @@ class Supervisor(object):
             return [sys.executable, "df_blade.py", "--channel", str(w["channel"]), "--band", w["band"],
                     "--mac", w["mac"], "--spacing", str(self.spacing), "--secs", "0.1",
                     "--average", str((opts or {}).get("average") or 5), "--timing", "--save-iq", "lock"] + (
-                    ["--stream", "--buffer", "2"] if w.get("stream", True) else []), None
+                    ["--stream", "--buffer", "2"] if w.get("stream", True) else []) + (
+                    ["--ofdm-only"] if w.get("ofdm_only") else []), None
         if name == "df":
             # save the target's raw IQ on lock (rate-limited, pruned) so a recording always carries the
             # ground-truth samples for the cell being direction-found - the evidence for a congested-channel hit.
@@ -530,6 +531,10 @@ class Supervisor(object):
             band = "2.4" if ch <= 14 else "5"
         self.wifi_target = {"mac": mac, "channel": ch, "band": band, "ssid": str(b.get("ssid") or "")[:64],
                             "stream": b.get("stream", True) is not False}
+        # the scan's standards column ("g/n/ax", "b/g/n" ...): no 802.11b -> 2.4 GHz DF can skip the 802.11b work
+        std = str(b.get("std") or "")
+        self.wifi_target["std"] = std[:40]
+        self.wifi_target["ofdm_only"] = bool(band == "2.4" and std and not re.search(r"(^|[/\s])b([/\s]|$)", std))
         self.df_mode = "wifi"
         if self.running("df"):
             self.stop("df")
@@ -682,7 +687,7 @@ def _stream_stats(sup):
     return None
 
 
-def _wifi_bursts(path, mac, since, n=15):
+def _wifi_bursts(path, mac, since, n=300):
     """The newest per-burst rows (df_bursts.csv) for this MAC from this session, newest first."""
     out = []
     for line in reversed(DB.tail(path, 2000)):
@@ -1815,13 +1820,30 @@ function dfctl(){let on=CUR&&CUR.jobs&&CUR.jobs.df&&CUR.jobs.df.running;
     bw:document.getElementById('dfbw').value.trim()})}
 function dfcell(e,p,op,cid){fetch('/api/target',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({earfcn:e,pci:p,operator:op,cell_id:cid,spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(poll)}
-function dfwifi(ch,band,mac,ssid){if(!mac||!ch){alert('give the Wi-Fi MAC and its channel');return}
+// the per-burst feed: newest first, scrollable, last 300 bursts. A grey row marks every stretch of more than
+// 0.3 s with nothing from this MAC - with continuous mode under 100 % that is mostly air time not analysed.
+let FEEDHOLD=false;
+function tsec(t){let p=String(t).split(':');return p.length===3?(+p[0])*3600+(+p[1])*60+parseFloat(p[2]):NaN}
+function burstFeed(bs,sm){
+ let h=`<h3 style="margin:10px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase">Every burst from this MAC (newest first)</h3>`;
+ if(!bs.length)return h+'<small class=grey>no bursts yet</small>';
+ let t0=tsec(bs[bs.length-1].t),t1=tsec(bs[0].t),span=t1-t0,rate=span>0?(bs.length/span).toFixed(1):'-';
+ h+=`<div class=row style="margin-bottom:4px"><small>${bs.length} bursts shown over ${span>0?span.toFixed(1):'0'} s (${rate}/s)</small>`+
+    `<small class=grey>grey rows = gaps with nothing from this MAC${sm&&sm.analysed_pct<100?' (continuous mode analyses '+sm.analysed_pct+'% of air time, so most gaps are skipped air, not silence)':''}</small>`+
+    `<a class=dl href="/api/df_bursts" download>download all bursts (df_bursts.csv)</a>`+
+    `<label class=opt><input type=checkbox ${FEEDHOLD?'checked':''} onchange="FEEDHOLD=this.checked">pause feed</label></div>`;
+ let rows='';
+ for(let i=0;i<bs.length;i++){let r=bs[i];
+   if(i>0){let g=tsec(bs[i-1].t)-tsec(r.t);if(g>0.3)rows+=`<tr><td colspan=9 class=grey style="text-align:center;font-size:11px">··· ${g.toFixed(2)} s with nothing from this MAC ···</td></tr>`}
+   rows+=`<tr><td>${r.t}<td>${r.kind}<td>${r.frame}<td>${r.mbps}<td>${r.dur_us}<td>${cell(r.snr)}<td>${r.bearing!==''?r.bearing+'°':'-'}<td>${cell(r.coh)}<td>${r.delay_ms}</tr>`}
+ return h+`<div id=feedbox style="max-height:420px;overflow:auto"><table><thead><tr><th>on air (UTC)<th>type<th>frame<th>Mbps<th>length µs<th>SNR<th>bearing<th>coh<th>delay ms</tr></thead><tbody>${rows}</tbody></table></div>`}
+function dfwifi(ch,band,mac,ssid,std){if(!mac||!ch){alert('give the Wi-Fi MAC and its channel');return}
   band=String(band||'');band=band.startsWith('2')?'2.4':band.startsWith('6')?'6':band?'5':(parseInt(ch)<=14?'2.4':'5');
   fetch('/api/wifi_target',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({mac:mac,channel:ch,band:band,ssid:ssid||'',stream:document.getElementById('wfstream').checked,average:parseInt(document.getElementById('dfavg').value)||5,
+  body:JSON.stringify({mac:mac,channel:ch,band:band,ssid:ssid||'',std:std||'',stream:document.getElementById('wfstream').checked,average:parseInt(document.getElementById('dfavg').value)||5,
     spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(r=>{if(r&&r.msg&&/need|could not|no blade/i.test(r.msg))alert(r.msg);poll()})}
-function wfbtn(ch,band,mac,ssid){if(!mac||!ch||!/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(mac))return '';
-  return `<button class=df onclick="dfwifi('${esc(ch)}','${esc(band)}','${esc(mac)}','${esc(String(ssid||'').replace(/'/g,''))}')">DF</button>`}
+function wfbtn(ch,band,mac,ssid,std){if(!mac||!ch||!/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(mac))return '';
+  return `<button class=df onclick="dfwifi('${esc(ch)}','${esc(band)}','${esc(mac)}','${esc(String(ssid||'').replace(/'/g,''))}','${esc(std||'')}')">DF</button>`}
 function pcapDel(n){if(confirm('Delete '+n+'?'))fetch('/api/pcap_delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})}).then(r=>r.json()).then(poll)}
 function recDel(n){if(confirm('Delete capture '+n+' (the whole folder)?'))fetch('/api/record_delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})}).then(r=>r.json()).then(poll)}
 function pcapClear(){if(confirm('Delete ALL pcap files in ~/field/pcap? (files already saved inside a capture folder are kept)'))fetch('/api/pcap_clear',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.json()).then(poll)}
@@ -1858,9 +1880,9 @@ function renderResults(s){if(!s)return;let at=s.attempts||{},rs=s.results||{},rh
  for(const k in rs){if(k!=='wifi')continue;let tb=rs[k],run=s.jobs[k]&&s.jobs[k].running;
    rh+=`<div class=rtab><div class=rh><b>${tb.label} — access points</b><small class=grey>${tb.rows.length} AP(s)${run?' · running':' · stopped'}</small></div>`;
    if(!tb.rows||!tb.rows.length){rh+=`<small class=grey>${tb.note||'no APs yet'}</small></div>`;continue}
-   let bi=tb.cols.indexOf('BSSID'),ci=tb.cols.indexOf('Ch'),gi=tb.cols.indexOf('Band'),ni=tb.cols.indexOf('SSID');
+   let bi=tb.cols.indexOf('BSSID'),ci=tb.cols.indexOf('Ch'),gi=tb.cols.indexOf('Band'),ni=tb.cols.indexOf('SSID'),di=tb.cols.indexOf('Std');
    rh+=`<div style="overflow:auto"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`<th></tr></thead><tbody>`+
-     tb.rows.map(r=>`<tr>`+r.map(v=>`<td>${cell(v)}`).join('')+`<td>${wfbtn(r[ci],r[gi],r[bi],r[ni])}</tr>`).join('')+`</tbody></table></div></div>`}
+     tb.rows.map(r=>`<tr>`+r.map(v=>`<td>${cell(v)}`).join('')+`<td>${wfbtn(r[ci],r[gi],r[bi],r[ni],di>=0?r[di]:'')}</tr>`).join('')+`</tbody></table></div></div>`}
  document.getElementById('results').innerHTML=rh||'<small class=grey>start a scan (LTE 4G / 5G NR / GSM 2G / Wi-Fi) to see its results table here</small>';}
 function renderLatency(s){let el=document.getElementById('latency');if(!el)return;
  let at=(s&&s.attempts)||{},d=s&&s.timings&&s.timings.df,rows=[];
@@ -1924,7 +1946,7 @@ function load(s){if(!s||!s.sys){return}
  document.getElementById('sys').innerHTML=h;
  let d=s.df,dh='no target - start the modem (--pick) or click a cell below';
  if(d&&d.target){let t=d.target,b=d.bearing;
-   dh=t.wifi?`<div class=row><b>Wi-Fi ${t.mac}</b> ${t.ssid||''} channel ${t.channel} (${t.band} GHz) <small class=grey>MAC-gated: only this device's frames</small></div>`+
+   dh=t.wifi?`<div class=row><b>Wi-Fi ${t.mac}</b> ${t.ssid||''} channel ${t.channel} (${t.band} GHz) <small class=grey>MAC-gated: only this device's frames${t.ofdm_only?' · OFDM only (this AP has 802.11b off: 20 Msps, faster)':''}</small></div>`+
        (t.spacing_ok?'':`<div class=yellow>spacing is wider than half a wavelength (${t.half_wave_mm} mm here) - bearings will be ambiguous; move the antennas closer and set spacing</div>`)
      :`<div class=row><b>EARFCN ${t.earfcn} PCI ${t.pci}</b> ${t.operator||''} ${t.cell_id!=null?'Cell ID '+t.cell_id:''}</div>`;
    if(b){let col=b.conf>0.6?'green':b.conf>0.3?'yellow':'grey';
@@ -1936,12 +1958,11 @@ function load(s){if(!s||!s.sys){return}
        `<span>behind radio <b>${sm.behind_ms} ms</b></span><span>block ${sm.block_ms} ms decoded in ${sm.decode_ms} ms x ${sm.workers}</span>`+
        `<span>burst on air → bearing <b>${sm.delay_ms} ms</b></span><span>gaps ${sm.gaps} · skipped ${sm.skipped_s} s</span></div>`;
      else if(t.stream)dh+=`<div class=grey style="margin-top:6px">continuous mode: stream figures appear here once it runs (if the stream cannot start it falls back to record-decode-repeat - see Live output)</div>`;
-     dh+=`<h3 style="margin:10px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase">Every burst from this MAC (newest first)</h3>`;
-     dh+=bs.length?`<div style="overflow:auto"><table><thead><tr><th>on air (UTC)<th>type<th>frame<th>Mbps<th>length µs<th>SNR<th>bearing<th>coh<th>delay ms</tr></thead><tbody>`+
-       bs.map(r=>`<tr><td>${r.t}<td>${r.kind}<td>${r.frame}<td>${r.mbps}<td>${r.dur_us}<td>${cell(r.snr)}<td>${r.bearing!==''?r.bearing+'°':'-'}<td>${cell(r.coh)}<td>${r.delay_ms}</tr>`).join('')+`</tbody></table></div>`
-       :'<small class=grey>no bursts yet</small>'}
+     dh+=burstFeed(bs,sm)}
    if(!b)dh+=`<div class=grey>${t.wifi?'waiting for frames from this MAC (start Direction find; is it on this channel and active?)':'waiting for a bearing (start Direction find)'}</div>`}
- document.getElementById('df').innerHTML=dh;
+ {let fb=document.getElementById('feedbox'),st=fb?fb.scrollTop:0;
+  if(!(FEEDHOLD&&fb))document.getElementById('df').innerHTML=dh;
+  fb=document.getElementById('feedbox');if(fb&&st)fb.scrollTop=st;}
  renderTimings(s.timings);
  let c='';for(const r of s.cells){let t=s.df&&s.df.target&&s.df.target.earfcn==r.earfcn&&s.df.target.pci==r.pci;
    c+=`<tr class="${t?'tgt':''}"><td>${r.earfcn}<td>${r.pci}<td>${r.operator||''}<td>${r.cell_id!=null?r.cell_id:'-'}<td>${r.rsrp}<td>${r.rsrq}<td>${r.modem_seen||'-'}`+
@@ -2019,6 +2040,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._serve_pcap()
         if self.path.startswith("/api/record_zip?"):
             return self._serve_record_zip()
+        if self.path.startswith("/api/df_bursts"):
+            p = os.path.join(self.sup.field, "df_bursts.csv")
+            try:
+                with open(p, "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                return self._send(404, "{}")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv")
+            self.send_header("Content-Disposition", "attachment; filename=df_bursts.csv")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         self._send(404, "{}")
 
     def _serve_record_zip(self):
