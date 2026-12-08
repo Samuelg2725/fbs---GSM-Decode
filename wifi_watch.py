@@ -27,6 +27,7 @@ import time
 import numpy as np
 
 import common as C
+import pcap_out
 import wifi_phy as W
 import wifi_decode as WD
 
@@ -167,7 +168,7 @@ def _collect(out, fr, rate_in, rate_native):
         return
     mgmt = W.parse_mgmt(psdu) if W.is_beacon_start(psdu[:1]) else None
     start_s = fr["start"] / float(rate_native)
-    out.append((hdr, fr.get("snr_db"), mgmt, start_s))
+    out.append((hdr, fr.get("snr_db"), mgmt, start_s, psdu, fr.get("rate"), fr.get("kind") == "OFDM"))
 
 
 def show(w, args, header):
@@ -288,16 +289,27 @@ def run(args):
         L.RADIO[0] = None
     w = Watch()
     t_last = 0
+    pcap = None
+    if not args.no_pcap:
+        pcap = pcap_out.PcapWriter(args.pcap or pcap_out.default_path("wifi_watch"), linktype=127)
     try:
         while True:
             xs, t0 = WD.capture(args, args.band, freq, rate)
             if xs is None:
                 time.sleep(0.2)
                 continue
-            for hdr, snr, mgmt, start_s in decode_all(xs, rate, args.band):
+            for hdr, snr, mgmt, start_s, psdu, rate_mbps, ofdm in decode_all(xs, rate, args.band):
                 if args.bssid and hdr["bssid"] != args.bssid and hdr["tx"] != args.bssid and hdr["rx"] != args.bssid:
                     continue
-                w.add(hdr, (t0 or time.time()) + start_s, snr, mgmt)
+                ts = (t0 or time.time()) + start_s
+                w.add(hdr, ts, snr, mgmt)
+                if pcap is not None:
+                    pcap.wifi(psdu, ts=ts, freq_mhz=freq, rate_mbps=rate_mbps or 0, ofdm=ofdm, snr_db=snr,
+                              comment="Wi-Fi %s GHz ch %d | %s -> %s | %s" % (
+                                  args.band, args.channel, hdr.get("tx", "?"), hdr.get("rx", "?"),
+                                  pcap_out.utc_text(ts)))
+            if pcap is not None:
+                pcap.flush()
             if time.time() - t_last > args.every:
                 C.clear_status()
                 show(w, args, "channel %d" % args.channel)
@@ -316,12 +328,16 @@ def run(args):
             except Exception:
                 pass
             L.RADIO[0] = None
+        if pcap is not None:
+            pcap.close()
     show(w, args, "channel %d - final" % args.channel)
     if args.device:
         df_hint(args)
     show_keepalives(w, args)
     write_csv(w)
     C.info("devices saved to %s" % CSV)
+    if pcap is not None:                                 # already closed in the finally above
+        C.info("%d frame(s) saved to %s (open with Wireshark)" % (pcap.count, pcap.path))
     return 0
 
 
@@ -336,6 +352,8 @@ def main():
     ap.add_argument("--every", type=float, default=5.0, help="reprint the device table every N s (default 5)")
     ap.add_argument("--dual", action="store_true", help="use both antennas")
     ap.add_argument("--gain", type=float, default=50, help="starting gain (default 50)")
+    ap.add_argument("--pcap", default=None, help="write captured frames to this pcapng (default ~/field/pcap/wifi_watch_<time>.pcapng)")
+    ap.add_argument("--no-pcap", action="store_true", help="do not save a pcapng of the frames")
     ap.add_argument("--selftest", action="store_true", help="test the frame reading on made-up frames, no radio")
     ap.add_argument("--no-color", action="store_true", help="plain text output")
     args = ap.parse_args()
