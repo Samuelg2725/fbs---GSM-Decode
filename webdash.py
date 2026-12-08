@@ -746,6 +746,7 @@ _RE_TIMING = re.compile(r"timing:\s*PCI (\d+)\s+decode\s+([\d.]+)\s*ms\s*->\s*(.
 _RE_DECODED = re.compile(r"PCI (\d+)\s+(?:decoded|still on air)\s+Cell ID (\d+)"
                          r"(?: \(eNB (\d+), sector (\d+)\))?(?:\s+TAC (\d+))?\s+(.+?)\s+(\d{3})-(\d{2,3})\b")
 _RE_CARDONE = re.compile(r"carrier done in ([\d.]+)\s*s")
+_RE_CARSTART = re.compile(r"started (\d{2}:\d{2}:\d{2})")
 
 
 def _cat_of(text):
@@ -788,7 +789,9 @@ def _lte_attempts(sup):
         mc = _RE_CAR.search(line)
         if mc:
             close()
-            cur[0] = {"loop": cur_pass[0] or 1, "mhz": mc.group(1), "earfcn": mc.group(2), "band": mc.group(3),
+            mst = _RE_CARSTART.search(line)
+            cur[0] = {"loop": cur_pass[0] or 1, "started": mst.group(1) if mst else "", "mhz": mc.group(1),
+                      "earfcn": mc.group(2), "band": mc.group(3),
                       "gain": "", "gain_from": "", "pcis": {}, "cat": "empty", "result": "no cell",
                       "found": "none", "cell_id": "", "operator": "", "rx": "", "decode_ms": "", "took": ""}
             atts.append(cur[0])
@@ -827,10 +830,10 @@ def _lte_attempts(sup):
     for a in atts:
         if a["gain_from"] and a["gain"] and a["gain_from"] != a["gain"]:
             a["gain"] = "%s (%s→%s)" % (a["gain"], a["gain_from"], a["gain"])
-    cols = [("Loop", "loop"), ("MHz", "mhz"), ("EARFCN", "earfcn"), ("Band", "band"), ("Gain", "gain"),
-            ("Found", "found"), ("Result", "result"), ("Cell ID", "cell_id"), ("Operator", "operator"),
-            ("eNB", "enb"), ("Sector", "sector"), ("TAC", "tac"), ("RX1/RX2", "rx"), ("decode ms", "decode_ms"),
-            ("Took s", "took")]
+    cols = [("Loop", "loop"), ("Started", "started"), ("MHz", "mhz"), ("EARFCN", "earfcn"), ("Band", "band"),
+            ("Gain", "gain"), ("Found", "found"), ("Result", "result"), ("Cell ID", "cell_id"),
+            ("Operator", "operator"), ("eNB", "enb"), ("Sector", "sector"), ("TAC", "tac"), ("RX1/RX2", "rx"),
+            ("decode ms", "decode_ms"), ("Took s", "took")]
     return _finish(atts, cols, TOOLBYK["lte"]["label"])
 
 
@@ -1093,15 +1096,16 @@ h2.toggle{cursor:pointer;user-select:none}h2.toggle #termcar{color:#8b949e;font-
      <small id=dfstat class=grey></small>
      <span title="how many captures are averaged into one bearing: low = reacts fast while you move, high = steadier when standing still">steadiness <input id=dfavg size=3 value="5"> <small class=grey>1 fast · 8 steady</small></span>
      <span title="how wide a slice of the cell to capture; auto uses the cell's own bandwidth">capture width <input id=dfbw size=4 placeholder="auto"> <small class=grey>auto is fine</small></span></div>
-   <div style="margin-bottom:6px"><small class=grey>Points at the cell shown below. <b>AUTO</b> = the modem's strongest pick; or click <b>DF</b> on any cell in the table to aim at that one.</small></div>
+   <div style="margin-bottom:6px"><small class=grey>Points at the target shown here. <b>AUTO</b> = the modem's strongest pick; or click <b>DF</b> on any cell in the list below to aim at that one.</small></div>
    <div id=df>no target</div>
-   <div id=dftim class=grid3 style="margin-top:10px"></div>
-   <small>Per-reading timing, IQ held, and bearing stability — measured on this mini PC, live while Direction find runs. Decode times for each scan are in the Results tables above.</small></div>
- <div class=card style="grid-column:1/-1"><h2>Cells (modem + SDR) - the direction-finding target list, click DF to point the blade</h2>
+   <h3 style="margin:14px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase;letter-spacing:.03em">Target list - cells around you (modem + SDR)</h3>
    <div id=cellnote style="margin-bottom:6px"></div>
    <div id=cellbody>
-   <table><thead><tr><th>EARFCN<th>PCI<th>Operator<th>Cell ID<th>RSRP<th>RSRQ<th>SDR<th></tr></thead><tbody id=cells></tbody></table>
-   <small>SDR = decoded by the SDR <b>in this session</b> (a fresh ~/field/lte_cells.csv row). An old decode from a previous run is not counted.</small></div></div>
+     <table><thead><tr><th>EARFCN<th>PCI<th>Operator<th>Cell ID<th>RSRP<th>RSRQ<th>SDR<th></tr></thead><tbody id=cells></tbody></table>
+     <small>SDR = decoded by the SDR <b>in this session</b> (a fresh ~/field/lte_cells.csv row). An old decode from a previous run is not counted.</small></div>
+   <h3 style="margin:14px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase;letter-spacing:.03em">Timing &amp; IQ (while direction finding)</h3>
+   <div id=dftim class=grid3></div>
+   <small>Per-reading timing, IQ held, and bearing stability — measured on this mini PC, live while Direction find runs. Decode times for each scan are in the Results tables below.</small></div>
  <div class=card style="grid-column:1/-1"><h2>Results - live table per running tool</h2>
    <div id=rfilter class=chips></div><div id=results></div>
    <small>Everything the terminal shows, as a table. For 4G it is <b>one row per frequency it steps through</b> - including empty ones - with the gain it settled on and what it found; use the filter to show only the cells with a MIB, or a MIB and SIB1, etc. Other scans show one row per cell/AP found. Only this session's finds; a stopped scan keeps its last table until you start it again.</small></div>

@@ -1097,7 +1097,8 @@ def decode_carrier(args, freq_mhz):
         band = getattr(c, "band", band)
     args._targets_now = list(getattr(args, "targets", {}).get(earfcn, []))
     args._earfcn_now = earfcn or 0
-    C.heading("%.1f MHz   EARFCN %s   band %s" % (freq_mhz, earfcn if earfcn is not None else "?", band or "?"))
+    C.heading("%.1f MHz   EARFCN %s   band %s   started %s"
+              % (freq_mhz, earfcn if earfcn is not None else "?", band or "?", time.strftime("%H:%M:%S")))
     t0 = time.time()
     rate = 15.36e6
     args.gain_now = args.gain
