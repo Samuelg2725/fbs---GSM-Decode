@@ -208,10 +208,6 @@ TOOLS = [
   "target": "one EARFCN e.g. 6400  (required)",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"},
            {"k": "saveiq", "label": "save all IQ", "type": "check", "flag": "--save-iq", "value": "all"}]},
- {"k": "lte_mib", "label": "LTE MIB stream", "group": "Camp on one target (continuous, for DF)",
-  "family": "lte", "base": ["lte_mib_stream.py", "--loop"], "cont": True, "sdr": True, "need_target": True,
-  "target": "one EARFCN e.g. 1363  (required)",
-  "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
  {"k": "gsm_track", "label": "GSM track cell", "group": "Camp on one target (continuous, for DF)",
   "family": "gsm", "base": ["gsm_arfcn_fast.py"], "cont": True, "sdr": True, "need_target": True,
   "target": "one ARFCN e.g. 13  (required)", "opts": []},
@@ -232,10 +228,6 @@ TOOLS = [
   "base": ["modem_timing.py"], "cont": True, "sdr": False, "target": None,
   "opts": [{"k": "perband", "label": "per-band", "type": "check", "flag": "--per-band"}]},
  # ---- neighbours & signal -----------------------------------------------------------------------------------
- {"k": "lte_neigh", "label": "LTE neighbours", "group": "Neighbours & signal", "family": "lte",
-  "base": ["lte_decode.py", "--neighbours"], "cont": False, "sdr": True,
-  "target": "EARFCNs e.g. 6300, or blank = --uk",
-  "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}], "dflt": ["--uk"]},
  {"k": "gsm_neigh", "label": "GSM neighbours", "group": "Neighbours & signal", "family": "gsm",
   "base": ["gsm_neigh.py"], "cont": False, "sdr": True, "need_target": True,
   "target": "one ARFCN e.g. 13  (required)",
@@ -1017,7 +1009,7 @@ h2.toggle{cursor:pointer;user-select:none}h2.toggle #termcar{color:#8b949e;font-
 </header>
 <div class=wrap>
  <div class=card style="grid-column:1/-1"><h2>Tools</h2><div id=jobs></div>
-   <small>Press ▶ to start a tool, press it again (it turns green ■) to stop, or <b>STOP ALL</b>. The <b>⚙</b> next to a tool opens its target box and options - most of the time you don't need them. <b>Only one SDR tool can use the BladeRF at a time</b> (the modem is separate, so it can run alongside one). Radio tools need sudo.</small></div>
+   <small>Press ▶ to start a tool, press it again (it turns green ■) to stop, or <b>STOP ALL</b>. Each tool's target box and options sit right next to it - leave a box blank to use its default (the grey placeholder tells you what that is). <b>Only one SDR tool can use the BladeRF at a time</b> (the modem is separate, so it can run alongside one). Radio tools need sudo.</small></div>
  <div class=card><h2>Mini PC</h2><div id=sys></div></div>
  <div class=card style="grid-column:1/-1"><h2>Direction finding</h2>
    <div class="row" style="margin-bottom:8px"><button id=dfbtn class=df onclick="dfctl()">▶ Direction find</button>
@@ -1045,9 +1037,7 @@ h2.toggle{cursor:pointer;user-select:none}h2.toggle #termcar{color:#8b949e;font-
 </div>
 <script>
 const TARGETS={},OPTS={},META={};
-const EXPANDED=new Set();
 let lastSig="",LOGTAB="",CUR=null,lastLog="",FILTER="all";
-function toggleOpt(k){EXPANDED.has(k)?EXPANDED.delete(k):EXPANDED.add(k);buildJobs(CUR)}
 function toggleTerm(){let b=document.getElementById('termbody'),h=b.classList.toggle('hide');
   document.getElementById('termcar').textContent=h?'▸':'▾';
   try{localStorage.setItem('termhide',h?'1':'')}catch(e){}
@@ -1063,15 +1053,12 @@ function buildJobs(s){if(!s)return;let tools=s.tools||[],order=[],byg={};
   let h='';
   for(const g of order){h+=`<div class=toolgroup><div class=gh>${g}</div>`;
     for(const t of byg[g]){let st=s.jobs[t.k]||{},on=st.running;
-      let hasopts=t.target||(t.opts&&t.opts.length);
-      let exp=EXPANDED.has(t.k)||t.need_target;                // required-target tools open so the box shows
+      // every tool shows its target box and options inline, all the time - nothing hidden behind a gear
       h+=`<div class=jobrow><button style="min-width:160px" class="${on?'on':''}" onclick="ctl('${on?'stop':'start'}','${t.k}')">${on?'■ stop '+t.label:'▶ '+t.label}</button>`;
-      if(hasopts)h+=`<button class="gear${exp?' open':''}" onclick="toggleOpt('${t.k}')" title="options / target">⚙</button>`;
-      if(exp){
-        if(t.target)h+=`<input class=tgtin placeholder="${esc(t.target)}" value="${esc(TARGETS[t.k])}" oninput="TARGETS['${t.k}']=this.value">`;
-        for(const o of (t.opts||[])){let ov=(OPTS[t.k]||{})[o.k];
-          if(o.type==='check')h+=`<label class=opt><input type=checkbox ${ov?'checked':''} onchange="setopt('${t.k}','${o.k}',this.checked)">${o.label}</label>`;
-          else h+=`<input class=optin placeholder="${esc(o.label)}" value="${esc(ov)}" oninput="setopt('${t.k}','${o.k}',this.value)">`}}
+      if(t.target)h+=`<input class=tgtin placeholder="${esc(t.target)}" value="${esc(TARGETS[t.k])}" oninput="TARGETS['${t.k}']=this.value">`;
+      for(const o of (t.opts||[])){let ov=(OPTS[t.k]||{})[o.k];
+        if(o.type==='check')h+=`<label class=opt><input type=checkbox ${ov?'checked':''} onchange="setopt('${t.k}','${o.k}',this.checked)">${o.label}</label>`;
+        else h+=`<input class=optin placeholder="${esc(o.label)}" value="${esc(ov)}" oninput="setopt('${t.k}','${o.k}',this.value)">`}
       h+=`<small id=st_${t.k} class=grey></small></div>`}
     h+=`</div>`}
   document.getElementById('jobs').innerHTML=h||'<small class=grey>loading tools…</small>'}
