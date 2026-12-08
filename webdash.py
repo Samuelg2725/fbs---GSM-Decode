@@ -477,7 +477,7 @@ def build_state(sup):
     state = {"time": time.strftime("%H:%M:%S"), "df_mode": sup.df_mode, "sys": sys_stats,
              "jobs": sup.status(), "cells": merged_cells(field, since=sup.t0), "df": df, "logs": logs,
              "timings": _timings(sup), "results": _results(sup, sup.t0), "pcaps": _pcaps(field),
-             "attempts": {k: v for k, v in (("lte", _lte_attempts(sup)),) if v},
+             "attempts": _attempts(sup),
              "recording": REC["on"], "tools": TOOLS, "modem_on": sup.running("modem"), "cells_age": cells_age}
     if REC["on"] and REC["path"]:
         _record_row(state)
@@ -652,60 +652,67 @@ def _results(sup, since):
     return out
 
 
-# ---- per-frequency "attempts" table for LTE: one row for every carrier it steps through, even empty ones, with
-# ---- the gain it settled on and what it found (nothing / MIB / MIB+SIB1), parsed straight from the live log -----
+# ---- per-frequency "attempts" tables: one row for every freq/channel a scan steps through, even empty ones,
+# ---- with what it found, parsed straight from each tool's live log. Categories are unified across the tools so
+# ---- one filter works for all: ok = fully decoded, part = partial (e.g. MIB only / signal but no ID), none =
+# ---- a signal but nothing usable, empty = nothing there. Each row keeps its own precise label for the pill. -----
+_CAT_RANK = {"ok": 3, "part": 2, "none": 1, "empty": 0}
 _RE_PASS = re.compile(r"\bPass (\d+)\b")
+
+
+def _running_or_recent(sup, tool):
+    path = os.path.join(sup.logdir, "%s.log" % tool)
+    try:
+        return sup.running(tool) or os.path.getmtime(path) > time.time() - 900, path
+    except OSError:
+        return sup.running(tool), path
+
+
+def _finish(atts, cols, label):
+    rows = [{"cat": a.get("cat", "empty"), "vals": [a.get(src, "") for _lbl, src in cols]} for a in atts[-80:][::-1]]
+    return {"label": label, "cols": [c[0] for c in cols], "rows": rows}
+
+
+# ---- LTE 4G: one row per EARFCN carrier ----
 _RE_CAR = re.compile(r"==\s*([\d.]+)\s*MHz\s+EARFCN\s+(\d+)\s+band\s+(\S+)")
-_RE_AUTOGAIN = re.compile(r"auto gain:\s*(\d+)\s*->\s*(\d+)\s*dB")
+_RE_AUTOGAIN = re.compile(r"auto gain:\s*(?:RX1 )?(\d+)\s*->\s*(\d+)\s*dB")
 _RE_RXGAIN = re.compile(r"RX1 level.*\bgain (\d+)")
-_RE_FOUND = re.compile(r"PCI (\d+)\s*\(strength (\d+)\)")
+_RE_FOUND = re.compile(r"PCI (\d+)\s*\(strength (\d+)")
 _RE_TIMING = re.compile(r"timing:\s*PCI (\d+)\s+decode\s+([\d.]+)\s*ms\s*->\s*(.+?)\s*$")
-_RE_DECODED = re.compile(r"PCI (\d+)\s+decoded\s+Cell ID (\d+).*?(?:\(eNB (\d+), sector (\d+)\))?"
-                         r"(?:\s+TAC (\d+))?\s+(\S+)\s+(\d{3}-\d{2,3})")
+_RE_DECODED = re.compile(r"PCI (\d+)\s+(?:decoded|still on air)\s+Cell ID (\d+)"
+                         r"(?: \(eNB (\d+), sector (\d+)\))?(?:\s+TAC (\d+))?\s+(.+?)\s+(\d{3})-(\d{2,3})\b")
 
 
 def _cat_of(text):
-    """Map srsRAN's per-PCI decode result text to a filter category + a short label."""
     t = (text or "").lower()
     if "sib1" in t:
-        return "sib1", "MIB+SIB1"
+        return "ok", "MIB+SIB1"
     if "mib" in t:
-        return "mib", "MIB only"
-    return "nothing", "nothing"
-
-
-_CAT_RANK = {"sib1": 3, "mib": 2, "nothing": 1, "nocell": 0}
+        return "part", "MIB only"
+    return "none", "nothing"
 
 
 def _lte_attempts(sup):
-    """Parse ~/field/dashboard_logs/lte.log into one row per carrier (frequency) tried, newest first. Each row
-    carries a 'cat' (sib1 / mib / nothing / nocell) so the browser can filter by what decoded."""
-    path = os.path.join(sup.logdir, "lte.log")
-    try:
-        recent = os.path.getmtime(path) > time.time() - 900
-    except OSError:
-        recent = False
-    if not (sup.running("lte") or recent):
+    ok, path = _running_or_recent(sup, "lte")
+    if not ok:
         return None
-    cur_pass = [0]
-    atts, cur = [], [None]
+    cur_pass, atts, cur = [0], [], [None]
 
     def close():
         a = cur[0]
         if not a:
             return
-        if a["pcis"]:                                   # best outcome across the PCIs on this carrier
+        if a["pcis"]:
             best = max(a["pcis"].values(), key=lambda d: _CAT_RANK[d["cat"]])
             a["cat"], a["result"] = best["cat"], best["label"]
-            dec = [p for p in a["pcis"].values() if p["cat"] in ("sib1", "mib")]
-            d = dec[0] if dec else None
-            a["decode_ms"] = (d or best).get("ms", "")
-            a["cell_id"] = (d or {}).get("cell_id", "")
-            a["operator"] = (d or {}).get("operator", "")
-            a["rx"] = (d or {}).get("rx", "")
+            dec = [p for p in a["pcis"].values() if p["cat"] in ("ok", "part")]
+            d = dec[0] if dec else {}
+            a["decode_ms"] = (dec[0] if dec else best).get("ms", "")
+            for f in ("cell_id", "operator", "enb", "sector", "tac", "rx"):
+                a[f] = d.get(f, "")
             a["found"] = "%d (PCI %s)" % (len(a["pcis"]), ",".join(str(p) for p in a["pcis"]))
         else:
-            a["cat"], a["result"], a["found"] = "nocell", "no cell", "none"
+            a["cat"], a["result"], a["found"] = "empty", "no cell", "none"
         cur[0] = None
 
     for line in DB.tail(path, 1200):
@@ -717,7 +724,7 @@ def _lte_attempts(sup):
         if mc:
             close()
             cur[0] = {"loop": cur_pass[0] or 1, "mhz": mc.group(1), "earfcn": mc.group(2), "band": mc.group(3),
-                      "gain": "", "gain_from": "", "pcis": {}, "cat": "nocell", "result": "no cell",
+                      "gain": "", "gain_from": "", "pcis": {}, "cat": "empty", "result": "no cell",
                       "found": "none", "cell_id": "", "operator": "", "rx": "", "decode_ms": ""}
             atts.append(cur[0])
             continue
@@ -730,32 +737,197 @@ def _lte_attempts(sup):
         elif _RE_RXGAIN.search(line):
             a["gain"] = _RE_RXGAIN.search(line).group(1)
         for pci, strength in _RE_FOUND.findall(line):
-            a["pcis"].setdefault(int(pci), {"cat": "nothing", "label": "nothing", "ms": ""})
+            a["pcis"].setdefault(int(pci), {"cat": "none", "label": "nothing", "ms": ""})
         mt = _RE_TIMING.search(line)
         if mt:
-            pci = int(mt.group(1))
             cat, label = _cat_of(mt.group(3))
-            p = a["pcis"].setdefault(pci, {})
-            p.update({"cat": cat, "label": label, "ms": round(float(mt.group(2)))})
+            a["pcis"].setdefault(int(mt.group(1)), {}).update(
+                {"cat": cat, "label": label, "ms": round(float(mt.group(2)))})
         md = _RE_DECODED.search(line)
         if md:
-            pci = int(md.group(1))
-            p = a["pcis"].setdefault(pci, {"cat": "sib1", "label": "MIB+SIB1", "ms": ""})
-            p["cell_id"], p["operator"] = md.group(2), md.group(6)
+            p = a["pcis"].setdefault(int(md.group(1)), {"cat": "ok", "label": "MIB+SIB1", "ms": ""})
+            p["cat"], p["label"] = "ok", "MIB+SIB1"
+            p["cell_id"], p["enb"], p["sector"], p["tac"] = (
+                md.group(2), md.group(3) or "", md.group(4) or "", md.group(5) or "")
+            p["operator"] = "%s %s-%s" % (md.group(6).strip(), md.group(7), md.group(8))
         mr = _RE_RX.search(line)
         if mr and "PCI" in line:
             mpci = re.search(r"PCI (\d+)", line)
             if mpci and int(mpci.group(1)) in a["pcis"]:
                 a["pcis"][int(mpci.group(1))]["rx"] = "%s/%s" % (mr.group(1), mr.group(2))
     close()
-    cols = [("Loop", "loop"), ("MHz", "mhz"), ("EARFCN", "earfcn"), ("Band", "band"), ("Gain", "gain"),
-            ("Found", "found"), ("Result", "result"), ("Cell ID", "cell_id"), ("Operator", "operator"),
-            ("RX1/RX2", "rx"), ("decode ms", "decode_ms")]
     for a in atts:
         if a["gain_from"] and a["gain"] and a["gain_from"] != a["gain"]:
             a["gain"] = "%s (%s→%s)" % (a["gain"], a["gain_from"], a["gain"])
-    rows = [{"cat": a["cat"], "vals": [a.get(src, "") for _lbl, src in cols]} for a in atts[-80:][::-1]]
-    return {"label": TOOLBYK["lte"]["label"], "cols": [c[0] for c in cols], "rows": rows}
+    cols = [("Loop", "loop"), ("MHz", "mhz"), ("EARFCN", "earfcn"), ("Band", "band"), ("Gain", "gain"),
+            ("Found", "found"), ("Result", "result"), ("Cell ID", "cell_id"), ("Operator", "operator"),
+            ("eNB", "enb"), ("Sector", "sector"), ("TAC", "tac"), ("RX1/RX2", "rx"), ("decode ms", "decode_ms")]
+    return _finish(atts, cols, TOOLBYK["lte"]["label"])
+
+
+# ---- 5G NR: one row per recording (SSB) frequency ----
+_RE_NR_BAND = re.compile(r"5G\s+(\S+)\s")
+_RE_NR_MIBCK = re.compile(r"timing:\s*([\d.]+) MHz\s+MIB-check ([\d.]+) ms for (\d+) cell")
+_RE_NR_SIB = re.compile(r"timing:\s*PCI (\d+)\s+SIB1 decode ([\d.]+) ms\s*->\s*(.+?)\s*$")
+_RE_NR_CELL = re.compile(r"PCI (\d+)\s+([\d.]+) MHz.*?decoded\s+NCI (\d+)\s+TAC (\S+)\s+(\S+)\s+(\d+)-(\d+)")
+_RE_NR_NO = re.compile(r"([\d.]+) MHz:\s*(no 5G cell|(\d+) sync peaks?, no MIB)")
+
+
+def _nr_attempts(sup):
+    ok, path = _running_or_recent(sup, "nr")
+    if not ok:
+        return None
+    cur_pass, band, atts, cur = [0], [""], [], [None]
+
+    def at_for(fc):
+        if cur[0] and cur[0]["fc"] == fc:
+            return cur[0]
+        cur[0] = {"loop": cur_pass[0] or 1, "fc": fc, "band": band[0], "mib_ms": "", "found": "0",
+                  "cat": "empty", "result": "no 5G cell", "nci": "", "tac": "", "operator": "", "rx": "",
+                  "sib_ms": ""}
+        atts.append(cur[0])
+        return cur[0]
+
+    for line in DB.tail(path, 1500):
+        line = _ANSI.sub("", line)
+        mp = _RE_PASS.search(line)
+        if mp:
+            cur_pass[0] = int(mp.group(1))
+        mb = _RE_NR_BAND.search(line)
+        if mb:
+            band[0] = mb.group(1)
+        mm = _RE_NR_MIBCK.search(line)
+        if mm:
+            a = at_for(mm.group(1))
+            a["mib_ms"], a["found"] = round(float(mm.group(2))), mm.group(3)
+            a["cat"], a["result"] = "part", "MIB (%s cell)" % mm.group(3)
+            continue
+        ms = _RE_NR_SIB.search(line)
+        if ms and cur[0]:
+            a = cur[0]
+            got = ms.group(3)
+            a["sib_ms"] = round(float(ms.group(2)))
+            if "nci" in got.lower():
+                a["cat"], a["result"] = "ok", "MIB+SIB1"
+            elif a["cat"] != "ok":
+                a["cat"], a["result"] = "part", "MIB (no SIB1)"
+            continue
+        mc = _RE_NR_CELL.search(line)
+        if mc:
+            a = at_for("%.1f" % float(mc.group(2)))
+            a["nci"], a["tac"] = mc.group(3), mc.group(4)
+            a["operator"] = "%s %s-%s" % (mc.group(5), mc.group(6), mc.group(7))
+            a["cat"], a["result"] = "ok", "MIB+SIB1"
+        mn = _RE_NR_NO.search(line)
+        if mn:
+            a = at_for(mn.group(1))
+            if a["nci"] == "" and a["cat"] not in ("ok", "part"):
+                if mn.group(3):
+                    a["cat"], a["result"], a["found"] = "none", "%s peaks, no MIB" % mn.group(3), mn.group(3)
+                else:
+                    a["cat"], a["result"] = "empty", "no 5G cell"
+        mr = _RE_RX.search(line)
+        if mr and cur[0] and "PCI" in line:
+            cur[0]["rx"] = "%s/%s" % (mr.group(1), mr.group(2))
+    cols = [("Loop", "loop"), ("SSB MHz", "fc"), ("Band", "band"), ("Found", "found"), ("Result", "result"),
+            ("NCI", "nci"), ("TAC", "tac"), ("Operator", "operator"), ("RX1/RX2", "rx"),
+            ("MIB-check ms", "mib_ms"), ("SIB1 ms", "sib_ms")]
+    return _finish(atts, cols, TOOLBYK["nr"]["label"])
+
+
+# ---- GSM 2G: one row per ARFCN ----
+_RE_GSM_CHK = re.compile(r"pass (\d+): checking ARFCN (\d+) \(([\d.]+) MHz\)")
+_RE_GSM_DEC = re.compile(r"timing:\s*ARFCN (\d+)\s+decode\s+([\d.]+)\s*ms\s*->\s*Cell ID (\d+)")
+_RE_GSM_CELL = re.compile(r"ARFCN\s+(\d+)\s+[\d.]+ MHz\s+Cell ID\s+(\d+)\s+LAC\s+(\d+)\s+(\S+)\s+(\d{3})-(\d{2,3})")
+_RE_GSM_SIG = re.compile(r"ARFCN\s+(\d+)\s+[\d.]+ MHz\s+(GSM signal, no cell|no GSM signal)")
+
+
+def _gsm_attempts(sup):
+    ok, path = _running_or_recent(sup, "gsm")
+    if not ok:
+        return None
+    atts, by = [], {}
+
+    def row(arfcn, pass_n=None, mhz=None):
+        a = by.get(arfcn)
+        if a is None:
+            a = by[arfcn] = {"loop": pass_n or 1, "arfcn": arfcn, "mhz": mhz or "", "cat": "empty",
+                             "result": "not checked", "cell_id": "", "operator": "", "lac": "", "decode_ms": ""}
+            atts.append(a)
+        return a
+
+    for line in DB.tail(path, 1500):
+        line = _ANSI.sub("", line)
+        mk = _RE_GSM_CHK.search(line)
+        if mk:
+            a = row(mk.group(2), int(mk.group(1)), mk.group(3))
+            a["loop"] = int(mk.group(1))
+            continue
+        md = _RE_GSM_DEC.search(line)
+        if md:
+            a = row(md.group(1))
+            a["cat"], a["result"] = "ok", "Cell ID"
+            a["decode_ms"], a["cell_id"] = round(float(md.group(2))), md.group(3)
+            continue
+        mc = _RE_GSM_CELL.search(line)
+        if mc:
+            a = row(mc.group(1))
+            a["cell_id"], a["lac"], a["operator"] = mc.group(2), mc.group(3), mc.group(4)
+            a["cat"] = "ok"
+            continue
+        msig = _RE_GSM_SIG.search(line)
+        if msig:
+            a = row(msig.group(1))
+            if "no GSM signal" in msig.group(2):
+                a["cat"], a["result"] = "empty", "no signal"
+            else:
+                a["cat"], a["result"] = "part", "signal, no cell"
+    cols = [("Loop", "loop"), ("ARFCN", "arfcn"), ("MHz", "mhz"), ("Result", "result"), ("Cell ID", "cell_id"),
+            ("Operator", "operator"), ("LAC", "lac"), ("decode ms", "decode_ms")]
+    return _finish(atts, cols, TOOLBYK["gsm"]["label"])
+
+
+# ---- Wi-Fi: one row per channel per sweep ----
+_RE_WIFI_CH = re.compile(r"sweep (\d+):\s*([\d.]+) GHz channel (\d+) \((\d+) MHz\)")
+_RE_WIFI_T = re.compile(r"timing:\s*ch (\S+)\s+decode\s+([\d.]+)\s*ms\s*->\s*(\d+) beacon\(s\), (\d+) AP\(s\)")
+
+
+def _wifi_attempts(sup):
+    ok, path = _running_or_recent(sup, "wifi")
+    if not ok:
+        return None
+    atts, cur = [], [None]
+    for line in DB.tail(path, 1500):
+        line = _ANSI.sub("", line)
+        mk = _RE_WIFI_CH.search(line)
+        if mk:
+            cur[0] = {"loop": mk.group(1), "band": mk.group(2), "channel": mk.group(3), "mhz": mk.group(4),
+                      "beacons": "", "aps": "", "cat": "empty", "result": "nothing", "decode_ms": ""}
+            atts.append(cur[0])
+            continue
+        mt = _RE_WIFI_T.search(line)
+        if mt and cur[0]:
+            a = cur[0]
+            a["decode_ms"], a["beacons"], a["aps"] = round(float(mt.group(2))), mt.group(3), mt.group(4)
+            if int(mt.group(4)) > 0:
+                a["cat"], a["result"] = "ok", "%s AP(s)" % mt.group(4)
+            elif int(mt.group(3)) > 0:
+                a["cat"], a["result"] = "none", "signal, no AP"
+            else:
+                a["cat"], a["result"] = "empty", "nothing"
+    cols = [("Sweep", "loop"), ("Band", "band"), ("Ch", "channel"), ("MHz", "mhz"), ("Beacons", "beacons"),
+            ("APs", "aps"), ("Result", "result"), ("decode ms", "decode_ms")]
+    return _finish(atts, cols, TOOLBYK["wifi"]["label"])
+
+
+def _attempts(sup):
+    """Per-frequency attempts table for each SDR scan that is running or recently ran."""
+    out = {}
+    for tool, fn in (("lte", _lte_attempts), ("nr", _nr_attempts), ("gsm", _gsm_attempts), ("wifi", _wifi_attempts)):
+        t = fn(sup)
+        if t:
+            out[tool] = t
+    return out
 
 
 def _pcaps(field):
@@ -833,7 +1005,9 @@ button.gear{min-width:0;padding:5px 9px;color:#8b949e}button.gear.open{color:#58
 .rtab{margin:0 0 14px}.rtab:last-child{margin-bottom:0}
 .rtab .rh{display:flex;align-items:baseline;gap:8px;margin:0 0 5px}.rtab .rh b{font-size:13px;color:#58a6ff}
 td .pill{font-size:11px;padding:1px 7px;border-radius:999px;font-weight:600}
-.pill.sib1{background:#1a3a24;color:#3fb950}.pill.mib{background:#3a331a;color:#d29922}.pill.nothing{background:#21262d;color:#8b949e}.pill.nocell{background:#21262d;color:#6e7681}
+.pill.ok{background:#1a3a24;color:#3fb950}.pill.part{background:#3a331a;color:#d29922}.pill.none{background:#21262d;color:#8b949e}.pill.empty{background:#1a1f26;color:#6e7681}
+h2.toggle{cursor:pointer;user-select:none}h2.toggle #termcar{color:#8b949e;font-size:13px}
+#termbody.hide{display:none}
 </style></head><body>
 <header><h1>FBS field dashboard</h1><span id=clock class=grey></span>
 <span class=row>DF source: <b id=dfmode></b> <button onclick="ctl('auto')">back to AUTO</button></span>
@@ -845,15 +1019,15 @@ td .pill{font-size:11px;padding:1px 7px;border-radius:999px;font-weight:600}
  <div class=card style="grid-column:1/-1"><h2>Tools</h2><div id=jobs></div>
    <small>Press ▶ to start a tool, press it again (it turns green ■) to stop, or <b>STOP ALL</b>. The <b>⚙</b> next to a tool opens its target box and options - most of the time you don't need them. <b>Only one SDR tool can use the BladeRF at a time</b> (the modem is separate, so it can run alongside one). Radio tools need sudo.</small></div>
  <div class=card><h2>Mini PC</h2><div id=sys></div></div>
- <div class=card style="grid-column:1/-1"><h2>Timings &amp; IQ (measured, live)</h2><div id=timings class=grid3>waiting for the DF / LTE tools to run...</div>
-   <small>last = the most recent reading; med = median over the recent window. These are measured on this mini PC, not assumptions.</small></div>
  <div class=card style="grid-column:1/-1"><h2>Direction finding</h2>
    <div class="row" style="margin-bottom:8px"><button id=dfbtn class=df onclick="dfctl()">▶ Direction find</button>
      <small id=dfstat class=grey></small>
      <span title="how many captures are averaged into one bearing: low = reacts fast while you move, high = steadier when standing still">steadiness <input id=dfavg size=3 value="5"> <small class=grey>1 fast · 8 steady</small></span>
      <span title="how wide a slice of the cell to capture; auto uses the cell's own bandwidth">capture width <input id=dfbw size=4 placeholder="auto"> <small class=grey>auto is fine</small></span></div>
    <div style="margin-bottom:6px"><small class=grey>Points at the cell shown below. <b>AUTO</b> = the modem's strongest pick; or click <b>DF</b> on any cell in the table to aim at that one.</small></div>
-   <div id=df>no target</div></div>
+   <div id=df>no target</div>
+   <div id=dftim class=grid3 style="margin-top:10px"></div>
+   <small>Per-reading timing, IQ held, and bearing stability — measured on this mini PC, live while Direction find runs. Decode times for each scan are in the Results tables above.</small></div>
  <div class=card style="grid-column:1/-1"><h2>Cells (modem + SDR) - click DF to point the blade</h2>
    <div id=cellnote style="margin-bottom:6px"></div>
    <table><thead><tr><th>EARFCN<th>PCI<th>Operator<th>Cell ID<th>RSRP<th>RSRQ<th>SDR<th></tr></thead><tbody id=cells></tbody></table>
@@ -861,10 +1035,11 @@ td .pill{font-size:11px;padding:1px 7px;border-radius:999px;font-weight:600}
  <div class=card style="grid-column:1/-1"><h2>Results - live table per running tool</h2>
    <div id=rfilter class=chips></div><div id=results></div>
    <small>Everything the terminal shows, as a table. For 4G it is <b>one row per frequency it steps through</b> - including empty ones - with the gain it settled on and what it found; use the filter to show only the cells with a MIB, or a MIB and SIB1, etc. Other scans show one row per cell/AP found. Only this session's finds; a stopped scan keeps its last table until you start it again.</small></div>
- <div class=card style="grid-column:1/-1"><h2>Live output - everything the terminal shows</h2>
+ <div class=card style="grid-column:1/-1"><h2 class=toggle onclick="toggleTerm()"><span id=termcar>▾</span> Live output - everything the terminal shows</h2>
+   <div id=termbody>
    <div class=row style="margin-bottom:8px"><div id=logtabs class=jobs style="flex:1;flex-direction:row;flex-wrap:wrap"></div>
      <button onclick="ctl('clear',LOGTAB)">clear this</button><button onclick="ctl('clear')">clear all</button></div>
-   <pre id=logview class=term></pre><small>the full output of the selected tool, live - gain lines, cell search, interference cancellation, the result tables, 5G sweep, track cycles. Follows the tail unless you scroll up.</small></div>
+   <pre id=logview class=term></pre><small>the full output of the selected tool, live - gain lines, cell search, interference cancellation, the result tables, 5G sweep, track cycles. Follows the tail unless you scroll up. Click the heading to collapse this section.</small></div></div>
  <div class=card style="grid-column:1/-1"><h2>pcap files (~/field/pcap)</h2><div id=pcaps></div>
    <small>click a filename to download it onto this computer (the Mac). ✕ deletes it on the mini PC.</small></div>
 </div>
@@ -873,6 +1048,10 @@ const TARGETS={},OPTS={},META={};
 const EXPANDED=new Set();
 let lastSig="",LOGTAB="",CUR=null,lastLog="",FILTER="all";
 function toggleOpt(k){EXPANDED.has(k)?EXPANDED.delete(k):EXPANDED.add(k);buildJobs(CUR)}
+function toggleTerm(){let b=document.getElementById('termbody'),h=b.classList.toggle('hide');
+  document.getElementById('termcar').textContent=h?'▸':'▾';
+  try{localStorage.setItem('termhide',h?'1':'')}catch(e){}
+  if(!h){lastLog='';load(CUR)}}
 function esc(x){return String(x==null?'':x).replace(/"/g,'&quot;')}
 function bar(pct,hot){let c=pct>85?"hot":pct>65?"warm":"";return `<div class=bar><i class="${c}" style="width:${Math.max(0,Math.min(100,pct||0))}%"></i></div>`}
 function setopt(k,o,v){(OPTS[k]=OPTS[k]||{})[o]=v}
@@ -910,23 +1089,26 @@ function pcapDel(n){if(confirm('Delete '+n+'?'))fetch('/api/pcap_delete',{method
 function rec(){fetch('/api/record',{method:'POST'}).then(r=>r.json()).then(poll)}
 function dial(deg){let w=31,i=Math.max(0,Math.min(w-1,Math.round((deg+90)/180*(w-1))));return '['+'-'.repeat(i)+'|'+'-'.repeat(w-1-i)+']'}
 function st(l,v){return `<div class=stat><span>${l}</span><span>${v}</span></div>`}
-const RCATS=[['all','All'],['sib1','MIB+SIB1'],['mib','MIB only'],['nothing','nothing'],['nocell','no cell']];
+const RCATS=[['all','All'],['ok','Decoded'],['part','Partial'],['none','Nothing'],['empty','Empty']];
+const RUNIT={lte:'freq',nr:'freq',gsm:'ARFCN',wifi:'channel'};
 function setFilter(f){FILTER=f;renderResults(CUR)}
 function cell(v){return (v===''||v==null)?'<span class=grey>-</span>':v}
+function attTable(k,tb,run){let ri=tb.cols.indexOf('Result'),unit=RUNIT[k]||'row';
+ let rows=tb.rows.filter(r=>FILTER==='all'||r.cat===FILTER),h='';
+ h+=`<div class=rtab><div class=rh><b>${tb.label}</b><small class=grey>${rows.length} of ${tb.rows.length} ${unit}${run?' · running':' · stopped'}</small></div>`;
+ if(!rows.length)h+=`<small class=grey>nothing matches this filter yet</small>`;
+ else h+=`<div style="overflow:auto"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`</tr></thead><tbody>`+
+   rows.map(r=>`<tr>`+r.vals.map((v,i)=>i===ri?`<td><span class="pill ${r.cat}">${cell(v)}</span>`:`<td>${cell(v)}`).join('')+`</tr>`).join('')+`</tbody></table></div>`;
+ return h+`</div>`}
 function renderResults(s){if(!s)return;let at=s.attempts||{},rs=s.results||{},rh='';
- // the per-frequency filter only applies to the 4G attempts table
- document.getElementById('rfilter').innerHTML = at.lte
+ document.getElementById('rfilter').innerHTML = Object.keys(at).length
    ? RCATS.map(c=>`<span class="chip${FILTER===c[0]?' on':''}" onclick="setFilter('${c[0]}')">${c[1]}</span>`).join('') : '';
- if(at.lte){let tb=at.lte,ri=tb.cols.indexOf('Result'),run=s.jobs.lte&&s.jobs.lte.running;
-   let rows=tb.rows.filter(r=>FILTER==='all'||r.cat===FILTER);
-   rh+=`<div class=rtab><div class=rh><b>${tb.label}</b><small class=grey>${rows.length} of ${tb.rows.length} freq${run?' · running':' · stopped'}</small></div>`;
-   if(!rows.length)rh+=`<small class=grey>nothing matches this filter yet</small>`;
-   else rh+=`<div style="overflow:auto"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`</tr></thead><tbody>`+
-     rows.map(r=>`<tr>`+r.vals.map((v,i)=>i===ri?`<td><span class="pill ${r.cat}">${v}</span>`:`<td>${cell(v)}`).join('')+`</tr>`).join('')+`</tbody></table></div>`;
-   rh+=`</div>`}
- for(const k in rs){if(k==='lte')continue;let tb=rs[k],run=s.jobs[k]&&s.jobs[k].running;
-   rh+=`<div class=rtab><div class=rh><b>${tb.label}</b><small class=grey>${tb.rows.length} row(s)${run?' · running':' · stopped'}</small></div>`;
-   if(!tb.rows||!tb.rows.length){rh+=`<small class=grey>${tb.note||'no cells/APs decoded yet'}</small></div>`;continue}
+ // per-frequency attempts table for each running SDR scan, in a stable order
+ for(const k of ['lte','nr','gsm','wifi'])if(at[k])rh+=attTable(k,at[k],s.jobs[k]&&s.jobs[k].running);
+ // Wi-Fi keeps its per-access-point list too (the attempts table is per channel, not per AP)
+ for(const k in rs){if(k!=='wifi')continue;let tb=rs[k],run=s.jobs[k]&&s.jobs[k].running;
+   rh+=`<div class=rtab><div class=rh><b>${tb.label} — access points</b><small class=grey>${tb.rows.length} AP(s)${run?' · running':' · stopped'}</small></div>`;
+   if(!tb.rows||!tb.rows.length){rh+=`<small class=grey>${tb.note||'no APs yet'}</small></div>`;continue}
    rh+=`<div style="overflow:auto"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`</tr></thead><tbody>`+
      tb.rows.map(r=>`<tr>`+r.map(v=>`<td>${cell(v)}`).join('')+`</tr>`).join('')+`</tbody></table></div></div>`}
  document.getElementById('results').innerHTML=rh||'<small class=grey>start a scan (LTE 4G / 5G NR / GSM 2G / Wi-Fi) to see its results table here</small>';}
@@ -945,15 +1127,6 @@ function renderTimings(t){t=t||{};let d=t.df,s=t.stability,dec=t.decode||{},card
    st('held per reading',`${d.held_mb} MB <small class=grey>(${d.channels} ch, cf32)</small>`)+
    st('stream rate',`${d.stream_mb_s} MB/s`)+
    `<small class=grey>one 0.5 s chunk per reading — no ring buffer needed (measured)</small></div>`}
- for(const mod of ['lte','nr','gsm','wifi']){let x=dec[mod];if(!x)continue;
-   let sub=mod==='nr'?'SIB1 decode':mod==='wifi'?'per channel':mod==='gsm'?'to Cell ID':'ID+MIB+SIB1';
-   cards+=`<div class=tcard><h3>${x.label} decode <small class=grey>(${sub})</small></h3>`+
-     (x.mib!=null?st('5G MIB-check',`${x.mib} ms`):'')+
-     st('last decode',`${x.last} ms`)+
-     st('median decode',`${x.med} ms`)+
-     st('last',`${x.id}`)+
-     st('got',`${x.result}`)+
-     `<small class=grey>n=${x.n} decodes</small></div>`}
  if(s){cards+=`<div class=tcard><h3>Stability (${s.kind})</h3>`+
    st('up',`${s.up_s} s`)+
    st('readings',`${s.readings} (${s.rate}/s)`)+
@@ -961,7 +1134,7 @@ function renderTimings(t){t=t||{};let d=t.df,s=t.stability,dec=t.decode||{},card
    st('clone flags',`${s.clone}×`)+
    st('median confidence',`${s.conf}`)+
    st('median jitter',`±${s.jitter}°`)+`</div>`}
- document.getElementById('timings').innerHTML=cards||'<small class=grey>waiting for the DF / LTE tools to run (start them with --timing, which the dashboard does automatically)...</small>'}
+ document.getElementById('dftim').innerHTML=cards||'<small class=grey>start Direction find to see per-reading timing, IQ held and stability here</small>'}
 function load(s){if(!s||!s.sys){return}
  CUR=s;
  document.getElementById('clock').textContent=s.time;
@@ -1003,6 +1176,9 @@ function load(s){if(!s||!s.sys){return}
  if(!tabs.includes(LOGTAB))LOGTAB=tabs[0]||'';
  document.getElementById('logtabs').innerHTML=tabs.map(t=>`<button class="${t===LOGTAB?'on':''}" onclick="LOGTAB='${t}';lastLog='';poll()">${META[t]?META[t].label:t}</button>`).join('')||'<small class=grey>start a tool to see its full live output here</small>';
  let lv=document.getElementById('logview');
+ if(document.getElementById('termbody').classList.contains('hide')){
+   // terminal collapsed - skip the expensive textContent rewrite entirely
+ }else{
  let txt=(logs[LOGTAB]||[]).join('\\n')||'(no output yet)';
  // Only touch the terminal when the text actually changed AND the user is not mid-selection in it. Rewriting
  // textContent every second wiped any highlight (so copy failed) and fought with scrolling; this leaves it alone
@@ -1014,10 +1190,12 @@ function load(s){if(!s||!s.sys){return}
    lv.textContent=txt;lastLog=txt;
    if(atEnd)lv.scrollTop=lv.scrollHeight;                     // follow the tail unless the user scrolled up
  }
+ }
  let pc=s.pcaps||[];
  document.getElementById('pcaps').innerHTML=pc.length?pc.map(f=>`<div class=stat><span><a class=dl href="/api/pcap?name=${encodeURIComponent(f.name)}" download>${f.name}</a></span><span>${f.mb} MB · ${f.age}s ago <span class=del title="delete" onclick="pcapDel('${f.name}')">✕</span></span></div>`).join(''):'<small class=grey>none yet</small>';
 }
 function poll(){fetch('/api/state').then(r=>r.json()).then(load).catch(()=>{})}
+try{if(localStorage.getItem('termhide')){document.getElementById('termbody').classList.add('hide');document.getElementById('termcar').textContent='▸'}}catch(e){}
 setInterval(poll,1000);poll();
 </script></body></html>"""
 
