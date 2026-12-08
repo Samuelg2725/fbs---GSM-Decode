@@ -539,7 +539,7 @@ def merged_cells(field, since=None):
     return rows
 
 
-REC = {"on": False, "dir": None, "label": "", "started": 0.0, "pcaps": set(), "rows": 0}
+REC = {"on": False, "dir": None, "label": "", "started": 0.0, "pcaps": set(), "rows": 0, "logstart": {}}
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")              # strip terminal colour codes for the web view
 
 
@@ -1434,8 +1434,9 @@ def _records(field):
             files = glob.glob(os.path.join(d, "*"))
             mb = round(sum(os.path.getsize(f) for f in files) / 1e6, 2)
             pcaps = sum(1 for f in files if ".pcap" in f)
+            terms = sum(1 for f in files if os.path.basename(f).startswith("terminal_"))
             out.append({"name": os.path.basename(d), "mb": mb, "files": len(files), "pcaps": pcaps,
-                        "age": round(time.time() - os.path.getmtime(d))})
+                        "terminals": terms, "age": round(time.time() - os.path.getmtime(d))})
         except OSError:
             continue
     return out
@@ -1453,7 +1454,7 @@ def rec_start(field, label):
         os.makedirs(d, exist_ok=True)
     except OSError as e:
         return "could not start recording: %s" % e
-    REC.update(on=True, dir=d, label=label, started=time.time(), pcaps=set(), rows=0)
+    REC.update(on=True, dir=d, label=label, started=time.time(), pcaps=set(), rows=0, logstart={})
     try:
         with open(os.path.join(d, "session.json"), "w") as fh:
             json.dump({"label": label, "started": C.utc_iso(), "host": socket.gethostname()}, fh)
@@ -1465,17 +1466,33 @@ def rec_start(field, label):
 def rec_stop():
     d, label, rows, started = REC["dir"], REC["label"], REC["rows"], REC["started"]
     pcaps = sorted(REC["pcaps"])
-    REC.update(on=False, dir=None, label="", started=0.0, pcaps=set(), rows=0)
+    logstart = dict(REC["logstart"])
+    REC.update(on=False, dir=None, label="", started=0.0, pcaps=set(), rows=0, logstart={})
     if not d:
         return "not recording"
+    # save each used tool's terminal for the session window (from where we first saw it running to now)
+    terminals = []
+    for k, (p, off) in logstart.items():
+        try:
+            sz = os.path.getsize(p)
+            with open(p, "rb") as src:
+                src.seek(min(off, sz))
+                data = src.read()
+            if data.strip():
+                with open(os.path.join(d, "terminal_%s.log" % k), "wb") as out:
+                    out.write(data)
+                terminals.append(k)
+        except OSError:
+            pass
     try:
         with open(os.path.join(d, "session.json"), "w") as fh:
             json.dump({"label": label, "stopped": C.utc_iso(), "duration_s": round(time.time() - started),
                        "snapshots": rows, "pcaps": [os.path.basename(p) for p in pcaps],
-                       "host": socket.gethostname()}, fh, indent=1)
+                       "terminals": sorted(terminals), "host": socket.gethostname()}, fh, indent=1)
     except OSError:
         pass
-    return "saved recording records/%s (%d snapshots, %d pcap(s))" % (os.path.basename(d), rows, len(pcaps))
+    return "saved recording records/%s (%d snapshots, %d pcap(s), %d terminal(s))" % (
+        os.path.basename(d), rows, len(pcaps), len(terminals))
 
 
 def _record_snapshot(state, field):
@@ -1500,6 +1517,19 @@ def _record_snapshot(state, field):
                                  "running": [k for k, v in state["jobs"].items() if v.get("running")]}) + "\n")
         REC["rows"] += 1
     except OSError:
+        pass
+    # note each tool's log position the first time we see it running this session, so at stop we can save the
+    # slice of its terminal produced during the recording (the exact output of the tools used in this session).
+    try:
+        logdir = os.path.join(field, "dashboard_logs")
+        for k, v in state["jobs"].items():
+            if v.get("running") and k not in REC["logstart"]:
+                p = os.path.join(logdir, "%s.log" % k)
+                try:
+                    REC["logstart"][k] = [p, os.path.getsize(p)]
+                except OSError:
+                    REC["logstart"][k] = [p, 0]
+    except (OSError, KeyError):
         pass
     # tag every pcap written since recording began into the session folder (hard link, falls back to copy)
     try:
@@ -1602,7 +1632,7 @@ h2.toggle{cursor:pointer;user-select:none}h2.toggle #termcar{color:#8b949e;font-
  <div class=card style="grid-column:1/-1"><h2>pcap files (~/field/pcap)</h2><div id=pcaps></div>
    <small>click a filename to download it onto this computer (the Mac). ✕ deletes it on the mini PC.</small></div>
  <div class=card style="grid-column:1/-1"><h2>field captures (~/field/records)</h2><div id=records></div>
-   <small>each is one named session: stats over time (CPU/RAM/temp), the decoded results + timings, and its pcaps. Click to download the whole session as a zip.</small></div>
+   <small>each is one named session: stats over time (CPU/RAM/temp), the decoded results + timings, the terminal output of each tool used, and its pcaps. Click to download the whole session as a zip.</small></div>
 </div>
 <script>
 const TARGETS={},OPTS={},META={};
@@ -1763,7 +1793,7 @@ function load(s){if(!s||!s.sys){return}
  let pc=s.pcaps||[];
  document.getElementById('pcaps').innerHTML=pc.length?pc.map(f=>`<div class=stat><span><a class=dl href="/api/pcap?name=${encodeURIComponent(f.name)}" download>${f.name}</a></span><span>${f.mb} MB · ${f.age}s ago <span class=del title="delete" onclick="pcapDel('${f.name}')">✕</span></span></div>`).join(''):'<small class=grey>none yet</small>';
  let rc=s.records||[],re=document.getElementById('records');
- if(re)re.innerHTML=rc.length?rc.map(f=>`<div class=stat><span><a class=dl href="/api/record_zip?dir=${encodeURIComponent(f.name)}" download>${f.name}.zip</a></span><span>${f.mb} MB · ${f.files} file(s)${f.pcaps?', '+f.pcaps+' pcap':''} · ${f.age}s ago <span class=del title="delete" onclick="recDel('${f.name}')">✕</span></span></div>`).join(''):'<small class=grey>none yet - type a label and hit ● record</small>';
+ if(re)re.innerHTML=rc.length?rc.map(f=>`<div class=stat><span><a class=dl href="/api/record_zip?dir=${encodeURIComponent(f.name)}" download>${f.name}.zip</a></span><span>${f.mb} MB · ${f.files} file(s)${f.pcaps?', '+f.pcaps+' pcap':''}${f.terminals?', '+f.terminals+' terminal':''} · ${f.age}s ago <span class=del title="delete" onclick="recDel('${f.name}')">✕</span></span></div>`).join(''):'<small class=grey>none yet - type a label and hit ● record</small>';
 }
 function poll(){fetch('/api/state').then(r=>r.json()).then(load).catch(()=>{})}
 try{if(localStorage.getItem('termhide')){document.getElementById('termbody').classList.add('hide');document.getElementById('termcar').textContent='▸'}}catch(e){}
