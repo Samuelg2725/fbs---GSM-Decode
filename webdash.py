@@ -477,6 +477,7 @@ def build_state(sup):
     state = {"time": time.strftime("%H:%M:%S"), "df_mode": sup.df_mode, "sys": sys_stats,
              "jobs": sup.status(), "cells": merged_cells(field, since=sup.t0), "df": df, "logs": logs,
              "timings": _timings(sup), "results": _results(sup, sup.t0), "pcaps": _pcaps(field),
+             "attempts": {k: v for k, v in (("lte", _lte_attempts(sup)),) if v},
              "recording": REC["on"], "tools": TOOLS, "modem_on": sup.running("modem"), "cells_age": cells_age}
     if REC["on"] and REC["path"]:
         _record_row(state)
@@ -651,6 +652,112 @@ def _results(sup, since):
     return out
 
 
+# ---- per-frequency "attempts" table for LTE: one row for every carrier it steps through, even empty ones, with
+# ---- the gain it settled on and what it found (nothing / MIB / MIB+SIB1), parsed straight from the live log -----
+_RE_PASS = re.compile(r"\bPass (\d+)\b")
+_RE_CAR = re.compile(r"==\s*([\d.]+)\s*MHz\s+EARFCN\s+(\d+)\s+band\s+(\S+)")
+_RE_AUTOGAIN = re.compile(r"auto gain:\s*(\d+)\s*->\s*(\d+)\s*dB")
+_RE_RXGAIN = re.compile(r"RX1 level.*\bgain (\d+)")
+_RE_FOUND = re.compile(r"PCI (\d+)\s*\(strength (\d+)\)")
+_RE_TIMING = re.compile(r"timing:\s*PCI (\d+)\s+decode\s+([\d.]+)\s*ms\s*->\s*(.+?)\s*$")
+_RE_DECODED = re.compile(r"PCI (\d+)\s+decoded\s+Cell ID (\d+).*?(?:\(eNB (\d+), sector (\d+)\))?"
+                         r"(?:\s+TAC (\d+))?\s+(\S+)\s+(\d{3}-\d{2,3})")
+
+
+def _cat_of(text):
+    """Map srsRAN's per-PCI decode result text to a filter category + a short label."""
+    t = (text or "").lower()
+    if "sib1" in t:
+        return "sib1", "MIB+SIB1"
+    if "mib" in t:
+        return "mib", "MIB only"
+    return "nothing", "nothing"
+
+
+_CAT_RANK = {"sib1": 3, "mib": 2, "nothing": 1, "nocell": 0}
+
+
+def _lte_attempts(sup):
+    """Parse ~/field/dashboard_logs/lte.log into one row per carrier (frequency) tried, newest first. Each row
+    carries a 'cat' (sib1 / mib / nothing / nocell) so the browser can filter by what decoded."""
+    path = os.path.join(sup.logdir, "lte.log")
+    try:
+        recent = os.path.getmtime(path) > time.time() - 900
+    except OSError:
+        recent = False
+    if not (sup.running("lte") or recent):
+        return None
+    cur_pass = [0]
+    atts, cur = [], [None]
+
+    def close():
+        a = cur[0]
+        if not a:
+            return
+        if a["pcis"]:                                   # best outcome across the PCIs on this carrier
+            best = max(a["pcis"].values(), key=lambda d: _CAT_RANK[d["cat"]])
+            a["cat"], a["result"] = best["cat"], best["label"]
+            dec = [p for p in a["pcis"].values() if p["cat"] in ("sib1", "mib")]
+            d = dec[0] if dec else None
+            a["decode_ms"] = (d or best).get("ms", "")
+            a["cell_id"] = (d or {}).get("cell_id", "")
+            a["operator"] = (d or {}).get("operator", "")
+            a["rx"] = (d or {}).get("rx", "")
+            a["found"] = "%d (PCI %s)" % (len(a["pcis"]), ",".join(str(p) for p in a["pcis"]))
+        else:
+            a["cat"], a["result"], a["found"] = "nocell", "no cell", "none"
+        cur[0] = None
+
+    for line in DB.tail(path, 1200):
+        line = _ANSI.sub("", line)
+        mp = _RE_PASS.search(line)
+        if mp:
+            cur_pass[0] = int(mp.group(1))
+        mc = _RE_CAR.search(line)
+        if mc:
+            close()
+            cur[0] = {"loop": cur_pass[0] or 1, "mhz": mc.group(1), "earfcn": mc.group(2), "band": mc.group(3),
+                      "gain": "", "gain_from": "", "pcis": {}, "cat": "nocell", "result": "no cell",
+                      "found": "none", "cell_id": "", "operator": "", "rx": "", "decode_ms": ""}
+            atts.append(cur[0])
+            continue
+        a = cur[0]
+        if not a:
+            continue
+        g = _RE_AUTOGAIN.search(line)
+        if g:
+            a["gain_from"], a["gain"] = g.group(1), g.group(2)
+        elif _RE_RXGAIN.search(line):
+            a["gain"] = _RE_RXGAIN.search(line).group(1)
+        for pci, strength in _RE_FOUND.findall(line):
+            a["pcis"].setdefault(int(pci), {"cat": "nothing", "label": "nothing", "ms": ""})
+        mt = _RE_TIMING.search(line)
+        if mt:
+            pci = int(mt.group(1))
+            cat, label = _cat_of(mt.group(3))
+            p = a["pcis"].setdefault(pci, {})
+            p.update({"cat": cat, "label": label, "ms": round(float(mt.group(2)))})
+        md = _RE_DECODED.search(line)
+        if md:
+            pci = int(md.group(1))
+            p = a["pcis"].setdefault(pci, {"cat": "sib1", "label": "MIB+SIB1", "ms": ""})
+            p["cell_id"], p["operator"] = md.group(2), md.group(6)
+        mr = _RE_RX.search(line)
+        if mr and "PCI" in line:
+            mpci = re.search(r"PCI (\d+)", line)
+            if mpci and int(mpci.group(1)) in a["pcis"]:
+                a["pcis"][int(mpci.group(1))]["rx"] = "%s/%s" % (mr.group(1), mr.group(2))
+    close()
+    cols = [("Loop", "loop"), ("MHz", "mhz"), ("EARFCN", "earfcn"), ("Band", "band"), ("Gain", "gain"),
+            ("Found", "found"), ("Result", "result"), ("Cell ID", "cell_id"), ("Operator", "operator"),
+            ("RX1/RX2", "rx"), ("decode ms", "decode_ms")]
+    for a in atts:
+        if a["gain_from"] and a["gain"] and a["gain_from"] != a["gain"]:
+            a["gain"] = "%s (%s→%s)" % (a["gain"], a["gain_from"], a["gain"])
+    rows = [{"cat": a["cat"], "vals": [a.get(src, "") for _lbl, src in cols]} for a in atts[-80:][::-1]]
+    return {"label": TOOLBYK["lte"]["label"], "cols": [c[0] for c in cols], "rows": rows}
+
+
 def _pcaps(field):
     """The pcap files the tools have written, newest first, for the dashboard's file list."""
     out = []
@@ -716,17 +823,27 @@ label.opt input{margin:0}.optin{width:62px}.tgtin{flex:1;min-width:150px}
 a.dl{color:#58a6ff;text-decoration:none}a.dl:hover{text-decoration:underline}
 .del{color:#f85149;cursor:pointer;padding:0 4px}
 button.gear{min-width:0;padding:5px 9px;color:#8b949e}button.gear.open{color:#58a6ff;border-color:#58a6ff}
+.card h2{display:flex;align-items:center;gap:8px}.card h2::before{content:"";width:3px;height:13px;background:#2f81f7;border-radius:2px;display:inline-block}
+.toolgroup{margin:0 0 10px}.toolgroup:last-child{margin-bottom:0}
+.toolgroup>.gh{color:#58a6ff;font-size:11px;text-transform:uppercase;letter-spacing:.05em;font-weight:700;margin:0 0 6px}
+.toolgroup .jobrow{margin-bottom:6px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0 0 8px}
+.chip{font-size:12px;color:#adbac7;background:#0d1117;border:1px solid #30363d;border-radius:999px;padding:3px 11px;cursor:pointer;user-select:none}
+.chip:hover{border-color:#8b949e}.chip.on{background:#1f6feb;border-color:#1f6feb;color:#fff}
+.rtab{margin:0 0 14px}.rtab:last-child{margin-bottom:0}
+.rtab .rh{display:flex;align-items:baseline;gap:8px;margin:0 0 5px}.rtab .rh b{font-size:13px;color:#58a6ff}
+td .pill{font-size:11px;padding:1px 7px;border-radius:999px;font-weight:600}
+.pill.sib1{background:#1a3a24;color:#3fb950}.pill.mib{background:#3a331a;color:#d29922}.pill.nothing{background:#21262d;color:#8b949e}.pill.nocell{background:#21262d;color:#6e7681}
 </style></head><body>
 <header><h1>FBS field dashboard</h1><span id=clock class=grey></span>
 <span class=row>DF source: <b id=dfmode></b> <button onclick="ctl('auto')">back to AUTO</button></span>
 <span class=row>spacing <input id=sp size=4 value="0.18"> m</span>
 <span class=row><button id=recbtn onclick="rec()">start recording stats</button></span>
-<span class=row><label class=opt><input type=checkbox id=adv onchange="SHOWADV=this.checked;lastSig='';buildJobs(CUR)">show all tools</label></span>
-<span class=row><button onclick="ctl('stop_all')" style="background:#6e1414;border-color:#f85149">■ STOP ALL</button></span>
+<span class=row style="margin-left:auto"><button onclick="ctl('stop_all')" style="background:#6e1414;border-color:#f85149">■ STOP ALL</button></span>
 </header>
 <div class=wrap>
  <div class=card style="grid-column:1/-1"><h2>Tools</h2><div id=jobs></div>
-   <small>Press ▶ to start a tool, press it again (it turns green ■) to stop, or <b>STOP ALL</b>. The <b>⚙</b> next to a tool opens its target box and options - most of the time you don't need them. Tick <b>show all tools</b> (top) for the full set beyond the three core ones. <b>Only one SDR tool can use the BladeRF at a time</b> (the modem is separate, so it can run alongside one). Radio tools need sudo.</small></div>
+   <small>Press ▶ to start a tool, press it again (it turns green ■) to stop, or <b>STOP ALL</b>. The <b>⚙</b> next to a tool opens its target box and options - most of the time you don't need them. <b>Only one SDR tool can use the BladeRF at a time</b> (the modem is separate, so it can run alongside one). Radio tools need sudo.</small></div>
  <div class=card><h2>Mini PC</h2><div id=sys></div></div>
  <div class=card style="grid-column:1/-1"><h2>Timings &amp; IQ (measured, live)</h2><div id=timings class=grid3>waiting for the DF / LTE tools to run...</div>
    <small>last = the most recent reading; med = median over the recent window. These are measured on this mini PC, not assumptions.</small></div>
@@ -741,8 +858,9 @@ button.gear{min-width:0;padding:5px 9px;color:#8b949e}button.gear.open{color:#58
    <div id=cellnote style="margin-bottom:6px"></div>
    <table><thead><tr><th>EARFCN<th>PCI<th>Operator<th>Cell ID<th>RSRP<th>RSRQ<th>SDR<th></tr></thead><tbody id=cells></tbody></table>
    <small>SDR = decoded by the SDR <b>in this session</b> (a fresh ~/field/lte_cells.csv row). An old decode from a previous run is not counted.</small></div>
- <div class=card style="grid-column:1/-1"><h2>Results - live table per running tool</h2><div id=results></div>
-   <small>The same cells/APs the terminal lists, as a table, for each scan that is running - with the decode time (and RX1/RX2 share for 4G/5G) joined in. Only this session's finds; stop a scan and it keeps its last table until you start it again.</small></div>
+ <div class=card style="grid-column:1/-1"><h2>Results - live table per running tool</h2>
+   <div id=rfilter class=chips></div><div id=results></div>
+   <small>Everything the terminal shows, as a table. For 4G it is <b>one row per frequency it steps through</b> - including empty ones - with the gain it settled on and what it found; use the filter to show only the cells with a MIB, or a MIB and SIB1, etc. Other scans show one row per cell/AP found. Only this session's finds; a stopped scan keeps its last table until you start it again.</small></div>
  <div class=card style="grid-column:1/-1"><h2>Live output - everything the terminal shows</h2>
    <div class=row style="margin-bottom:8px"><div id=logtabs class=jobs style="flex:1;flex-direction:row;flex-wrap:wrap"></div>
      <button onclick="ctl('clear',LOGTAB)">clear this</button><button onclick="ctl('clear')">clear all</button></div>
@@ -752,9 +870,8 @@ button.gear{min-width:0;padding:5px 9px;color:#8b949e}button.gear.open{color:#58
 </div>
 <script>
 const TARGETS={},OPTS={},META={};
-const CORE=['modem','lte'];                                   // shown by default; Direction find is its own panel
 const EXPANDED=new Set();
-let SHOWADV=false,lastSig="",LOGTAB="",CUR=null,lastLog="";
+let lastSig="",LOGTAB="",CUR=null,lastLog="",FILTER="all";
 function toggleOpt(k){EXPANDED.has(k)?EXPANDED.delete(k):EXPANDED.add(k);buildJobs(CUR)}
 function esc(x){return String(x==null?'':x).replace(/"/g,'&quot;')}
 function bar(pct,hot){let c=pct>85?"hot":pct>65?"warm":"";return `<div class=bar><i class="${c}" style="width:${Math.max(0,Math.min(100,pct||0))}%"></i></div>`}
@@ -762,23 +879,25 @@ function setopt(k,o,v){(OPTS[k]=OPTS[k]||{})[o]=v}
 function ctl(action,job,opts){fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({action,job,targets:TARGETS[job]||'',opts:opts||OPTS[job]||{},
     spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(r=>{if(r&&r.msg&&/need|unknown|could not|no blade/i.test(r.msg))alert(r.msg);poll()})}
-function buildJobs(s){if(!s)return;let tools=s.tools||[],h='',grp='';
-  for(const t of tools){META[t.k]=t;let st=s.jobs[t.k]||{},on=st.running;
-    if(!SHOWADV && !CORE.includes(t.k))continue;              // default view: just the core tools
-    let hasopts=t.target||(t.opts&&t.opts.length);
-    let exp=EXPANDED.has(t.k)||t.need_target;                 // required-target tools open so the box shows
-    if(SHOWADV && t.group!==grp){grp=t.group;h+=`<div class=grp>${grp}</div>`}
-    h+=`<div class=jobrow><button style="min-width:150px" class="${on?'on':''}" onclick="ctl('${on?'stop':'start'}','${t.k}')">${on?'■ stop '+t.label:'▶ '+t.label}</button>`;
-    if(hasopts)h+=`<button class="gear${exp?' open':''}" onclick="toggleOpt('${t.k}')" title="options / target">⚙</button>`;
-    if(exp){
-      if(t.target)h+=`<input class=tgtin placeholder="${esc(t.target)}" value="${esc(TARGETS[t.k])}" oninput="TARGETS['${t.k}']=this.value">`;
-      for(const o of (t.opts||[])){let ov=(OPTS[t.k]||{})[o.k];
-        if(o.type==='check')h+=`<label class=opt><input type=checkbox ${ov?'checked':''} onchange="setopt('${t.k}','${o.k}',this.checked)">${o.label}</label>`;
-        else h+=`<input class=optin placeholder="${esc(o.label)}" value="${esc(ov)}" oninput="setopt('${t.k}','${o.k}',this.value)">`}}
-    h+=`<small id=st_${t.k} class=grey></small></div>`}
+function buildJobs(s){if(!s)return;let tools=s.tools||[],order=[],byg={};
+  for(const t of tools){META[t.k]=t;if(!(t.group in byg)){byg[t.group]=[];order.push(t.group)}byg[t.group].push(t)}
+  let h='';
+  for(const g of order){h+=`<div class=toolgroup><div class=gh>${g}</div>`;
+    for(const t of byg[g]){let st=s.jobs[t.k]||{},on=st.running;
+      let hasopts=t.target||(t.opts&&t.opts.length);
+      let exp=EXPANDED.has(t.k)||t.need_target;                // required-target tools open so the box shows
+      h+=`<div class=jobrow><button style="min-width:160px" class="${on?'on':''}" onclick="ctl('${on?'stop':'start'}','${t.k}')">${on?'■ stop '+t.label:'▶ '+t.label}</button>`;
+      if(hasopts)h+=`<button class="gear${exp?' open':''}" onclick="toggleOpt('${t.k}')" title="options / target">⚙</button>`;
+      if(exp){
+        if(t.target)h+=`<input class=tgtin placeholder="${esc(t.target)}" value="${esc(TARGETS[t.k])}" oninput="TARGETS['${t.k}']=this.value">`;
+        for(const o of (t.opts||[])){let ov=(OPTS[t.k]||{})[o.k];
+          if(o.type==='check')h+=`<label class=opt><input type=checkbox ${ov?'checked':''} onchange="setopt('${t.k}','${o.k}',this.checked)">${o.label}</label>`;
+          else h+=`<input class=optin placeholder="${esc(o.label)}" value="${esc(ov)}" oninput="setopt('${t.k}','${o.k}',this.value)">`}}
+      h+=`<small id=st_${t.k} class=grey></small></div>`}
+    h+=`</div>`}
   document.getElementById('jobs').innerHTML=h||'<small class=grey>loading tools…</small>'}
 function renderJobs(s){let tools=s.tools||[];
-  let sig=(SHOWADV?'A':'')+tools.map(t=>t.k+(s.jobs[t.k]&&s.jobs[t.k].running?'1':'0')).join('');
+  let sig=tools.map(t=>t.k+(s.jobs[t.k]&&s.jobs[t.k].running?'1':'0')).join('');
   if(sig!==lastSig){lastSig=sig;buildJobs(s)}
   for(const t of tools){let st=s.jobs[t.k]||{},el=document.getElementById('st_'+t.k);
     if(el)el.textContent=st.running?`${st.uptime}s${st.cpu!=null?' · '+st.cpu+'%':''}`:''}}
@@ -791,6 +910,26 @@ function pcapDel(n){if(confirm('Delete '+n+'?'))fetch('/api/pcap_delete',{method
 function rec(){fetch('/api/record',{method:'POST'}).then(r=>r.json()).then(poll)}
 function dial(deg){let w=31,i=Math.max(0,Math.min(w-1,Math.round((deg+90)/180*(w-1))));return '['+'-'.repeat(i)+'|'+'-'.repeat(w-1-i)+']'}
 function st(l,v){return `<div class=stat><span>${l}</span><span>${v}</span></div>`}
+const RCATS=[['all','All'],['sib1','MIB+SIB1'],['mib','MIB only'],['nothing','nothing'],['nocell','no cell']];
+function setFilter(f){FILTER=f;renderResults(CUR)}
+function cell(v){return (v===''||v==null)?'<span class=grey>-</span>':v}
+function renderResults(s){if(!s)return;let at=s.attempts||{},rs=s.results||{},rh='';
+ // the per-frequency filter only applies to the 4G attempts table
+ document.getElementById('rfilter').innerHTML = at.lte
+   ? RCATS.map(c=>`<span class="chip${FILTER===c[0]?' on':''}" onclick="setFilter('${c[0]}')">${c[1]}</span>`).join('') : '';
+ if(at.lte){let tb=at.lte,ri=tb.cols.indexOf('Result'),run=s.jobs.lte&&s.jobs.lte.running;
+   let rows=tb.rows.filter(r=>FILTER==='all'||r.cat===FILTER);
+   rh+=`<div class=rtab><div class=rh><b>${tb.label}</b><small class=grey>${rows.length} of ${tb.rows.length} freq${run?' · running':' · stopped'}</small></div>`;
+   if(!rows.length)rh+=`<small class=grey>nothing matches this filter yet</small>`;
+   else rh+=`<div style="overflow:auto"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`</tr></thead><tbody>`+
+     rows.map(r=>`<tr>`+r.vals.map((v,i)=>i===ri?`<td><span class="pill ${r.cat}">${v}</span>`:`<td>${cell(v)}`).join('')+`</tr>`).join('')+`</tbody></table></div>`;
+   rh+=`</div>`}
+ for(const k in rs){if(k==='lte')continue;let tb=rs[k],run=s.jobs[k]&&s.jobs[k].running;
+   rh+=`<div class=rtab><div class=rh><b>${tb.label}</b><small class=grey>${tb.rows.length} row(s)${run?' · running':' · stopped'}</small></div>`;
+   if(!tb.rows||!tb.rows.length){rh+=`<small class=grey>${tb.note||'no cells/APs decoded yet'}</small></div>`;continue}
+   rh+=`<div style="overflow:auto"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`</tr></thead><tbody>`+
+     tb.rows.map(r=>`<tr>`+r.map(v=>`<td>${cell(v)}`).join('')+`</tr>`).join('')+`</tbody></table></div></div>`}
+ document.getElementById('results').innerHTML=rh||'<small class=grey>start a scan (LTE 4G / 5G NR / GSM 2G / Wi-Fi) to see its results table here</small>';}
 function renderTimings(t){t=t||{};let d=t.df,s=t.stability,dec=t.decode||{},cards='';
  if(d){cards+=`<div class=tcard><h3>Direction find — per reading</h3>`+
    st('capture IQ (both ch)',`${d.capture_last} ms <small class=grey>med ${d.capture_med}</small>`)+
@@ -859,13 +998,7 @@ function load(s){if(!s||!s.sys){return}
  let note=document.getElementById('cellnote');
  if(note)note.innerHTML=s.modem_on?`<span class=green>modem running</span> · updated ${s.cells_age!=null?s.cells_age+'s ago':'-'}`
    :`<span class=yellow>modem not running</span> - these cells are the last scan${s.cells_age!=null?' ('+s.cells_age+'s ago)':''}; start Modem scan for live cells`;
- let rs=s.results||{},rh='';
- for(const k in rs){let tb=rs[k];
-   rh+=`<div style="margin:10px 0 3px"><b>${tb.label}</b> <small class=grey>${tb.rows.length} row(s)${s.jobs[k]&&s.jobs[k].running?' · running':' · stopped'}</small></div>`;
-   if(!tb.rows||!tb.rows.length){rh+=`<small class=grey>${tb.note||'no cells/APs decoded yet'}</small>`;continue}
-   rh+=`<div style="overflow:auto"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`</tr></thead><tbody>`+
-     tb.rows.map(r=>`<tr>`+r.map(v=>`<td>${v===''||v==null?'<span class=grey>-</span>':v}`).join('')+`</tr>`).join('')+`</tbody></table></div>`}
- document.getElementById('results').innerHTML=rh||'<small class=grey>start a scan (LTE 4G / 5G NR / GSM 2G / Wi-Fi) to see its results table here</small>';
+ renderResults(s);
  let logs=s.logs||{},tabs=Object.keys(logs);
  if(!tabs.includes(LOGTAB))LOGTAB=tabs[0]||'';
  document.getElementById('logtabs').innerHTML=tabs.map(t=>`<button class="${t===LOGTAB?'on':''}" onclick="LOGTAB='${t}';lastLog='';poll()">${META[t]?META[t].label:t}</button>`).join('')||'<small class=grey>start a tool to see its full live output here</small>';
