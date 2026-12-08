@@ -509,7 +509,12 @@ def build_state(sup):
     blade_keys = [t["k"] for t in TOOLS if t.get("sdr")] + ["df"]
     blade_busy = any(jobs.get(k, {}).get("running") for k in blade_keys)
     sdr_cpu = sum(jobs[k]["cpu"] for k in blade_keys if jobs.get(k, {}).get("cpu") is not None)
-    sys_stats = {"cpu": cpu_percent(), "cores": os.cpu_count(),
+    cores = os.cpu_count() or 1
+    wp = cpu_percent()                                  # whole-PC 0-100 (matches top's %Cpu(s) header)
+    sys_stats = {"cpu": wp, "cores": cores,
+                 # top-style total: busy summed across every core, so it can read up to cores*100 like top's
+                 # per-process %CPU (a scan pinning ~3 cores shows ~300%).
+                 "cpu_total": round(wp * cores) if wp is not None else None,
                  "load": round(os.getloadavg()[0], 2) if hasattr(os, "getloadavg") else None,
                  "temp": cpu_temp(), "blade_busy": blade_busy,
                  "sdr_cpu": round(sdr_cpu, 1) if blade_busy else None}
@@ -1285,8 +1290,9 @@ function load(s){if(!s||!s.sys){return}
  document.getElementById('recbtn').className=s.recording?'on':'';
  renderJobs(s);
  let sy=s.sys,h='';
- h+=`<div class=stat><span>CPU <small class=grey>whole PC${sy.cores?', '+sy.cores+' cores':''}</small></span><span>${sy.cpu!=null?sy.cpu+'%':'-'}</span></div>`+bar(sy.cpu);
- if(sy.blade_busy)h+=`<div class=stat><span>&nbsp;&nbsp;of which SDR/blade</span><span>${sy.sdr_cpu!=null?sy.sdr_cpu+'%':'-'}</span></div>`+bar(sy.sdr_cpu);
+ h+=`<div class=stat><span>CPU <small class=grey>all ${sy.cores||'?'} cores, like top</small></span><span>${sy.cpu_total!=null?sy.cpu_total+'%':'-'}</span></div>`+bar(sy.cpu);
+ h+=`<div class=stat><span>&nbsp;&nbsp;<small class=grey>whole PC (of 100%)</small></span><span>${sy.cpu!=null?sy.cpu+'%':'-'}</span></div>`;
+ if(sy.blade_busy)h+=`<div class=stat><span>&nbsp;&nbsp;of which SDR/blade</span><span>${sy.sdr_cpu!=null?sy.sdr_cpu+'%':'-'}</span></div>`+bar(sy.sdr_cpu!=null?sy.sdr_cpu/(sy.cores||1):null);
  let mp=sy.mem_total?100*sy.mem_used/sy.mem_total:0;
  h+=`<div class=stat><span>Memory</span><span>${sy.mem_used||'-'} / ${sy.mem_total||'-'} MB</span></div>`+bar(mp);
  h+=`<div class=stat><span>Load (1m)</span><span>${sy.load!=null?sy.load:'-'}</span></div>`;
