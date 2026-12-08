@@ -737,6 +737,21 @@ def _finish(atts, cols, label):
     return {"label": label, "cols": [c[0] for c in cols], "rows": rows}
 
 
+# Each run the dashboard launches is marked in the tool's log with a "=== <utc>  start: ... ===" line
+# (see Supervisor.start). The attempts tables must show only the newest run, or they mix in carriers and
+# decodes from previous runs and stop matching the live terminal. _this_run() cuts the tail at the last marker.
+_RE_RUNSTART = re.compile(r"===\s.*\bstart:\s")
+
+
+def _this_run(lines):
+    lines = list(lines)
+    cut = 0
+    for i, ln in enumerate(lines):
+        if _RE_RUNSTART.search(ln):
+            cut = i + 1
+    return lines[cut:]
+
+
 # ---- LTE 4G: one row per EARFCN carrier ----
 _RE_CAR = re.compile(r"==\s*([\d.]+)\s*MHz\s+EARFCN\s+(\d+)\s+band\s+(\S+)")
 _RE_AUTOGAIN = re.compile(r"auto gain:\s*(?:RX1 )?(\d+)\s*->\s*(\d+)\s*dB")
@@ -781,7 +796,7 @@ def _lte_attempts(sup):
             a["cat"], a["result"], a["found"] = "empty", "no cell", "none"
         cur[0] = None
 
-    for line in DB.tail(path, 1200):
+    for line in _this_run(DB.tail(path, 1200)):
         line = _ANSI.sub("", line)
         mp = _RE_PASS.search(line)
         if mp:
@@ -860,7 +875,7 @@ def _nr_attempts(sup):
         atts.append(cur[0])
         return cur[0]
 
-    for line in DB.tail(path, 1500):
+    for line in _this_run(DB.tail(path, 1500)):
         line = _ANSI.sub("", line)
         mp = _RE_PASS.search(line)
         if mp:
@@ -934,7 +949,7 @@ def _gsm_attempts(sup):
             atts.append(a)
         return a
 
-    for line in DB.tail(path, 1500):
+    for line in _this_run(DB.tail(path, 1500)):
         line = _ANSI.sub("", line)
         mk = _RE_GSM_CHK.search(line)
         if mk:
@@ -978,7 +993,7 @@ def _wifi_attempts(sup):
     if not ok:
         return None
     atts, cur = [], [None]
-    for line in DB.tail(path, 1500):
+    for line in _this_run(DB.tail(path, 1500)):
         line = _ANSI.sub("", line)
         mk = _RE_WIFI_CH.search(line)
         if mk:
