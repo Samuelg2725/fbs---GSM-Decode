@@ -827,8 +827,11 @@ def _lte_attempts(sup):
         mt = _RE_TIMING.search(line)
         if mt:
             cat, label = _cat_of(mt.group(3))
-            a["pcis"].setdefault(int(mt.group(1)), {}).update(
-                {"cat": cat, "label": label, "ms": round(float(mt.group(2)))})
+            p = a["pcis"].setdefault(int(mt.group(1)), {"cat": "none", "label": "nothing", "ms": ""})
+            # Interference cancellation re-decodes an already-decoded PCI looking for a second cell and
+            # prints "-> nothing"; never let that (or any weaker retry) downgrade a PCI's best result.
+            if _CAT_RANK[cat] >= _CAT_RANK.get(p.get("cat", "none"), 0):
+                p["cat"], p["label"], p["ms"] = cat, label, round(float(mt.group(2)))
         md = _RE_DECODED.search(line)
         if md:
             p = a["pcis"].setdefault(int(md.group(1)), {"cat": "ok", "label": "MIB+SIB1", "ms": ""})
@@ -974,6 +977,8 @@ def _gsm_attempts(sup):
         msig = _RE_GSM_SIG.search(line)
         if msig:
             a = row(msig.group(1))
+            if a["cat"] == "ok":            # a later pass with no signal must not wipe an earlier decode
+                continue
             if "no GSM signal" in msig.group(2):
                 a["cat"], a["result"] = "empty", "no signal"
             else:
