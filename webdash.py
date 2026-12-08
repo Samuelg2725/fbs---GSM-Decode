@@ -243,6 +243,22 @@ def _targets_to_flags(name, targets):
         if arfcns:
             out += ["--arfcn"] + arfcns
         return out
+    if name == "mixed":
+        # Compare 2G+4G: a box that mixes specific 4G carriers and specific 2G channels, both swept every loop.
+        #   6300 6400     -> --earfcn 6300 6400   (4G carriers)
+        #   g13 a975      -> --arfcn 13 975        (2G channels; the g/a prefix marks 2G)
+        earfcns, arfcns = [], []
+        for t in toks:
+            if t and t[0] in "gGaA" and t[1:].isdigit():
+                arfcns.append(t[1:])
+            elif t.isdigit():
+                earfcns.append(t)
+        out = []
+        if earfcns:
+            out += ["--earfcn"] + earfcns
+        if arfcns:
+            out += ["--arfcn"] + arfcns
+        return out
     if name == "earfcn":
         return ["--earfcn"] + toks                          # compare 4G/both: specific LTE carriers to sweep
     if name == "arfcn":
@@ -307,9 +323,9 @@ TOOLS = [
  {"k": "compare_gsm", "label": "Compare 2G (modem+SDR)", "group": "Modem + SDR together", "family": "arfcn",
   "base": ["compare_scan.py", "--rat", "gsm", "--loop"], "cont": True, "sdr": True,
   "target": "ARFCNs e.g. 13 22 975  -  blank = what the modem heard, else band 900", "opts": []},
- {"k": "compare_both", "label": "Compare 2G+4G (modem+SDR)", "group": "Modem + SDR together", "family": "earfcn",
+ {"k": "compare_both", "label": "Compare 2G+4G (modem+SDR)", "group": "Modem + SDR together", "family": "mixed",
   "base": ["compare_scan.py", "--rat", "both", "--loop"], "cont": True, "sdr": True,
-  "target": "LTE EARFCNs  -  blank = UK list; the 2G side sweeps what the modem heard / band 900",
+  "target": "mix 4G + 2G, e.g. 6300 6400 g13 g975  -  blank = UK 4G list + what the modem heard on 2G",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
  {"k": "sync", "label": "Sync check (same cell)", "group": "Modem + SDR together", "family": "synctgt",
   "base": ["sync_check.py"], "cont": False, "sdr": True, "need_target": True,
