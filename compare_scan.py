@@ -1,23 +1,26 @@
 #!/usr/bin/env python3
 """Side-by-side test: the CALYX modem and the SDR scan at the same time, then one table compares them.
 
-  sudo python3 compare_scan.py
-  sudo python3 compare_scan.py --dual                        # SDR with both antennas (any lte_decode option
-                                                             # given here is passed on to it)
-  sudo python3 compare_scan.py --earfcn 6300 6400 1617      # only these carriers
+  sudo python3 compare_scan.py                               # 4G (LTE): modem vs SDR
+  sudo python3 compare_scan.py --rat gsm                     # 2G (GSM): modem vs SDR
+  sudo python3 compare_scan.py --rat both                    # 2G and 4G in one run
+  sudo python3 compare_scan.py --dual                        # SDR with both antennas (LTE part)
+  sudo python3 compare_scan.py --earfcn 6300 6400 1617       # only these LTE carriers
+  sudo python3 compare_scan.py --rat gsm --arfcn 13 22 975   # only these GSM ARFCNs
 
 What it does:
-  1. The modem does one full scan first (AT^NETSCAN, all LTE bands, ~20 s), so its carriers are known.
-  2. The SDR (lte_decode.py) then goes once through every carrier, blind (no PCI list - it finds every cell on
-     each carrier itself): all UK LTE carriers (lte_decode.py --uk) plus any other EARFCN the modem has
-     reported. Its output is shown as it runs.
-  3. Meanwhile the modem keeps scanning over and over (plus its neighbour list), collecting every cell it hears.
-  4. When the SDR has finished: one table of every cell either of them found, with both Cell IDs:
+  1. The modem does one full scan first (AT^NETSCAN, ~20 s) of the chosen radio(s), so its cells are known.
+  2. The SDR then goes once through every carrier/channel, blind (it finds the cells itself): lte_decode.py for
+     4G, gsm_arfcn_fast.py for 2G. For --rat both it does the 4G sweep, then the 2G sweep. Output is shown live.
+  3. Meanwhile the modem keeps scanning over and over, collecting every cell it hears.
+  4. When the SDR has finished: a table (one per radio) of every cell either of them found, with both Cell IDs:
        both        - both decoded it (Cell IDs compared)
+       different ID- both saw it on the same carrier/PCI but disagree on the Cell ID (worth a look)
        modem only  - the modem decoded it, the SDR did not
        SDR only    - the SDR decoded it, the modem never listed it
      Only results from THIS run count (the SDR writes to its own CSV for the run).
-Results: ~/field/compare_<time>.csv. Ctrl+C stops the SDR early and still prints the comparison.
+Results: ~/field/compare_<time>.csv (4G) and ~/field/compare_<time>_gsm.csv (2G). Ctrl+C stops the SDR early
+and still prints the comparison.
 """
 import argparse
 import csv
@@ -33,6 +36,8 @@ import common as C                                   # noqa: E402
 import modem_scan as M                               # noqa: E402
 from modem_probe import open_port, command          # noqa: E402
 
+_MODEM_RAT = {"lte": "lte", "gsm": "gsm", "both": "all"}   # our --rat -> the modem's RAT selector
+
 
 def uk_earfcns():
     """The UK LTE carrier list from lte_decode.py (read from its source: importing it needs the srsRAN folder)."""
@@ -44,12 +49,12 @@ def uk_earfcns():
 
 
 class Modem(threading.Thread):
-    """Keeps scanning in the background; .cells and .neigh collect everything heard."""
+    """Keeps scanning in the background; .cells (LTE), .gsm (GSM) and .neigh (LTE neighbours) collect everything."""
 
-    def __init__(self, port, timeout):
+    def __init__(self, port, timeout, rat="lte"):
         super().__init__(daemon=True)
-        self.port, self.timeout = port, timeout
-        self.cells, self.neigh, self.scans = {}, {}, 0
+        self.port, self.timeout, self.rat = port, timeout, rat
+        self.cells, self.gsm, self.neigh, self.scans = {}, {}, {}, 0
         self.stop, self.lock = threading.Event(), threading.Lock()
         self.first = threading.Event()
 
@@ -60,18 +65,24 @@ class Modem(threading.Thread):
             if "+CFUN: 1" not in command(fd, "AT+CFUN?", 3):
                 command(fd, "AT+CFUN=1", 15)
                 time.sleep(3)
+            mrat = M.RAT[_MODEM_RAT[self.rat]]
             while not self.stop.is_set():
-                cells = M.parse(M.scan(fd, M.RAT["lte"], None, self.timeout, quiet=True))
-                neigh = M.neighbours(fd)
+                cells = M.parse(M.scan(fd, mrat, None, self.timeout, quiet=True))
+                neigh = M.neighbours(fd) if self.rat in ("lte", "both") else []
                 M.save(cells)
                 with self.lock:
                     for c in cells:
-                        key = (c["freq"], c["pci"])
-                        old = self.cells.get(key)
+                        if c["rat"] == "LTE":
+                            key, d = (c["freq"], c["pci"]), self.cells
+                        elif c["rat"] == "GSM":
+                            key, d = c["freq"], self.gsm        # one best cell per ARFCN
+                        else:
+                            continue
+                        old = d.get(key)
                         if old is None or c["level"] > old["level"]:
                             c["times"] = (old or {}).get("times", 0)
-                            self.cells[key] = c
-                        self.cells[key]["times"] = self.cells[key].get("times", 0) + 1
+                            d[key] = c
+                        d[key]["times"] = d[key].get("times", 0) + 1
                     for n in neigh:
                         key = (n["freq"], n["pci"])
                         if key not in self.neigh or n["rsrp"] > self.neigh[key]["rsrp"]:
@@ -84,7 +95,7 @@ class Modem(threading.Thread):
 
 
 def sdr_rows(path):
-    """(earfcn, pci) -> SDR row for this run (decoded wins over not decoded)."""
+    """(earfcn, pci) -> SDR LTE row for this run (decoded wins over not decoded)."""
     out = {}
     if not os.path.exists(path):
         return out
@@ -99,7 +110,39 @@ def sdr_rows(path):
     return out
 
 
-def compare(modem, sdr_csv, out_csv, secs):
+def sdr_gsm_rows(path):
+    """arfcn -> SDR GSM row for this run (a decoded Cell ID wins)."""
+    out = {}
+    if not os.path.exists(path):
+        return out
+    with open(path) as fh:
+        for r in csv.DictReader(fh):
+            try:
+                arfcn = int(r["arfcn"])
+            except (ValueError, KeyError, TypeError):
+                continue
+            if arfcn not in out or (r.get("cell_id") and not out[arfcn].get("cell_id")):
+                out[arfcn] = r
+    return out
+
+
+def run_sdr(script, target_flags, csv_path, extra):
+    """Run one SDR scanner once, writing its CSV. Runs as the normal user when we were started with sudo."""
+    cmd = [sys.executable, os.path.join(HERE, script)] + target_flags + ["--csv", csv_path] + extra
+    user = os.environ.get("SUDO_USER")
+    if user and user != "root":
+        cmd = ["sudo", "-u", user, "env", "LD_LIBRARY_PATH=/usr/local/lib"] + cmd
+    print("  " + " ".join(cmd), flush=True)
+    try:
+        subprocess.run(cmd, env=dict(os.environ, LD_LIBRARY_PATH="/usr/local/lib"))
+        return True
+    except KeyboardInterrupt:
+        print("")
+        C.warn("SDR stopped early - comparing what it did so far")
+        return False
+
+
+def compare_lte(modem, sdr_csv, out_csv, secs):
     with modem.lock:
         cells, neigh, scans = dict(modem.cells), dict(modem.neigh), modem.scans
     sdr = sdr_rows(sdr_csv)
@@ -134,7 +177,7 @@ def compare(modem, sdr_csv, out_csv, secs):
         t.add([key[0], key[1], C.op_cell(op), mid if mid else "-", sid if sid else "-",
                "%g" % rsrp if rsrp is not None else "-", (note, colour)])
         rows.append([key[0], key[1], op, mid or "", sid or "", "" if rsrp is None else rsrp, note])
-    C.heading("Modem vs SDR - same %.0f minutes, %d modem scans" % (secs / 60, scans))
+    C.heading("4G: modem vs SDR - same %.0f minutes, %d modem scans" % (secs / 60, scans))
     t.show("Every LTE cell found by either")
     C.info("  ".join("%s: %d" % (k, v) for k, v in count.items() if v))
     C.info("modem only = what the SDR still misses.  SDR only = cells the modem's scan never listed "
@@ -147,24 +190,72 @@ def compare(modem, sdr_csv, out_csv, secs):
     C.info("saved %s" % out_csv)
 
 
+def compare_gsm(modem, sdr_csv, out_csv, secs):
+    with modem.lock:
+        cells, scans = dict(modem.gsm), modem.scans
+    sdr = sdr_gsm_rows(sdr_csv)
+    keys = sorted(set(cells) | set(sdr))
+    t = C.Table(["ARFCN", "Operator", "Modem Cell ID", "SDR Cell ID", "LAC", "Modem RSSI", "Result"],
+                align={k: "right" for k in ("ARFCN", "Modem Cell ID", "SDR Cell ID", "LAC", "Modem RSSI")})
+    count = {"both": 0, "modem only": 0, "SDR only": 0, "different ID": 0, "neither decoded": 0}
+    rows = []
+    for arfcn in keys:
+        m, s = cells.get(arfcn), sdr.get(arfcn)
+        mid = m.get("cell_id") if m else None
+        sid = int(s["cell_id"]) if s and s.get("cell_id") else None
+        op = M.operator(m["plmn"]) if m else (s.get("operator") if s and s.get("operator") else "-")
+        lac = (m.get("tac") if m else None)
+        if lac is None and s and s.get("lac"):
+            lac = s["lac"]
+        rssi = m["level"] if m else None
+        if mid and sid:
+            res = ("both" if mid == sid else "different ID")
+        elif mid:
+            res = "modem only"
+        elif sid:
+            res = "SDR only"
+        else:
+            res = "neither decoded"
+        count[res] += 1
+        colour = {"both": "green", "modem only": "red", "SDR only": "cyan", "different ID": "yellow"}.get(res, "grey")
+        t.add([arfcn, C.op_cell(op), mid if mid else "-", sid if sid else "-", lac if lac is not None else "-",
+               "%g" % rssi if rssi is not None else "-", (res, colour)])
+        rows.append([arfcn, op, mid or "", sid or "", lac if lac is not None else "", "" if rssi is None else rssi,
+                     res])
+    C.heading("2G: modem vs SDR - same %.0f minutes, %d modem scans" % (secs / 60, scans))
+    t.show("Every GSM cell found by either")
+    C.info("  ".join("%s: %d" % (k, v) for k, v in count.items() if v))
+    with open(out_csv, "w") as fh:
+        w = csv.writer(fh)
+        w.writerow(["arfcn", "operator", "modem_cell_id", "sdr_cell_id", "lac", "modem_rssi", "result"])
+        w.writerows(rows)
+    M.give_back(out_csv)
+    C.info("saved %s" % out_csv)
+
+
 def main():
     ap = argparse.ArgumentParser(description="Modem and SDR scan at the same time, then compare.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    ap.add_argument("--rat", choices=["lte", "gsm", "both"], default="lte",
+                    help="which radio(s) to compare: lte (4G, default), gsm (2G), or both")
     ap.add_argument("--port", help="modem AT port (default: find it)")
-    ap.add_argument("--earfcn", type=int, nargs="+", help="SDR carriers (default: UK list + the modem's)")
+    ap.add_argument("--earfcn", type=int, nargs="+", help="SDR LTE carriers (default: UK list + the modem's)")
+    ap.add_argument("--arfcn", type=int, nargs="+", help="SDR GSM channels (default: band 900)")
     ap.add_argument("--sdr-args", default="", help="extra lte_decode.py options, e.g. '--dual --retries 4'")
     ap.add_argument("--timeout", type=float, default=600, help="seconds per modem scan (default 600)")
     args, passthrough = ap.parse_known_args()
-    sdr_extra = passthrough + args.sdr_args.split()   # any lte_decode.py option, e.g. --dual, goes straight through
+    sdr_extra = passthrough + args.sdr_args.split()   # any lte_decode.py option, e.g. --dual, goes to the 4G SDR
     if os.geteuid() != 0:
         sys.exit("Run with sudo (the modem port needs it); the SDR part runs as your normal user.")
     os.makedirs(M.FIELD, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
-    sdr_csv = os.path.join(M.FIELD, "compare_%s_sdr.csv" % stamp)
-    out_csv = os.path.join(M.FIELD, "compare_%s.csv" % stamp)
+    lte_sdr_csv = os.path.join(M.FIELD, "compare_%s_sdr.csv" % stamp)
+    gsm_sdr_csv = os.path.join(M.FIELD, "compare_%s_gsm_sdr.csv" % stamp)
+    lte_out = os.path.join(M.FIELD, "compare_%s.csv" % stamp)
+    gsm_out = os.path.join(M.FIELD, "compare_%s_gsm.csv" % stamp)
     port = M.find_port(args.port)
     t0 = time.time()
-    modem = Modem(port, args.timeout)
+    modem = Modem(port, args.timeout, rat=args.rat)
     modem.start()
     C.info("modem on %s: first full scan (about 20 s)..." % port)
     try:
@@ -177,34 +268,46 @@ def main():
         return 1
     C.clear_status()
     with modem.lock:
-        seen = sorted(modem.cells)
-    C.info("modem heard %d cells: %s" % (len(seen), " ".join("%d:%d" % k for k in seen) or "-"))
-    earfcns = args.earfcn
-    if not earfcns:
-        old = set()
-        if os.path.exists(M.OUT_CSV):
-            with open(M.OUT_CSV) as fh:
-                for r in csv.DictReader(fh):
-                    if r.get("rat") == "LTE":
-                        try:
-                            old.add(int(r["freq"]))
-                        except (ValueError, TypeError):
-                            pass
-        earfcns = sorted(set(uk_earfcns()) | {k[0] for k in seen} | old)
-    cmd = [sys.executable, os.path.join(HERE, "lte_decode.py"), "--earfcn"] + [str(e) for e in earfcns] + \
-          ["--csv", sdr_csv] + sdr_extra
-    user = os.environ.get("SUDO_USER")
-    if user and user != "root":
-        cmd = ["sudo", "-u", user, "env", "LD_LIBRARY_PATH=/usr/local/lib"] + cmd
-    C.heading("SDR: one pass through %d carriers (the modem keeps scanning meanwhile)" % len(earfcns))
-    print("  " + " ".join(cmd[cmd.index(sys.executable):]), flush=True)
-    try:
-        subprocess.run(cmd, env=dict(os.environ, LD_LIBRARY_PATH="/usr/local/lib"))
-    except KeyboardInterrupt:
-        print("")
-        C.warn("SDR stopped early - comparing what it did so far")
+        seen_lte, seen_gsm = sorted(modem.cells), sorted(modem.gsm)
+    if args.rat in ("lte", "both"):
+        C.info("modem heard %d LTE cells: %s" % (len(seen_lte), " ".join("%d:%d" % k for k in seen_lte) or "-"))
+    if args.rat in ("gsm", "both"):
+        C.info("modem heard %d GSM cells: %s" % (len(seen_gsm), " ".join("%d" % a for a in seen_gsm) or "-"))
+
+    # ---- the 4G SDR sweep ----
+    if args.rat in ("lte", "both"):
+        earfcns = args.earfcn
+        if not earfcns:
+            old = set()
+            if os.path.exists(M.OUT_CSV):
+                with open(M.OUT_CSV) as fh:
+                    for r in csv.DictReader(fh):
+                        if r.get("rat") == "LTE":
+                            try:
+                                old.add(int(r["freq"]))
+                            except (ValueError, TypeError):
+                                pass
+            earfcns = sorted(set(uk_earfcns()) | {k[0] for k in seen_lte} | old)
+        C.heading("SDR 4G: one pass through %d carriers (the modem keeps scanning meanwhile)" % len(earfcns))
+        run_sdr("lte_decode.py", ["--earfcn"] + [str(e) for e in earfcns], lte_sdr_csv, sdr_extra)
+
+    # ---- the 2G SDR sweep (single antenna; lte-only flags do not apply) ----
+    if args.rat in ("gsm", "both"):
+        if args.arfcn:
+            gsm_tgt = ["--arfcn"] + [str(a) for a in args.arfcn]
+        elif seen_gsm:
+            gsm_tgt = ["--arfcn"] + [str(a) for a in seen_gsm]
+        else:
+            gsm_tgt = ["--band", "900"]
+        C.heading("SDR 2G: one pass through %s" % ("ARFCNs " + " ".join(gsm_tgt[1:]) if gsm_tgt[0] == "--arfcn"
+                                                   else "band 900"))
+        run_sdr("gsm_arfcn_fast.py", gsm_tgt + ["--passes", "1"], gsm_sdr_csv, [])
+
     modem.stop.set()
-    compare(modem, sdr_csv, out_csv, time.time() - t0)
+    if args.rat in ("lte", "both"):
+        compare_lte(modem, lte_sdr_csv, lte_out, time.time() - t0)
+    if args.rat in ("gsm", "both"):
+        compare_gsm(modem, gsm_sdr_csv, gsm_out, time.time() - t0)
     return 0
 
 

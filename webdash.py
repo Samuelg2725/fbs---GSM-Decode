@@ -217,7 +217,9 @@ def _targets_to_flags(name, targets):
     if name == "cells":
         return ["--cells"] + toks                          # EARFCN:PCI,PCI tokens, passed through
     if name == "earfcn":
-        return ["--earfcn"] + toks                          # compare: specific LTE carriers to sweep
+        return ["--earfcn"] + toks                          # compare 4G/both: specific LTE carriers to sweep
+    if name == "arfcn":
+        return ["--arfcn"] + toks                           # compare 2G: specific GSM channels to sweep
     return []
 
 
@@ -271,9 +273,16 @@ TOOLS = [
   "opts": [{"k": "band5", "label": "5 GHz", "type": "check", "flag": "--band", "value": "5"},
            {"k": "bssid", "label": "BSSID", "type": "text", "flag": "--bssid"}]},
  # ---- modem + SDR together ----------------------------------------------------------------------------------
- {"k": "compare", "label": "Compare (modem+SDR)", "group": "Modem + SDR together", "family": "earfcn",
-  "base": ["compare_scan.py"], "cont": True, "sdr": True,
-  "target": "EARFCNs e.g. 6300 6400  -  blank = UK list + whatever the modem heard",
+ {"k": "compare", "label": "Compare 4G (modem+SDR)", "group": "Modem + SDR together", "family": "earfcn",
+  "base": ["compare_scan.py", "--rat", "lte"], "cont": True, "sdr": True,
+  "target": "EARFCNs e.g. 6300 6400  -  blank = UK list + what the modem heard",
+  "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
+ {"k": "compare_gsm", "label": "Compare 2G (modem+SDR)", "group": "Modem + SDR together", "family": "arfcn",
+  "base": ["compare_scan.py", "--rat", "gsm"], "cont": True, "sdr": True,
+  "target": "ARFCNs e.g. 13 22 975  -  blank = what the modem heard, else band 900", "opts": []},
+ {"k": "compare_both", "label": "Compare 2G+4G (modem+SDR)", "group": "Modem + SDR together", "family": "earfcn",
+  "base": ["compare_scan.py", "--rat", "both"], "cont": True, "sdr": True,
+  "target": "LTE EARFCNs  -  blank = UK list; the 2G side sweeps what the modem heard / band 900",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
  {"k": "sync", "label": "Sync check (same cell)", "group": "Modem + SDR together", "family": "cells",
   "base": ["sync_check.py"], "cont": False, "sdr": True, "need_target": True,
