@@ -1132,6 +1132,104 @@ def _lte_track_attempts(sup):
     return _finish(atts, cols, label)
 
 
+# ---- GSM track cell (camp on one ARFCN): the cell(s) on it, with the live decode-rate stats ----
+_RE_GTRK_HEAD = re.compile(r"Tracking ARFCN (\d+) \(([\d.]+) MHz\)")
+_RE_GTRK_CELL = re.compile(r"(?:([\d.]+)s\s+)?ARFCN\s+(\d+)\s+([\d.]+) MHz\s+Cell ID\s+(\d+)\s+LAC\s+(\d+)"
+                           r"\s+(\S+)\s+(\d{3})-(\d{2,3})\s+power\s+(\S+)")
+_RE_GTRK_STATS = re.compile(r"(\d+) decoded, (\d+) missed \(([\d.]+)% caught\), longest gap ([\d.]+) s, restarts (\d+)")
+
+
+def _gsm_track_attempts(sup):
+    ok, path = _running_or_recent(sup, "gsm_track")
+    if not ok:
+        return None
+    arfcn, mhz, stats = ["", ""], [""], [""]
+    by = {}
+    for line in _this_run(DB.tail(path, 1500)):
+        line = _ANSI.sub("", line)
+        mh = _RE_GTRK_HEAD.search(line)
+        if mh:
+            arfcn[0], mhz[0] = mh.group(1), mh.group(2)
+            continue
+        ms = _RE_GTRK_STATS.search(line)
+        if ms:
+            stats[0] = "%s decoded, %s missed, %s%% caught, longest gap %ss, %s restart(s)" % (
+                ms.group(1), ms.group(2), ms.group(3), ms.group(4), ms.group(5))
+        mc = _RE_GTRK_CELL.search(line)
+        if mc:
+            cid = mc.group(4)
+            a = by.get(cid)
+            if a is None:
+                a = by[cid] = {"arfcn": mc.group(2), "mhz": mc.group(3), "cell_id": cid, "lac": mc.group(5),
+                               "operator": "%s %s-%s" % (mc.group(6), mc.group(7), mc.group(8)),
+                               "power": "", "gap": "", "decodes": 0, "cat": "ok", "result": "decoded"}
+            a["decodes"] += 1
+            a["power"] = mc.group(9)
+            if mc.group(1):
+                a["gap"] = mc.group(1)
+    if not by and not arfcn[0]:
+        return None
+    atts = list(by.values()) or [{"arfcn": arfcn[0], "mhz": mhz[0], "cell_id": "", "lac": "", "operator": "",
+                                  "power": "", "gap": "", "decodes": 0, "cat": "empty", "result": "no cell yet"}]
+    label = "%s  (ARFCN %s%s)" % (TOOLBYK["gsm_track"]["label"], arfcn[0] or "?",
+                                  " - " + stats[0] if stats[0] else "")
+    cols = [("ARFCN", "arfcn"), ("MHz", "mhz"), ("Cell ID", "cell_id"), ("Operator", "operator"),
+            ("LAC", "lac"), ("Power", "power"), ("Decodes", "decodes"), ("Last gap s", "gap")]
+    return _finish(atts, cols, label)
+
+
+# ---- Wi-Fi watch channel (camp on one channel): the devices heard on it ----
+_RE_WW_HEAD = re.compile(r"Watching (\S+) GHz channel (\d+) \((\d+) MHz\)")
+_RE_WW_COUNT = re.compile(r"channel \d+(?: - final)?\s*-\s*(\d+) devices?, (\d+) frames")
+
+
+def _wifi_watch_attempts(sup):
+    ok, path = _running_or_recent(sup, "wifi_watch")
+    if not ok:
+        return None
+    band, chan, mhz, count = [""], [""], [""], [""]
+    cols, rows = [None], [None]
+    tables = [None]
+
+    for raw in _this_run(DB.tail(path, 1500)):
+        line = _ANSI.sub("", raw)
+        mh = _RE_WW_HEAD.search(line)
+        if mh:
+            band[0], chan[0], mhz[0] = mh.group(1), mh.group(2), mh.group(3)
+        mco = _RE_WW_COUNT.search(line)
+        if mco:
+            count[0] = "%s devices, %s frames" % (mco.group(1), mco.group(2))
+        if line.strip().startswith("|"):
+            fields = [f.strip() for f in line.strip().strip("|").split("|")]
+            if "MAC" in fields and "role" in fields:
+                cols[0], rows[0] = fields, []
+            elif cols[0] is not None and len(fields) == len(cols[0]):
+                rows[0].append(dict(zip(cols[0], fields)))
+        elif cols[0] is not None and not line.strip().startswith("+"):
+            tables[0] = (cols[0], rows[0])            # keep the newest finished device table
+            cols[0], rows[0] = None, None
+    if cols[0] is not None and rows[0]:
+        tables[0] = (cols[0], rows[0])
+    if not tables[0] and not chan[0]:
+        return None
+
+    atts = []
+    for d in (tables[0][1] if tables[0] else []):
+        role = d.get("role", "")
+        cat = "ok" if role.upper() == "AP" else ("part" if (d.get("sent") or d.get("recv")) else "none")
+        atts.append({"mac": d.get("MAC", ""), "role": role, "who": d.get("who", ""), "sent": d.get("sent", ""),
+                     "recv": d.get("recv", ""), "snr": d.get("SNR", ""), "net": d.get("on network", ""),
+                     "cat": cat, "result": role or "device"})
+    if not atts:
+        atts = [{"mac": "", "role": "", "who": "", "sent": "", "recv": "", "snr": "", "net": "",
+                 "cat": "empty", "result": "nothing heard yet"}]
+    label = "%s  (channel %s%s%s)" % (TOOLBYK["wifi_watch"]["label"], chan[0] or "?",
+                                      ", %s GHz" % band[0] if band[0] else "", " - " + count[0] if count[0] else "")
+    colz = [("MAC", "mac"), ("Role", "role"), ("Talks to", "who"), ("Sent", "sent"), ("Recv", "recv"),
+            ("SNR", "snr"), ("On network", "net"), ("Result", "result")]
+    return _finish(atts, colz, label)
+
+
 # ---- Modem + SDR compare: one row per cell either side found, from the "found by either" tables ----
 _RE_CMP_COUNT = re.compile(r"both:\s*(\d+).*?neither decoded:\s*(\d+)")
 
@@ -1194,7 +1292,8 @@ def _attempts(sup):
     """Per-frequency attempts table for each SDR scan/track that is running or recently ran."""
     out = {}
     for tool, fn in (("lte", _lte_attempts), ("nr", _nr_attempts), ("gsm", _gsm_attempts),
-                     ("wifi", _wifi_attempts), ("lte_track", _lte_track_attempts)):
+                     ("wifi", _wifi_attempts), ("lte_track", _lte_track_attempts),
+                     ("gsm_track", _gsm_track_attempts), ("wifi_watch", _wifi_watch_attempts)):
         t = fn(sup)
         if t:
             out[tool] = t
