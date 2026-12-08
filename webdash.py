@@ -84,12 +84,53 @@ def mem_mb():
     return round(total / 1024), round((total - avail) / 1024)
 
 
+def _read_int(path):
+    try:
+        return int(open(path).read().strip())
+    except (OSError, ValueError):
+        return None
+
+
 def cpu_temp():
-    for z in sorted(glob.glob("/sys/class/thermal/thermal_zone*/temp")):
+    """Package temperature of the mini PC's CPU. Tries hwmon first (Intel coretemp / AMD k10temp expose it there,
+    where many boxes have no /sys/class/thermal zone at all), then falls back to thermal_zone, preferring a CPU
+    zone over an ambient one. Returns °C or None."""
+    # hwmon: pick the CPU chip, then its "Package id 0" / "Tctl" / "Tdie" input if labelled, else the first input.
+    for hw in sorted(glob.glob("/sys/class/hwmon/hwmon*")):
         try:
-            return round(int(open(z).read()) / 1000.0, 1)
-        except (OSError, ValueError):
+            name = open(os.path.join(hw, "name")).read().strip().lower()
+        except OSError:
             continue
+        if name not in ("coretemp", "k10temp", "zenpower", "cpu_thermal", "cpu", "acpitz", "x86_pkg_temp"):
+            continue
+        inputs = sorted(glob.glob(os.path.join(hw, "temp*_input")))
+        pick = None
+        for ti in inputs:
+            try:
+                lbl = open(ti.replace("_input", "_label")).read().strip().lower()
+            except OSError:
+                lbl = ""
+            if any(k in lbl for k in ("package", "tctl", "tdie")):
+                pick = ti
+                break
+        pick = pick or (inputs[0] if inputs else None)
+        v = _read_int(pick) if pick else None
+        if v is not None:
+            return round(v / 1000.0, 1)
+    # thermal_zone fallback, CPU/package zones first
+    zones = sorted(glob.glob("/sys/class/thermal/thermal_zone*"))
+
+    def is_cpu(z):
+        try:
+            t = open(os.path.join(z, "type")).read().strip().lower()
+        except OSError:
+            t = ""
+        return any(k in t for k in ("x86_pkg", "cpu", "coretemp", "soc", "tctl"))
+
+    for z in sorted(zones, key=lambda z: 0 if is_cpu(z) else 1):
+        v = _read_int(os.path.join(z, "temp"))
+        if v is not None:
+            return round(v / 1000.0, 1)
     return None
 
 
@@ -114,19 +155,30 @@ def proc_cpu(pid):
     return round(100.0 * (used - u0) / CLK / dt, 1) if dt > 0 else None
 
 
-def blade_temp(cache=[0.0, None]):                      # noqa: B006  - slow call, cache for 10 s
+def blade_temp(probe=True, cache=[0.0, None, 0.0]):     # noqa: B006  [last_probe, value, value_time]
+    """BladeRF RFIC/FPGA temperature in °C. bladeRF-cli opens the device exclusively, so it can only be read when
+    nothing else is using the blade; while a scan or Direction find holds it we return the last reading if it is
+    still recent, else None. Probing is capped to once per 10 s. Needs libbladeRF on LD_LIBRARY_PATH (the earlier
+    version left it off, so bladeRF-cli could not load its library and the field always read '-')."""
+    if not probe:
+        return cache[1] if time.time() - cache[2] < 90 else None
     if time.time() - cache[0] < 10:
         return cache[1]
     cache[0] = time.time()
+    env = dict(os.environ)
+    env["LD_LIBRARY_PATH"] = "/usr/local/lib" + (
+        ":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
     try:
         out = subprocess.run(["bladeRF-cli", "-e", "print temperature"], capture_output=True, text=True,
-                             timeout=4).stdout
+                             timeout=4, env=env).stdout
         for tok in out.replace(",", " ").split():
             try:
-                cache[1] = round(float(tok), 1)
-                return cache[1]
+                v = float(tok)
             except ValueError:
                 continue
+            if -20.0 <= v <= 120.0:                     # a real temperature, not a serial number in the banner
+                cache[1], cache[2] = round(v, 1), time.time()
+                return cache[1]
     except (OSError, subprocess.SubprocessError):
         pass
     cache[1] = None
@@ -439,8 +491,16 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")              # strip terminal colou
 def build_state(sup):
     field = sup.field
     tgt = DB.read_target(sup.df_target_path())
-    sys_stats = {"cpu": cpu_percent(), "load": round(os.getloadavg()[0], 2) if hasattr(os, "getloadavg") else None,
-                 "temp": cpu_temp(), "blade_temp": blade_temp()}
+    jobs = sup.status()
+    # which running jobs hold the BladeRF (the SDR scans, Direction find, compare/sync) - used both to decide
+    # whether we can safely read the blade's temperature and to total the host CPU they are costing.
+    blade_keys = [t["k"] for t in TOOLS if t.get("sdr")] + ["df"]
+    blade_busy = any(jobs.get(k, {}).get("running") for k in blade_keys)
+    sdr_cpu = sum(jobs[k]["cpu"] for k in blade_keys if jobs.get(k, {}).get("cpu") is not None)
+    sys_stats = {"cpu": cpu_percent(), "cores": os.cpu_count(),
+                 "load": round(os.getloadavg()[0], 2) if hasattr(os, "getloadavg") else None,
+                 "temp": cpu_temp(), "blade_temp": blade_temp(probe=not blade_busy), "blade_busy": blade_busy,
+                 "sdr_cpu": round(sdr_cpu, 1) if blade_busy else None}
     total, used = mem_mb()
     sys_stats["mem_total"], sys_stats["mem_used"] = total, used
     try:
@@ -467,7 +527,7 @@ def build_state(sup):
     except OSError:
         cells_age = None
     state = {"time": time.strftime("%H:%M:%S"), "df_mode": sup.df_mode, "sys": sys_stats,
-             "jobs": sup.status(), "cells": merged_cells(field, since=sup.t0), "df": df, "logs": logs,
+             "jobs": jobs, "cells": merged_cells(field, since=sup.t0), "df": df, "logs": logs,
              "timings": _timings(sup), "results": _results(sup, sup.t0), "pcaps": _pcaps(field),
              "attempts": _attempts(sup),
              "recording": REC["on"], "tools": TOOLS, "modem_on": sup.running("modem"), "cells_age": cells_age}
@@ -1133,12 +1193,14 @@ function load(s){if(!s||!s.sys){return}
  document.getElementById('recbtn').className=s.recording?'on':'';
  renderJobs(s);
  let sy=s.sys,h='';
- h+=`<div class=stat><span>CPU</span><span>${sy.cpu!=null?sy.cpu+'%':'-'}</span></div>`+bar(sy.cpu);
+ h+=`<div class=stat><span>CPU <small class=grey>whole PC${sy.cores?', '+sy.cores+' cores':''}</small></span><span>${sy.cpu!=null?sy.cpu+'%':'-'}</span></div>`+bar(sy.cpu);
+ if(sy.blade_busy)h+=`<div class=stat><span>&nbsp;&nbsp;of which SDR/blade</span><span>${sy.sdr_cpu!=null?sy.sdr_cpu+'%':'-'}</span></div>`+bar(sy.sdr_cpu);
  let mp=sy.mem_total?100*sy.mem_used/sy.mem_total:0;
  h+=`<div class=stat><span>Memory</span><span>${sy.mem_used||'-'} / ${sy.mem_total||'-'} MB</span></div>`+bar(mp);
  h+=`<div class=stat><span>Load (1m)</span><span>${sy.load!=null?sy.load:'-'}</span></div>`;
  h+=`<div class=stat><span>CPU temp</span><span>${sy.temp!=null?sy.temp+' °C':'-'}</span></div>`;
- h+=`<div class=stat><span>Blade temp</span><span>${sy.blade_temp!=null?sy.blade_temp+' °C':'-'}</span></div>`;
+ let bt=sy.blade_temp!=null?sy.blade_temp+' °C':(sy.blade_busy?'<small class=grey>scan running - can\\'t read</small>':'<small class=grey>blade idle/not seen</small>');
+ h+=`<div class=stat><span>Blade temp</span><span>${bt}</span></div>`;
  h+=`<div class=stat><span>Disk free</span><span>${sy.disk_free_gb!=null?sy.disk_free_gb+' GB':'-'}</span></div>`;
  document.getElementById('sys').innerHTML=h;
  let d=s.df,dh='no target - start the modem (--pick) or click a cell below';
