@@ -108,7 +108,8 @@ def num(text):
 
 
 def load_driver():
-    """The CALYX's serial ports need the 'option' driver told about it (once per boot). Needs root."""
+    """The CALYX's serial ports need the 'option' driver told about it (once per boot, and again whenever the
+    dongle drops off the USB and re-appears). Needs root. Returns True if it could try (i.e. we are root)."""
     if os.geteuid() != 0:
         return False
     import subprocess
@@ -117,16 +118,14 @@ def load_driver():
         with open("/sys/bus/usb-serial/drivers/option1/new_id", "w") as fh:
             fh.write("1d12 0101\n")
     except OSError:
-        pass                                         # already known to the driver
-    time.sleep(3)                                    # the ttyUSB ports appear
+        pass                                         # already known to the driver, or not bound yet - that's fine
     return True
 
 
-def find_port(given, _retry=True):
-    if given:
-        return given
+def _probe_ports():
+    """The first /dev/ttyUSB*|ttyACM* that answers AT, or None. The CALYX AT port is usually ttyUSB2."""
     ports = sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*"))
-    ports.sort(key=lambda p: p != "/dev/ttyUSB2")    # the CALYX AT port is usually ttyUSB2
+    ports.sort(key=lambda p: p != "/dev/ttyUSB2")
     for p in ports:
         try:
             fd = open_port(p)
@@ -137,12 +136,29 @@ def find_port(given, _retry=True):
                 return p
         finally:
             os.close(fd)
-    if _retry and load_driver():
-        C.info("no modem port yet - loaded the modem's serial driver, looking again...")
-        return find_port(given, _retry=False)
+    return None
+
+
+def find_port(given):
+    if given:
+        return given
+    port = _probe_ports()
+    if port:
+        return port
+    # no port yet: bind the driver (root only) and then POLL - the ttyUSB ports can take several seconds to
+    # appear after new_id on a first bind, so a single quick look used to give up too early
+    if load_driver():
+        C.info("no modem port yet - loaded the modem's serial driver, waiting for it to come up...")
+        for _ in range(15):                          # up to ~15 s
+            time.sleep(1)
+            port = _probe_ports()
+            if port:
+                C.info("modem port is up: %s" % port)
+                return port
+    hint = "" if os.geteuid() == 0 else "\nRun the dashboard/scan with sudo so it can load the modem driver."
     sys.exit("No modem AT port found. Is the CALYX plugged in (USB)? Check with: lsusb | grep -i 1d12\n"
              "Load the driver by hand: sudo modprobe option && echo 1d12 0101 | "
-             "sudo tee /sys/bus/usb-serial/drivers/option1/new_id")
+             "sudo tee /sys/bus/usb-serial/drivers/option1/new_id" + hint)
 
 
 def scan(fd, rat, band, timeout, quiet=False):
