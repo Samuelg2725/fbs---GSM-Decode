@@ -1097,10 +1097,11 @@ h2.toggle{cursor:pointer;user-select:none}h2.toggle #termcar{color:#8b949e;font-
    <div id=df>no target</div>
    <div id=dftim class=grid3 style="margin-top:10px"></div>
    <small>Per-reading timing, IQ held, and bearing stability — measured on this mini PC, live while Direction find runs. Decode times for each scan are in the Results tables above.</small></div>
- <div class=card style="grid-column:1/-1"><h2>Cells (modem + SDR) - click DF to point the blade</h2>
+ <div class=card style="grid-column:1/-1"><h2>Cells (modem + SDR) - the direction-finding target list, click DF to point the blade</h2>
    <div id=cellnote style="margin-bottom:6px"></div>
+   <div id=cellbody>
    <table><thead><tr><th>EARFCN<th>PCI<th>Operator<th>Cell ID<th>RSRP<th>RSRQ<th>SDR<th></tr></thead><tbody id=cells></tbody></table>
-   <small>SDR = decoded by the SDR <b>in this session</b> (a fresh ~/field/lte_cells.csv row). An old decode from a previous run is not counted.</small></div>
+   <small>SDR = decoded by the SDR <b>in this session</b> (a fresh ~/field/lte_cells.csv row). An old decode from a previous run is not counted.</small></div></div>
  <div class=card style="grid-column:1/-1"><h2>Results - live table per running tool</h2>
    <div id=rfilter class=chips></div><div id=results></div>
    <small>Everything the terminal shows, as a table. For 4G it is <b>one row per frequency it steps through</b> - including empty ones - with the gain it settled on and what it found; use the filter to show only the cells with a MIB, or a MIB and SIB1, etc. Other scans show one row per cell/AP found. Only this session's finds; a stopped scan keeps its last table until you start it again.</small></div>
@@ -1234,8 +1235,12 @@ function load(s){if(!s||!s.sys){return}
       `<td class="${r.decoded?'green':'grey'}">${r.decoded?'decoded':'-'}`+
       `<td><button class=df onclick="dfcell(${r.earfcn},${r.pci},'${(r.operator||'').replace(/'/g,'')}',${r.cell_id!=null?r.cell_id:'null'})">DF</button></tr>`}
  document.getElementById('cells').innerHTML=c||'<tr><td colspan=8 class=grey>no cells yet - start the modem scan</td></tr>';
+ // when there is nothing live to point at, collapse this card to a single line instead of a big empty/stale table
+ let slim=!s.cells.length&&!s.modem_on;
+ document.getElementById('cellbody').style.display=slim?'none':'';
  let note=document.getElementById('cellnote');
- if(note)note.innerHTML=s.modem_on?`<span class=green>modem running</span> · updated ${s.cells_age!=null?s.cells_age+'s ago':'-'}`
+ if(note)note.innerHTML=s.modem_on?`<span class=green>modem running</span> · updated ${s.cells_age!=null?s.cells_age+'s ago':'-'} · click DF on a cell to point the blade at it`
+   :slim?`<span class=grey>Start <b>Modem scan</b> to see the live cells around you and pick one to direction-find.</span>`
    :`<span class=yellow>modem not running</span> - these cells are the last scan${s.cells_age!=null?' ('+s.cells_age+'s ago)':''}; start Modem scan for live cells`;
  renderResults(s);
  let logs=s.logs||{},tabs=Object.keys(logs);
