@@ -532,7 +532,7 @@ class Supervisor(object):
         self.wifi_target = {"mac": mac, "channel": ch, "band": band, "ssid": str(b.get("ssid") or "")[:64],
                             "stream": b.get("stream", True) is not False}
         # the scan's standards column ("g/n/ax", "b/g/n" ...): no 802.11b -> 2.4 GHz DF can skip the 802.11b work
-        std = str(b.get("std") or "")
+        std = str(b.get("std") or "") or _scanned_std(self.field, mac)    # typed MAC: look it up in the scan
         self.wifi_target["std"] = std[:40]
         self.wifi_target["ofdm_only"] = bool(band == "2.4" and std and not re.search(r"(^|[/\s])b([/\s]|$)", std))
         self.df_mode = "wifi"
@@ -673,6 +673,19 @@ def _latest_wifi_bearing(path, mac):
 _RE_STREAM = re.compile(r"stream: ([\d.]+) Msps\s+buffer ([\d.]+) s\s+behind (\d+) ms\s+analysed (\d+)% of air time"
                         r"\s+skipped ([\d.]+) s\s+gaps (\d+) \((\d+) ms\)\s+block (\d+) ms decoded in (\S+) ms x (\d+) "
                         r"workers\s+bursts (\d+)\s+delay med (\S+) ms")
+
+
+def _scanned_std(field, mac):
+    """The standards column ("g/n/ax (Wi-Fi 6)" ...) of the newest wifi_aps.csv row for this BSSID, or ""."""
+    std = ""
+    try:
+        with open(os.path.join(field, "wifi_aps.csv")) as fh:
+            for r in csv.DictReader(fh):
+                if (r.get("bssid") or "").lower() == mac:
+                    std = r.get("standards") or std
+    except OSError:
+        pass
+    return std
 
 
 def _stream_stats(sup):
