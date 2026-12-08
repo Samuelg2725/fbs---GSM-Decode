@@ -511,7 +511,7 @@ def build_state(sup):
     sdr_cpu = sum(jobs[k]["cpu"] for k in blade_keys if jobs.get(k, {}).get("cpu") is not None)
     sys_stats = {"cpu": cpu_percent(), "cores": os.cpu_count(),
                  "load": round(os.getloadavg()[0], 2) if hasattr(os, "getloadavg") else None,
-                 "temp": cpu_temp(), "blade_temp": blade_temp(probe=not blade_busy), "blade_busy": blade_busy,
+                 "temp": cpu_temp(), "blade_busy": blade_busy,
                  "sdr_cpu": round(sdr_cpu, 1) if blade_busy else None}
     total, used = mem_mb()
     sys_stats["mem_total"], sys_stats["mem_used"] = total, used
@@ -1095,9 +1095,9 @@ def _record_row(state):
     try:
         with open(REC["path"], "a") as fh:
             if new:
-                fh.write("utc,cpu_pct,load,mem_used_mb,mem_total_mb,temp_c,blade_temp_c,disk_free_gb\n")
-            fh.write("%s,%s,%s,%s,%s,%s,%s,%s\n" % (C.utc_iso(), s.get("cpu"), s.get("load"), s.get("mem_used"),
-                     s.get("mem_total"), s.get("temp"), s.get("blade_temp"), s.get("disk_free_gb")))
+                fh.write("utc,cpu_pct,load,mem_used_mb,mem_total_mb,temp_c,disk_free_gb\n")
+            fh.write("%s,%s,%s,%s,%s,%s,%s\n" % (C.utc_iso(), s.get("cpu"), s.get("load"), s.get("mem_used"),
+                     s.get("mem_total"), s.get("temp"), s.get("disk_free_gb")))
     except OSError:
         pass
 
@@ -1291,8 +1291,6 @@ function load(s){if(!s||!s.sys){return}
  h+=`<div class=stat><span>Memory</span><span>${sy.mem_used||'-'} / ${sy.mem_total||'-'} MB</span></div>`+bar(mp);
  h+=`<div class=stat><span>Load (1m)</span><span>${sy.load!=null?sy.load:'-'}</span></div>`;
  h+=`<div class=stat><span>CPU temp</span><span>${sy.temp!=null?sy.temp+' °C':'-'}</span></div>`;
- let bt=sy.blade_temp!=null?sy.blade_temp+' °C':(sy.blade_busy?'<small class=grey>scan running - can\\'t read</small>':'<small class=grey>blade idle/not seen</small>');
- h+=`<div class=stat><span>Blade temp</span><span>${bt}</span></div>`;
  h+=`<div class=stat><span>Disk free</span><span>${sy.disk_free_gb!=null?sy.disk_free_gb+' GB':'-'}</span></div>`;
  document.getElementById('sys').innerHTML=h;
  let d=s.df,dh='no target - start the modem (--pick) or click a cell below';
@@ -1387,16 +1385,24 @@ class Handler(BaseHTTPRequestHandler):
         if not want or not os.path.isfile(path) or os.path.dirname(os.path.abspath(path)) != os.path.abspath(pdir):
             return self._send(404, "{}")
         try:
-            with open(path, "rb") as fh:
-                data = fh.read()
+            size = os.path.getsize(path)
+            fh = open(path, "rb")
         except OSError:
             return self._send(404, "{}")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/vnd.tcpdump.pcap")
-        self.send_header("Content-Disposition", 'attachment; filename="%s"' % os.path.basename(path))
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        # Stream the file instead of buffering it: IQ-laden pcaps can be large, and a single big write that the
+        # browser abandons was showing up as "Check Internet connection". Send Content-Length + Connection: close
+        # so the browser knows exactly how many bytes to expect and when the transfer is complete.
+        with fh:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.tcpdump.pcap")
+            self.send_header("Content-Disposition", 'attachment; filename="%s"' % os.path.basename(path))
+            self.send_header("Content-Length", str(size))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                shutil.copyfileobj(fh, self.wfile, 65536)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass        # the browser closed the connection mid-download; nothing to do
 
     def do_POST(self):
         b = self._body()
