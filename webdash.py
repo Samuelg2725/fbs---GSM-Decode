@@ -1067,10 +1067,73 @@ def _wifi_attempts(sup):
     return _finish(atts, cols, TOOLBYK["wifi"]["label"])
 
 
+# ---- LTE track carrier (camp on one EARFCN): one row per cell (PCI) on that carrier ----
+_RE_TRK_HEAD = re.compile(r"LTE tracking\s+EARFCN (\d+)\s+([\d.]+) MHz\s+band (\S+)")
+_RE_TRK_NEW = re.compile(r"NEW PCI (\d+) \(strength ([\d.]+), ([^)]+)\)")
+_RE_TRK_LINE = re.compile(r"^\s*PCI (\d+)\s+(.+?)\s+\[([^\]]+)\]\s*$")   # a not-decoded result_line: status + how
+_RE_TRK_CYCLE = re.compile(r"#(\d+)\s+([\d.]+)s\s+gain")
+
+
+def _lte_track_attempts(sup):
+    ok, path = _running_or_recent(sup, "lte_track")
+    if not ok:
+        return None
+    earfcn, mhz, band, cycles = ["", "", "", ""], [""], [""], [0]
+    by = {}
+
+    def row(pci):
+        a = by.get(pci)
+        if a is None:
+            a = by[pci] = {"earfcn": earfcn[0], "mhz": mhz[0], "band": band[0], "pci": pci, "cat": "none",
+                           "result": "not decoded", "cell_id": "", "operator": "", "enb": "", "sector": "",
+                           "tac": "", "strength": "", "how": ""}
+        return a
+
+    for line in _this_run(DB.tail(path, 1500)):
+        line = _ANSI.sub("", line)
+        mh = _RE_TRK_HEAD.search(line)
+        if mh:
+            earfcn[0], mhz[0], band[0] = mh.group(1), mh.group(2), mh.group(3)
+            continue
+        mcy = _RE_TRK_CYCLE.search(line)
+        if mcy:
+            cycles[0] = max(cycles[0], int(mcy.group(1)))
+        mnew = _RE_TRK_NEW.search(line)
+        if mnew:
+            a = row(int(mnew.group(1)))
+            a["strength"], a["how"] = mnew.group(2), mnew.group(3)
+            continue
+        md = _RE_DECODED.search(line)                       # result_line for a decoded cell
+        if md:
+            a = row(int(md.group(1)))
+            a["cat"], a["result"] = "ok", "decoded"
+            a["cell_id"], a["enb"], a["sector"], a["tac"] = (
+                md.group(2), md.group(3) or "", md.group(4) or "", md.group(5) or "")
+            a["operator"] = "%s %s-%s" % (md.group(6).strip(), md.group(7), md.group(8))
+            continue
+        ml = _RE_TRK_LINE.search(line)                      # result_line for a cell not (yet) decoded
+        if ml and "decoded  Cell ID" not in line:
+            a = row(int(ml.group(1)))
+            if a["cat"] != "ok":
+                cat, label = _cat_of(ml.group(2))
+                a["cat"], a["result"] = cat, ml.group(2).strip()
+            a["how"] = a["how"] or ml.group(3)
+    if not by:
+        return None
+    atts = [by[p] for p in sorted(by)]
+    label = "%s  (EARFCN %s, %s MHz, %d cycles)" % (TOOLBYK["lte_track"]["label"], earfcn[0] or "?",
+                                                    mhz[0] or "?", cycles[0])
+    cols = [("EARFCN", "earfcn"), ("MHz", "mhz"), ("Band", "band"), ("PCI", "pci"), ("Result", "result"),
+            ("Cell ID", "cell_id"), ("Operator", "operator"), ("eNB", "enb"), ("Sector", "sector"),
+            ("TAC", "tac"), ("Strength", "strength"), ("Found by", "how")]
+    return _finish(atts, cols, label)
+
+
 def _attempts(sup):
-    """Per-frequency attempts table for each SDR scan that is running or recently ran."""
+    """Per-frequency attempts table for each SDR scan/track that is running or recently ran."""
     out = {}
-    for tool, fn in (("lte", _lte_attempts), ("nr", _nr_attempts), ("gsm", _gsm_attempts), ("wifi", _wifi_attempts)):
+    for tool, fn in (("lte", _lte_attempts), ("nr", _nr_attempts), ("gsm", _gsm_attempts),
+                     ("wifi", _wifi_attempts), ("lte_track", _lte_track_attempts)):
         t = fn(sup)
         if t:
             out[tool] = t
@@ -1234,7 +1297,9 @@ function rec(){fetch('/api/record',{method:'POST'}).then(r=>r.json()).then(poll)
 function dial(deg){let w=31,i=Math.max(0,Math.min(w-1,Math.round((deg+90)/180*(w-1))));return '['+'-'.repeat(i)+'|'+'-'.repeat(w-1-i)+']'}
 function st(l,v){return `<div class=stat><span>${l}</span><span>${v}</span></div>`}
 const RCATS=[['all','All'],['ok','Decoded'],['part','Partial'],['none','Nothing'],['empty','Empty']];
-const RUNIT={lte:'freq',nr:'freq',gsm:'ARFCN',wifi:'channel'};
+const RUNIT={lte:'freq',nr:'freq',gsm:'ARFCN',wifi:'channel',lte_track:'cell',gsm_track:'reading',
+ wifi_watch:'device',compare:'cell',compare_gsm:'cell',compare_both:'cell',sync:'cell'};
+const RORDER=['lte','lte_track','nr','gsm','gsm_track','wifi','wifi_watch','compare','compare_gsm','compare_both','sync'];
 function setFilter(f){FILTER=f;renderResults(CUR)}
 function cell(v){return (v===''||v==null)?'<span class=grey>-</span>':v}
 function attTable(k,tb,run){let ri=tb.cols.indexOf('Result'),unit=RUNIT[k]||'row';
@@ -1247,8 +1312,10 @@ function attTable(k,tb,run){let ri=tb.cols.indexOf('Result'),unit=RUNIT[k]||'row
 function renderResults(s){if(!s)return;let at=s.attempts||{},rs=s.results||{},rh='';
  document.getElementById('rfilter').innerHTML = Object.keys(at).length
    ? RCATS.map(c=>`<span class="chip${FILTER===c[0]?' on':''}" onclick="setFilter('${c[0]}')">${c[1]}</span>`).join('') : '';
- // per-frequency attempts table for each running SDR scan, in a stable order
- for(const k of ['lte','nr','gsm','wifi'])if(at[k])rh+=attTable(k,at[k],s.jobs[k]&&s.jobs[k].running);
+ // per-frequency attempts table for each running SDR scan/track/compare, known keys first then any others
+ let shown={};
+ for(const k of RORDER)if(at[k]){rh+=attTable(k,at[k],s.jobs[k]&&s.jobs[k].running);shown[k]=1}
+ for(const k in at)if(!shown[k])rh+=attTable(k,at[k],s.jobs[k]&&s.jobs[k].running);
  // Wi-Fi keeps its per-access-point list too (the attempts table is per channel, not per AP)
  for(const k in rs){if(k!=='wifi')continue;let tb=rs[k],run=s.jobs[k]&&s.jobs[k].running;
    rh+=`<div class=rtab><div class=rh><b>${tb.label} — access points</b><small class=grey>${tb.rows.length} AP(s)${run?' · running':' · stopped'}</small></div>`;
