@@ -316,6 +316,7 @@ def _cell_instances(x1l, x2l, pci, offset_hz, spacing, freq_hz, cal_phase, max_i
     per = min(len(c) // S._PERIOD for c in corr)
     if per < 2:
         return []
+    noise = float(np.median(np.abs(corr[0]) ** 2 + np.abs(corr[1]) ** 2)) + 1e-20   # per-sample floor
     folds = [(np.abs(c[:per * S._PERIOD]) ** 2).reshape(per, S._PERIOD).sum(axis=0) for c in corr]
     prof = folds[0] + folds[1]
     med = float(np.median(prof)) + 1e-20
@@ -342,8 +343,12 @@ def _cell_instances(x1l, x2l, pci, offset_hz, spacing, freq_hz, cal_phase, max_i
                 det_pci = 3 * nid1 + nid2
         except Exception:                            # noqa: BLE001
             det_pci = None
+        # every 5 ms sync burst of this cell on its own: sample index (at S.FS), both antennas' correlation, and
+        # its strength over the floor - so each burst gets its own time and bearing (df_bursts.csv)
+        occ = [(int(i), complex(a), complex(b), 10 * math.log10((abs(a) ** 2 + abs(b) ** 2) / noise))
+               for i, a, b in zip(idx, c0, c1)]
         out.append({"phase": p, "pci": det_pci, "bearing": math.degrees(math.asin(s)), "coh": coh,
-                    "strength": float(prof[p] / med), "timing_ms": p / S.FS * 1e3})
+                    "strength": float(prof[p] / med), "timing_ms": p / S.FS * 1e3, "occ": occ})
         lo, hi = max(0, p - 40), min(S._PERIOD, p + 40)
         work[lo:hi] = 0                              # blank this cell so the next loop finds a different one
     return out
@@ -450,6 +455,43 @@ def _print_stats(stats, heartbeat=False):
               stats["clone"], conf, jit))
 
 
+def _cell_bursts_writer(args):
+    """Open ~/field/df_bursts.csv (same file and columns as the Wi-Fi per-burst rows) for the cell's sync bursts."""
+    if not args.csv:
+        return None
+    path = os.path.join(os.path.dirname(os.path.expanduser(args.csv)) or ".", "df_bursts.csv")
+    new = not os.path.exists(path)
+    fh = open(path, "a")
+    if new:
+        fh.write(WifiDF.BURST_HDR)
+    return fh
+
+
+def _write_cell_bursts(fh, args, pci, freq_mhz, inst_list, t_first, spacing, lam, cal_phase):
+    """One row per 5 ms sync burst (PSS, ~71 us) of each instance of the target PCI: its on-air time, strength
+    over the floor, its own bearing from the two antennas' correlation, and the delay to its bearing coming out.
+    A second instance (same PCI, other timing = possible clone) is labelled sync#2."""
+    if fh is None or t_first is None:
+        return
+    import lte_sync as S
+    now = time.time()
+    rows = []
+    for k, inst in enumerate(inst_list):
+        for i, a, b, snr in inst.get("occ") or []:
+            cross = np.conj(a) * b
+            dphi = math.atan2(cross.imag, cross.real) - cal_phase
+            dphi = (dphi + math.pi) % (2 * math.pi) - math.pi
+            br = math.degrees(math.asin(max(-1.0, min(1.0, dphi * lam / (2 * math.pi * spacing)))))
+            t_b = t_first + i / S.FS
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t_b)) + ".%06d" % int((t_b % 1) * 1e6)
+            rows.append((t_b, "%s,lte:%d:%d,LTE,%d,PSS,sync%s,,%.0f,71,%.1f,%.2f,,%.4f,%.0f,capture\n" % (
+                stamp, args.earfcn, pci, args.earfcn, "" if k == 0 else "#%d" % (k + 1), (t_b % 1) * 1e6, snr, br,
+                dphi, (now - t_b) * 1e3)))
+    rows.sort()
+    fh.write("".join(r[1] for r in rows))
+    fh.flush()
+
+
 def run_cell_gated(args):
     """PCI-gated LTE DF: a bearing to ONE cell tower (by PCI) on a given EARFCN, separating towers that share the
     frequency - and flagging two towers that share the PCI (a possible clone / fake base station)."""
@@ -538,6 +580,7 @@ def run_cell_gated(args):
             iq_writer.save(name, raw, meta)
         except Exception as e:                           # noqa: BLE001
             C.warn("  could not save IQ: %s" % e)
+    bursts_fh = _cell_bursts_writer(args)
     from collections import deque
     crs_hist = deque(maxlen=max(1, args.average))     # recent CRS cross-vectors, summed for a steadier bearing
     # the CRS bearing's slow part is sweeping 24 slot-alignments each reading. The PSS fold already finds the
@@ -570,6 +613,7 @@ def run_cell_gated(args):
             t_cap = time.perf_counter()
             raw = L.capture_raw(freq_hz, cap_rate, secs, args.gain, True, args.gain)
             t_cap = time.perf_counter() - t_cap
+            t_first = L.CAPTURE_T[0]                  # on-air time of the capture's first sample
             if raw is None:
                 time.sleep(0.2)
                 continue
@@ -695,6 +739,11 @@ def run_cell_gated(args):
                     of = (" of %s" % who.strip(" []")) if who else ""
                     C.warn("  PCI %d seen from %d DIFFERENT directions on the same frequency - possible cloned / "
                            "fake cell%s (a real cell is one tower = one bearing)" % (pci, len(tgt), of))
+                try:
+                    _write_cell_bursts(bursts_fh, args, pci, freq_mhz, tgt, t_first, args.spacing, lam,
+                                       args.cal_phase)
+                except Exception as e:               # noqa: BLE001 - the per-burst log never stops the DF
+                    C.warn("  could not write the per-burst rows: %s" % e)
                 stats["conf"].append(tgt[0]["coh"])
                 if tgt[0].get("jitter") is not None:
                     stats["jitter"].append(tgt[0]["jitter"])
@@ -715,6 +764,8 @@ def run_cell_gated(args):
             return STOP
     finally:
         C.ignore_ctrl_c()
+        if bursts_fh is not None:
+            bursts_fh.close()
         if L.RADIO[0] is not None:
             try:
                 L.RADIO[0].close()
@@ -763,6 +814,31 @@ def cell_gated_selftest():
                                                                                     i["timing_ms"], i["coh"],
                                                                                     i["strength"]))
     print("  (true bearings: %+.0f and %+.0f, same PCI %d = clone)" % (angA, angB, pci))
+    # per-burst rows: every 5 ms sync burst of each tower on its own, with its own bearing, 5 ms apart
+    import io
+    import types
+    fh = io.StringIO()
+    a = types.SimpleNamespace(earfcn=6300)
+    _write_cell_bursts(fh, a, pci, freq / 1e6, sorted(tgt, key=lambda d: -d["strength"]), 1000.0, sp, lam, 0.0)
+    rows = [r.split(",") for r in fh.getvalue().strip().split("\n")]
+    by = {}
+    for r in rows:
+        by.setdefault(r[5], []).append((float(r[0][17:]), float(r[10])))
+    ok_b = len(by) >= 2
+    for name, lst in sorted(by.items()):
+        ts = [t for t, _ in lst]
+        gaps = [round((b2 - b1) * 1e3, 2) for b1, b2 in zip(ts, ts[1:])]
+        brs = [b for _, b in lst]
+        want = angA if name == "sync" else angB
+        med_b = sorted(brs)[len(brs) // 2]
+        # one 71 us sync burst carries little energy, so single-burst bearings scatter (more on a weak cell);
+        # their median must sit on the truth and none may be wild
+        good = all(abs(g - 5.0) < 0.01 for g in gaps) and abs(med_b - want) < 4 and all(abs(b - want) < 20
+                                                                                        for b in brs)
+        ok_b = ok_b and good
+        print("  per burst %-7s %d bursts, every %.2f ms, bearings %+.1f..%+.1f, median %+.1f (true %+.0f)  %s"
+              % (name, len(lst), gaps[0] if gaps else 0, min(brs), max(brs), med_b, want, "ok" if good else "FAIL"))
+    ok = ok and ok_b
     print("cell-gated self-test %s" % ("passed" if ok else "FAILED"))
     return 0 if ok else 1
 

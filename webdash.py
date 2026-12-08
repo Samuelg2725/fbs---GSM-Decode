@@ -410,7 +410,8 @@ class Supervisor(object):
             return [sys.executable, "df_blade.py", "--channel", str(w["channel"]), "--band", w["band"],
                     "--mac", w["mac"], "--spacing", str(self.spacing), "--secs", "0.1",
                     "--average", str((opts or {}).get("average") or 5), "--timing", "--save-iq", "lock"] + (
-                    ["--stream", "--buffer", "2"] if w.get("stream", True) else []) + (
+                    ["--stream", "--buffer", "2", "--workers", str(w.get("workers") or 4)] if w.get("stream", True)
+                    else []) + (
                     ["--ofdm-only"] if w.get("ofdm_only") else []), None
         if name == "df":
             # save the target's raw IQ on lock (rate-limited, pruned) so a recording always carries the
@@ -530,7 +531,8 @@ class Supervisor(object):
         if not band:
             band = "2.4" if ch <= 14 else "5"
         self.wifi_target = {"mac": mac, "channel": ch, "band": band, "ssid": str(b.get("ssid") or "")[:64],
-                            "stream": b.get("stream", True) is not False}
+                            "stream": b.get("stream", True) is not False,
+                            "workers": max(1, min(8, int(b.get("workers") or 4)))}
         # the scan's standards column ("g/n/ax", "b/g/n" ...): no 802.11b -> 2.4 GHz DF can skip the 802.11b work
         std = str(b.get("std") or "") or _scanned_std(self.field, mac)    # typed MAC: look it up in the scan
         self.wifi_target["std"] = std[:40]
@@ -621,7 +623,9 @@ def build_state(sup):
               "stream": _stream_stats(sup) if sup.running("df") else None}
     elif tgt and tgt.get("earfcn") is not None and tgt.get("pci") is not None:
         b = DB.latest_bearing(os.path.join(field, "df.csv"), tgt["earfcn"], tgt["pci"])
-        df = {"target": tgt, "bearing": b}
+        df = {"target": tgt, "bearing": b,
+              "bursts": _wifi_bursts(os.path.join(field, "df_bursts.csv"),
+                                     "lte:%s:%s" % (tgt["earfcn"], tgt["pci"]), sup.t0)}
     logs = {}
     for n in ["df"] + [t["k"] for t in TOOLS]:
         p = os.path.join(sup.logdir, "%s.log" % n)
@@ -1767,6 +1771,7 @@ h2.toggle{cursor:pointer;user-select:none}h2.toggle #termcar{color:#8b949e;font-
      <span>MAC <input id=wfmac size=17 placeholder="aa:bb:cc:dd:ee:ff"></span>
      <span>channel <input id=wfch size=3 placeholder="6"></span>
      <label class=opt title="continuous: the radio never stops listening; a 2 s rolling buffer is decoded behind it (off = record 0.1 s, decode, repeat)"><input type=checkbox id=wfstream checked>continuous</label>
+     <span title="decode processes for continuous mode (the mini PC has 4 cores)">workers <input id=wfworkers size=2 value="4"></span>
      <span>band <select id=wfband><option value="2.4">2.4 GHz</option><option value="5">5 GHz</option><option value="6">6 GHz</option></select></span>
      <button class=df onclick="dfwifi(document.getElementById('wfch').value,document.getElementById('wfband').value,document.getElementById('wfmac').value,'')">DF this Wi-Fi device</button>
      <small class=grey>or click <b>DF</b> on a row of the Wi-Fi tables in Results</small></div>
@@ -1837,23 +1842,24 @@ function dfcell(e,p,op,cid){fetch('/api/target',{method:'POST',headers:{'Content
 // 0.3 s with nothing from this MAC - with continuous mode under 100 % that is mostly air time not analysed.
 let FEEDHOLD=false;
 function tsec(t){let p=String(t).split(':');return p.length===3?(+p[0])*3600+(+p[1])*60+parseFloat(p[2]):NaN}
-function burstFeed(bs,sm){
- let h=`<h3 style="margin:10px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase">Every burst from this MAC (newest first)</h3>`;
+function burstFeed(bs,sm,cellmode){
+ let who=cellmode?'this PCI':'this MAC';
+ let h=`<h3 style="margin:10px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase">${cellmode?'Every sync burst from this PCI (PSS every 5 ms, ~71 µs each; sync#2 = same PCI from a second tower)':'Every burst from this MAC'} (newest first)</h3>`;
  if(!bs.length)return h+'<small class=grey>no bursts yet</small>';
  let t0=tsec(bs[bs.length-1].t),t1=tsec(bs[0].t),span=t1-t0,rate=span>0?(bs.length/span).toFixed(1):'-';
  h+=`<div class=row style="margin-bottom:4px"><small>${bs.length} bursts shown over ${span>0?span.toFixed(1):'0'} s (${rate}/s)</small>`+
-    `<small class=grey>grey rows = gaps with nothing from this MAC${sm&&sm.analysed_pct<100?' (continuous mode analyses '+sm.analysed_pct+'% of air time, so most gaps are skipped air, not silence)':''}</small>`+
+    `<small class=grey>grey rows = gaps with nothing from ${who}${sm&&sm.analysed_pct<100?' ('+(cellmode?'record-then-process':'continuous mode')+' analyses '+sm.analysed_pct+'% of air time, so most gaps are skipped air, not silence)':''}${cellmode?' · one 71 µs burst is weak on its own, so single-burst bearings scatter; the big bearing above averages them':''}</small>`+
     `<a class=dl href="/api/df_bursts" download>download all bursts (df_bursts.csv)</a>`+
     `<label class=opt><input type=checkbox ${FEEDHOLD?'checked':''} onchange="FEEDHOLD=this.checked">pause feed</label></div>`;
  let rows='';
  for(let i=0;i<bs.length;i++){let r=bs[i];
-   if(i>0){let g=tsec(bs[i-1].t)-tsec(r.t);if(g>0.3)rows+=`<tr><td colspan=9 class=grey style="text-align:center;font-size:11px">··· ${g.toFixed(2)} s with nothing from this MAC ···</td></tr>`}
+   if(i>0){let g=tsec(bs[i-1].t)-tsec(r.t);if(g>(cellmode?0.05:0.3))rows+=`<tr><td colspan=9 class=grey style="text-align:center;font-size:11px">··· ${g.toFixed(2)} s with nothing from ${who} ···</td></tr>`}
    rows+=`<tr><td>${r.t}<td>${r.kind}<td>${r.frame}<td>${r.mbps}<td>${r.dur_us}<td>${cell(r.snr)}<td>${r.bearing!==''?r.bearing+'°':'-'}<td>${cell(r.coh)}<td>${r.delay_ms}</tr>`}
  return h+`<div id=feedbox style="max-height:420px;overflow:auto"><table><thead><tr><th>on air (UTC)<th>type<th>frame<th>Mbps<th>length µs<th>SNR<th>bearing<th>coh<th>delay ms</tr></thead><tbody>${rows}</tbody></table></div>`}
 function dfwifi(ch,band,mac,ssid,std){if(!mac||!ch){alert('give the Wi-Fi MAC and its channel');return}
   band=String(band||'');band=band.startsWith('2')?'2.4':band.startsWith('6')?'6':band?'5':(parseInt(ch)<=14?'2.4':'5');
   fetch('/api/wifi_target',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({mac:mac,channel:ch,band:band,ssid:ssid||'',std:std||'',stream:document.getElementById('wfstream').checked,average:parseInt(document.getElementById('dfavg').value)||5,
+  body:JSON.stringify({mac:mac,channel:ch,band:band,ssid:ssid||'',std:std||'',stream:document.getElementById('wfstream').checked,workers:parseInt(document.getElementById('wfworkers').value)||4,average:parseInt(document.getElementById('dfavg').value)||5,
     spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(r=>{if(r&&r.msg&&/need|could not|no blade/i.test(r.msg))alert(r.msg);poll()})}
 function wfbtn(ch,band,mac,ssid,std){if(!mac||!ch||!/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(mac))return '';
   return `<button class=df onclick="dfwifi('${esc(ch)}','${esc(band)}','${esc(mac)}','${esc(String(ssid||'').replace(/'/g,''))}','${esc(std||'')}')">DF</button>`}
@@ -1972,6 +1978,8 @@ function load(s){if(!s||!s.sys){return}
        `<span>burst on air → bearing <b>${sm.delay_ms} ms</b></span><span>gaps ${sm.gaps} · skipped ${sm.skipped_s} s</span></div>`;
      else if(t.stream)dh+=`<div class=grey style="margin-top:6px">continuous mode: stream figures appear here once it runs (if the stream cannot start it falls back to record-decode-repeat - see Live output)</div>`;
      dh+=burstFeed(bs,sm)}
+   else if(d.bursts&&d.bursts.length){let tdf=s.timings&&s.timings.df;
+     dh+=burstFeed(d.bursts,tdf&&tdf.total_last?{analysed_pct:Math.min(100,Math.round(100*tdf.chunk_ms/tdf.total_last))}:null,true)}
    if(!b)dh+=`<div class=grey>${t.wifi?'waiting for frames from this MAC (start Direction find; is it on this channel and active?)':'waiting for a bearing (start Direction find)'}</div>`}
  {let fb=document.getElementById('feedbox'),st=fb?fb.scrollTop:0;
   if(!(FEEDHOLD&&fb))document.getElementById('df').innerHTML=dh;
