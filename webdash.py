@@ -1337,13 +1337,14 @@ def _compare_attempts(sup, tool):
                          "enb": _nd(d.get("eNB")), "sector": _nd(d.get("Sector")),
                          "tac": _nd(d.get("TAC")), "lac": _nd(d.get("LAC")),
                          "sig": _nd(d.get("Modem RSRP") or d.get("Modem RSSI") or d.get("RSRP") or d.get("RSSI")),
+                         "sdrsig": _nd(d.get("SDR level") or d.get("SDR power")),
                          "dms": _nd(d.get("SDR decode ms")),
                          "result": res, "cat": cat})
     label = TOOLBYK[tool]["label"] + (("  (" + summary[0] + ")") if summary[0] else "")
     cols_out = [("Tech", "tech"), ("Chan", "chan"), ("Band", "band"), ("PCI", "pci"), ("Operator", "operator"),
                 ("Modem Cell ID", "mcid"), ("SDR Cell ID", "scid"), ("eNB", "enb"), ("Sector", "sector"),
-                ("TAC", "tac"), ("LAC", "lac"), ("Modem RSRP/RSSI", "sig"), ("SDR decode ms", "dms"),
-                ("Result", "result")]
+                ("TAC", "tac"), ("LAC", "lac"), ("Modem RSRP/RSSI", "sig"), ("SDR power", "sdrsig"),
+                ("SDR decode ms", "dms"), ("Result", "result")]
     return _finish(atts, cols_out, label)
 
 

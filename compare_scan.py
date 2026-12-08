@@ -150,9 +150,9 @@ def compare_lte(modem, sdr_csv, out_csv, secs):
     sdr = sdr_rows(sdr_csv)
     keys = sorted(set(cells) | set(sdr) | {k for k in neigh if k not in cells})
     t = C.Table(["EARFCN", "Band", "PCI", "Operator", "Modem Cell ID", "SDR Cell ID", "eNB", "Sector", "TAC",
-                 "Modem RSRP", "SDR decode ms", "Result"],
+                 "Modem RSRP", "SDR level", "SDR decode ms", "Result"],
                 align={k: "right" for k in ("EARFCN", "Band", "PCI", "Modem Cell ID", "SDR Cell ID", "eNB",
-                                            "Sector", "TAC", "Modem RSRP", "SDR decode ms")})
+                                            "Sector", "TAC", "Modem RSRP", "SDR level", "SDR decode ms")})
     count = {"both": 0, "modem only": 0, "SDR only": 0, "different ID": 0, "neither decoded": 0}
     rows = []
     for key in keys:
@@ -170,6 +170,7 @@ def compare_lte(modem, sdr_csv, out_csv, secs):
                                                                  else (cid % 256 if cid else "")))
         tac = (s.get("tac") if s and s.get("tac") else (m.get("tac") if m and m.get("tac") is not None else ""))
         dms = (s.get("decode_ms") if s else "") or ""
+        sdr_lvl = (s.get("level_dbfs") if s else "") or ""        # the SDR's own received power (dBFS)
         if mid and sid:
             res = ("both" if mid == sid else "different ID")
         elif mid:
@@ -189,9 +190,10 @@ def compare_lte(modem, sdr_csv, out_csv, secs):
         colour = {"both": "green", "modem only": "red", "SDR only": "cyan", "different ID": "yellow"}.get(res, "grey")
         t.add([key[0], band or "-", key[1], C.op_cell(op), mid if mid else "-", sid if sid else "-",
                enb if enb != "" else "-", sector if sector != "" else "-", tac if tac != "" else "-",
-               "%g" % rsrp if rsrp is not None else "-", dms if dms != "" else "-", (note, colour)])
+               "%g" % rsrp if rsrp is not None else "-", sdr_lvl if sdr_lvl != "" else "-",
+               dms if dms != "" else "-", (note, colour)])
         rows.append([key[0], band, key[1], op, mid or "", sid or "", enb, sector, tac,
-                     "" if rsrp is None else rsrp, dms, note])
+                     "" if rsrp is None else rsrp, sdr_lvl, dms, note])
     C.heading("4G: modem vs SDR - same %.0f minutes, %d modem scans" % (secs / 60, scans))
     t.show("Every LTE cell found by either")
     C.info("  ".join("%s: %d" % (k, v) for k, v in count.items() if v))
@@ -200,7 +202,7 @@ def compare_lte(modem, sdr_csv, out_csv, secs):
     with open(out_csv, "w") as fh:
         w = csv.writer(fh)
         w.writerow(["earfcn", "band", "pci", "operator", "modem_cell_id", "sdr_cell_id", "enb", "sector", "tac",
-                    "modem_rsrp", "sdr_decode_ms", "result"])
+                    "modem_rsrp", "sdr_level_dbfs", "sdr_decode_ms", "result"])
         w.writerows(rows)
     M.give_back(out_csv)
     C.info("saved %s" % out_csv)
@@ -211,8 +213,9 @@ def compare_gsm(modem, sdr_csv, out_csv, secs):
         cells, scans = dict(modem.gsm), modem.scans
     sdr = sdr_gsm_rows(sdr_csv)
     keys = sorted(set(cells) | set(sdr))
-    t = C.Table(["ARFCN", "Operator", "Modem Cell ID", "SDR Cell ID", "LAC", "Modem RSSI", "Result"],
-                align={k: "right" for k in ("ARFCN", "Modem Cell ID", "SDR Cell ID", "LAC", "Modem RSSI")})
+    t = C.Table(["ARFCN", "Operator", "Modem Cell ID", "SDR Cell ID", "LAC", "Modem RSSI", "SDR power", "Result"],
+                align={k: "right" for k in ("ARFCN", "Modem Cell ID", "SDR Cell ID", "LAC", "Modem RSSI",
+                                            "SDR power")})
     count = {"both": 0, "modem only": 0, "SDR only": 0, "different ID": 0, "neither decoded": 0}
     rows = []
     for arfcn in keys:
@@ -224,6 +227,7 @@ def compare_gsm(modem, sdr_csv, out_csv, secs):
         if lac is None and s and s.get("lac"):
             lac = s["lac"]
         rssi = m["level"] if m else None
+        sdr_pwr = (s.get("power") if s else "") or ""             # the SDR's own GSM signal level
         if mid and sid:
             res = ("both" if mid == sid else "different ID")
         elif mid:
@@ -235,15 +239,15 @@ def compare_gsm(modem, sdr_csv, out_csv, secs):
         count[res] += 1
         colour = {"both": "green", "modem only": "red", "SDR only": "cyan", "different ID": "yellow"}.get(res, "grey")
         t.add([arfcn, C.op_cell(op), mid if mid else "-", sid if sid else "-", lac if lac is not None else "-",
-               "%g" % rssi if rssi is not None else "-", (res, colour)])
+               "%g" % rssi if rssi is not None else "-", sdr_pwr if sdr_pwr != "" else "-", (res, colour)])
         rows.append([arfcn, op, mid or "", sid or "", lac if lac is not None else "", "" if rssi is None else rssi,
-                     res])
+                     sdr_pwr, res])
     C.heading("2G: modem vs SDR - same %.0f minutes, %d modem scans" % (secs / 60, scans))
     t.show("Every GSM cell found by either")
     C.info("  ".join("%s: %d" % (k, v) for k, v in count.items() if v))
     with open(out_csv, "w") as fh:
         w = csv.writer(fh)
-        w.writerow(["arfcn", "operator", "modem_cell_id", "sdr_cell_id", "lac", "modem_rssi", "result"])
+        w.writerow(["arfcn", "operator", "modem_cell_id", "sdr_cell_id", "lac", "modem_rssi", "sdr_power", "result"])
         w.writerows(rows)
     M.give_back(out_csv)
     C.info("saved %s" % out_csv)
@@ -268,6 +272,9 @@ def main():
         sys.exit("Run with sudo (the modem port needs it); the SDR part runs as your normal user.")
     os.makedirs(M.FIELD, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
+    # Keep this tool's modem scans out of the shared modem_cells.csv that the dashboard's Direction-finding
+    # target list reads: that list is for the standalone Modem scan tool, not the modem+SDR compare tools.
+    M.OUT_CSV = os.path.join(M.FIELD, "compare_%s_modem.csv" % stamp)
     lte_sdr_csv = os.path.join(M.FIELD, "compare_%s_sdr.csv" % stamp)
     gsm_sdr_csv = os.path.join(M.FIELD, "compare_%s_gsm_sdr.csv" % stamp)
     lte_out = os.path.join(M.FIELD, "compare_%s.csv" % stamp)

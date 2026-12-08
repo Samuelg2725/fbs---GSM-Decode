@@ -1176,11 +1176,13 @@ def decode_carrier(args, freq_mhz):
     widths = [r["mib"] for r in results if r.get("mib")]
     if widths and earfcn is not None:
         remember_carrier(earfcn, max(widths), args.gain_now, args.gain_now2 if args.dual else None)
+    level_dbfs = round(LAST_LEVEL[0], 1) if LAST_LEVEL[0] else ""   # the SDR's received carrier power this capture
     for r in results:
-        r.update({"mhz": freq_mhz, "earfcn": earfcn, "band": band})
+        r.update({"mhz": freq_mhz, "earfcn": earfcn, "band": band, "level_dbfs": level_dbfs})
         rows.append(r)
     if not results:
-        rows.append({"mhz": freq_mhz, "earfcn": earfcn, "band": band, "pci": None, "status": "no LTE cell found"})
+        rows.append({"mhz": freq_mhz, "earfcn": earfcn, "band": band, "pci": None, "level_dbfs": level_dbfs,
+                     "status": "no LTE cell found"})
     C.info("  carrier done in %.1f s" % (time.time() - t0))
     if PCAP[0] is not None:
         PCAP[0].flush()                          # this recording's messages, in on-air order
@@ -1711,15 +1713,16 @@ def write_csv(path, rows):
     with open(path, "a") as fh:
         if new:
             fh.write("utc,mhz,earfcn,band,pci,status,operator,mcc,mnc,tac,enb,sector,cell_id,width_mhz,"
-                     "found_by,pass,decode_ms\n")
+                     "found_by,pass,decode_ms,level_dbfs\n")
         for r in rows:
             x = r.get("ident") or {}
-            fh.write("%s,%.1f,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n" % (
+            fh.write("%s,%.1f,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n" % (
                 C.utc_iso(), r["mhz"], r.get("earfcn") or "", r.get("band") or "",
                 "" if r.get("pci") is None else r["pci"], r.get("status", "").replace(",", ";"),
                 x.get("operator", ""), x.get("mcc", ""), x.get("mnc", ""), x.get("tac", ""), x.get("enb", ""),
                 x.get("sector", ""), x.get("cell_id", ""), BW_MHZ.get(r.get("mib"), "") if x else "",
-                r.get("how", ""), r.get("pass", ""), "" if r.get("decode_ms") is None else r.get("decode_ms")))
+                r.get("how", ""), r.get("pass", ""), "" if r.get("decode_ms") is None else r.get("decode_ms"),
+                "" if r.get("level_dbfs") in (None, "") else r.get("level_dbfs")))
     C.info("results added to %s" % path)
 
 
