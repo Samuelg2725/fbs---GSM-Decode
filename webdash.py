@@ -1654,6 +1654,9 @@ h2.toggle{cursor:pointer;user-select:none}h2.toggle #termcar{color:#8b949e;font-
    <h3 style="margin:14px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase;letter-spacing:.03em">Timing &amp; IQ (while direction finding)</h3>
    <div id=dftim class=grid3></div>
    <small>Per-reading timing, IQ held, and bearing stability — measured on this mini PC, live while Direction find runs. Decode times for each scan are in the Results tables below.</small></div>
+ <div class=card style="grid-column:1/-1"><h2>Latency - capture → decode (live, all tools)</h2>
+   <div id=latency></div>
+   <small>The figures to read off during a test. <b>decode</b> = how long to crack one cell/AP open once captured. While <b>Direction find</b> runs you also get <b>capture</b> (grab raw IQ off both antennas) + <b>process</b> (combine the two antennas for a bearing) = <b>delay per reading</b>, plus how much raw IQ is held. ms = milliseconds (1000 ms = 1 second). Full per-reading breakdown is in Timing &amp; IQ above; per-cell decode times are in the Results tables below.</small></div>
  <div class=card style="grid-column:1/-1"><h2>Results - live table per running tool</h2>
    <div id=rfilter class=chips></div><div id=results></div>
    <small>Everything the terminal shows, as a table. For 4G it is <b>one row per frequency it steps through</b> - including empty ones - with the gain it settled on and what it found; use the filter to show only the cells with a MIB, or a MIB and SIB1, etc. Other scans show one row per cell/AP found. Only this session's finds; a stopped scan keeps its last table until you start it again.</small></div>
@@ -1741,6 +1744,19 @@ function renderResults(s){if(!s)return;let at=s.attempts||{},rs=s.results||{},rh
    rh+=`<div style="overflow:auto"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`</tr></thead><tbody>`+
      tb.rows.map(r=>`<tr>`+r.map(v=>`<td>${cell(v)}`).join('')+`</tr>`).join('')+`</tbody></table></div></div>`}
  document.getElementById('results').innerHTML=rh||'<small class=grey>start a scan (LTE 4G / 5G NR / GSM 2G / Wi-Fi) to see its results table here</small>';}
+function renderLatency(s){let el=document.getElementById('latency');if(!el)return;
+ let at=(s&&s.attempts)||{},d=s&&s.timings&&s.timings.df,rows=[];
+ for(const k of RORDER){let tb=at[k];if(!tb)continue;
+   let run=s.jobs[k]&&s.jobs[k].running;
+   let di=tb.cols.findIndex(c=>/decode ms/i.test(c));if(di<0)continue;
+   let si=tb.cols.findIndex(c=>/dBFS|strength|power|RSRP|level/i.test(c)),dms='',sig='';
+   for(let i=tb.rows.length-1;i>=0;i--){let v=tb.rows[i].vals[di];if(v!==''&&v!=null){dms=v;if(si>=0)sig=tb.rows[i].vals[si];break}}
+   if(dms===''&&!run)continue;
+   rows.push({label:tb.label,run:run,dms:dms,sig:sig,sigcol:si>=0?tb.cols[si]:''})}
+ let h='';
+ if(d&&d.total_last!=null)h+=`<div class=stat><span><b>Direction find</b> <small class=grey>capture ${d.capture_last} ms + process ${d.bearing_last} ms</small></span><span><b>${d.total_last} ms</b>/reading · raw IQ ${d.held_mb} MB <small class=grey>@ ${d.msps} Msps</small></span></div>`;
+ for(const r of rows)h+=`<div class=stat><span>${r.label} ${r.run?'<span class=green>· running</span>':'<span class=grey>· stopped</span>'}</span><span>${r.dms!==''?'decode <b>'+r.dms+' ms</b>':'<span class=grey>—</span>'}${(r.sig!==''&&r.sig!=null)?' · '+r.sig+' <small class=grey>'+r.sigcol+'</small>':''}</span></div>`;
+ el.innerHTML=h||'<small class=grey>start a scan or Direction find to see live capture / process / decode latency here</small>'}
 function renderTimings(t){t=t||{};let d=t.df,s=t.stability,dec=t.decode||{},cards='';
  if(d){cards+=`<div class=tcard><h3>Direction find — per reading</h3>`+
    st('capture IQ (both ch)',`${d.capture_last} ms <small class=grey>med ${d.capture_med}</small>`)+
@@ -1808,6 +1824,7 @@ function load(s){if(!s||!s.sys){return}
    :slim?`<span class=grey>Start <b>Modem scan</b> to see the live cells around you and pick one to direction-find.</span>`
    :`<span class=yellow>modem not running</span> - these cells are the last scan${s.cells_age!=null?' ('+s.cells_age+'s ago)':''}; start Modem scan for live cells`;
  renderResults(s);
+ renderLatency(s);
  let logs=s.logs||{},tabs=Object.keys(logs);
  if(!tabs.includes(LOGTAB))LOGTAB=tabs[0]||'';
  document.getElementById('logtabs').innerHTML=tabs.map(t=>`<button class="${t===LOGTAB?'on':''}" onclick="LOGTAB='${t}';lastLog='';poll()">${META[t]?META[t].label:t}</button>`).join('')||'<small class=grey>start a tool to see its full live output here</small>';
