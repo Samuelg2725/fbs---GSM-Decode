@@ -84,6 +84,7 @@ class Modem(threading.Thread):
                         if old and not c.get("cell_id") and old.get("cell_id"):
                             c["cell_id"] = old["cell_id"]
                         c["times"] = (old or {}).get("times", 0) + 1
+                        c["seen"] = time.strftime("%H:%M:%S")     # the scan that last picked this cell up
                         d[key] = c
                     for n in neigh:
                         key = (n["freq"], n["pci"])
@@ -96,8 +97,14 @@ class Modem(threading.Thread):
             self.first.set()
 
 
+def _hms(iso):
+    """2026-12-08T15:20:26Z -> 15:20:26 (the time part of the row's UTC stamp), else ''."""
+    return iso[11:19] if iso and len(iso) >= 19 and iso[10] == "T" else ""
+
+
 def sdr_rows(path):
-    """(earfcn, pci) -> SDR LTE row for this run (decoded wins over not decoded)."""
+    """(earfcn, pci) -> SDR LTE row for this run. Rows are appended in time order, so the LATEST decode wins
+    (keeps signal, decode ms and the 'seen' time fresh); an undecoded row only fills in until a decode lands."""
     out = {}
     if not os.path.exists(path):
         return out
@@ -107,7 +114,7 @@ def sdr_rows(path):
                 key = (int(r["earfcn"]), int(r["pci"]))
             except (ValueError, KeyError, TypeError):
                 continue
-            if key not in out or (r.get("cell_id") and not out[key].get("cell_id")):
+            if r.get("cell_id") or key not in out:
                 out[key] = r
     return out
 
@@ -123,7 +130,7 @@ def sdr_gsm_rows(path):
                 arfcn = int(r["arfcn"])
             except (ValueError, KeyError, TypeError):
                 continue
-            if arfcn not in out or (r.get("cell_id") and not out[arfcn].get("cell_id")):
+            if r.get("cell_id") or arfcn not in out:
                 out[arfcn] = r
     return out
 
@@ -150,7 +157,7 @@ def compare_lte(modem, sdr_csv, out_csv, secs):
     sdr = sdr_rows(sdr_csv)
     keys = sorted(set(cells) | set(sdr) | {k for k in neigh if k not in cells})
     t = C.Table(["EARFCN", "Band", "PCI", "Operator", "Modem Cell ID", "SDR Cell ID", "eNB", "Sector", "TAC",
-                 "Modem RSRP", "SDR level", "SDR decode ms", "Result"],
+                 "Modem RSRP", "SDR level", "Modem seen", "SDR seen", "SDR decode ms", "Result"],
                 align={k: "right" for k in ("EARFCN", "Band", "PCI", "Modem Cell ID", "SDR Cell ID", "eNB",
                                             "Sector", "TAC", "Modem RSRP", "SDR level", "SDR decode ms")})
     count = {"both": 0, "modem only": 0, "SDR only": 0, "different ID": 0, "neither decoded": 0}
@@ -171,6 +178,8 @@ def compare_lte(modem, sdr_csv, out_csv, secs):
         tac = (s.get("tac") if s and s.get("tac") else (m.get("tac") if m and m.get("tac") is not None else ""))
         dms = (s.get("decode_ms") if s else "") or ""
         sdr_lvl = (s.get("level_dbfs") if s else "") or ""        # the SDR's own received power (dBFS)
+        mseen = (m.get("seen") if m else "") or ""                # last modem scan that saw this cell
+        sseen = _hms(s.get("utc")) if s else ""                   # time the SDR last decoded it
         if mid and sid:
             res = ("both" if mid == sid else "different ID")
         elif mid:
@@ -191,9 +200,9 @@ def compare_lte(modem, sdr_csv, out_csv, secs):
         t.add([key[0], band or "-", key[1], C.op_cell(op), mid if mid else "-", sid if sid else "-",
                enb if enb != "" else "-", sector if sector != "" else "-", tac if tac != "" else "-",
                "%g" % rsrp if rsrp is not None else "-", sdr_lvl if sdr_lvl != "" else "-",
-               dms if dms != "" else "-", (note, colour)])
+               mseen or "-", sseen or "-", dms if dms != "" else "-", (note, colour)])
         rows.append([key[0], band, key[1], op, mid or "", sid or "", enb, sector, tac,
-                     "" if rsrp is None else rsrp, sdr_lvl, dms, note])
+                     "" if rsrp is None else rsrp, sdr_lvl, mseen, sseen, dms, note])
     C.heading("4G: modem vs SDR - same %.0f minutes, %d modem scans" % (secs / 60, scans))
     t.show("Every LTE cell found by either")
     C.info("  ".join("%s: %d" % (k, v) for k, v in count.items() if v))
@@ -202,7 +211,7 @@ def compare_lte(modem, sdr_csv, out_csv, secs):
     with open(out_csv, "w") as fh:
         w = csv.writer(fh)
         w.writerow(["earfcn", "band", "pci", "operator", "modem_cell_id", "sdr_cell_id", "enb", "sector", "tac",
-                    "modem_rsrp", "sdr_level_dbfs", "sdr_decode_ms", "result"])
+                    "modem_rsrp", "sdr_level_dbfs", "modem_seen", "sdr_seen", "sdr_decode_ms", "result"])
         w.writerows(rows)
     M.give_back(out_csv)
     C.info("saved %s" % out_csv)
@@ -213,7 +222,8 @@ def compare_gsm(modem, sdr_csv, out_csv, secs):
         cells, scans = dict(modem.gsm), modem.scans
     sdr = sdr_gsm_rows(sdr_csv)
     keys = sorted(set(cells) | set(sdr))
-    t = C.Table(["ARFCN", "Operator", "Modem Cell ID", "SDR Cell ID", "LAC", "Modem RSSI", "SDR power", "Result"],
+    t = C.Table(["ARFCN", "Operator", "Modem Cell ID", "SDR Cell ID", "LAC", "Modem RSSI", "SDR power",
+                 "Modem seen", "SDR seen", "Result"],
                 align={k: "right" for k in ("ARFCN", "Modem Cell ID", "SDR Cell ID", "LAC", "Modem RSSI",
                                             "SDR power")})
     count = {"both": 0, "modem only": 0, "SDR only": 0, "different ID": 0, "neither decoded": 0}
@@ -228,6 +238,8 @@ def compare_gsm(modem, sdr_csv, out_csv, secs):
             lac = s["lac"]
         rssi = m["level"] if m else None
         sdr_pwr = (s.get("power") if s else "") or ""             # the SDR's own GSM signal level
+        mseen = (m.get("seen") if m else "") or ""
+        sseen = _hms(s.get("utc")) if s else ""
         if mid and sid:
             res = ("both" if mid == sid else "different ID")
         elif mid:
@@ -239,15 +251,17 @@ def compare_gsm(modem, sdr_csv, out_csv, secs):
         count[res] += 1
         colour = {"both": "green", "modem only": "red", "SDR only": "cyan", "different ID": "yellow"}.get(res, "grey")
         t.add([arfcn, C.op_cell(op), mid if mid else "-", sid if sid else "-", lac if lac is not None else "-",
-               "%g" % rssi if rssi is not None else "-", sdr_pwr if sdr_pwr != "" else "-", (res, colour)])
+               "%g" % rssi if rssi is not None else "-", sdr_pwr if sdr_pwr != "" else "-",
+               mseen or "-", sseen or "-", (res, colour)])
         rows.append([arfcn, op, mid or "", sid or "", lac if lac is not None else "", "" if rssi is None else rssi,
-                     sdr_pwr, res])
+                     sdr_pwr, mseen, sseen, res])
     C.heading("2G: modem vs SDR - same %.0f minutes, %d modem scans" % (secs / 60, scans))
     t.show("Every GSM cell found by either")
     C.info("  ".join("%s: %d" % (k, v) for k, v in count.items() if v))
     with open(out_csv, "w") as fh:
         w = csv.writer(fh)
-        w.writerow(["arfcn", "operator", "modem_cell_id", "sdr_cell_id", "lac", "modem_rssi", "sdr_power", "result"])
+        w.writerow(["arfcn", "operator", "modem_cell_id", "sdr_cell_id", "lac", "modem_rssi", "sdr_power",
+                    "modem_seen", "sdr_seen", "result"])
         w.writerows(rows)
     M.give_back(out_csv)
     C.info("saved %s" % out_csv)

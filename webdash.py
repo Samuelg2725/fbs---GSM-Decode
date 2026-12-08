@@ -533,9 +533,11 @@ def merged_cells(field, since=None):
     rows = []
     for m in modem:
         row = sdr.get((m["earfcn"], m["pci"]))
+        su = (row or {}).get("utc") or ""
         rows.append({"earfcn": m["earfcn"], "pci": m["pci"], "operator": DB.operator_of(m["plmn"]),
                      "cell_id": m["cell_id"], "rsrp": m["level"], "rsrq": m["rsrq"],
-                     "decoded": bool(row)})
+                     "decoded": bool(row), "modem_seen": m.get("seen", ""),
+                     "sdr_seen": su[11:19] if len(su) >= 19 and su[10] == "T" else ""})
     return rows
 
 
@@ -1338,13 +1340,14 @@ def _compare_attempts(sup, tool):
                          "tac": _nd(d.get("TAC")), "lac": _nd(d.get("LAC")),
                          "sig": _nd(d.get("Modem RSRP") or d.get("Modem RSSI") or d.get("RSRP") or d.get("RSSI")),
                          "sdrsig": _nd(d.get("SDR level") or d.get("SDR power")),
+                         "mseen": _nd(d.get("Modem seen")), "sseen": _nd(d.get("SDR seen")),
                          "dms": _nd(d.get("SDR decode ms")),
                          "result": res, "cat": cat})
     label = TOOLBYK[tool]["label"] + (("  (" + summary[0] + ")") if summary[0] else "")
     cols_out = [("Tech", "tech"), ("Chan", "chan"), ("Band", "band"), ("PCI", "pci"), ("Operator", "operator"),
                 ("Modem Cell ID", "mcid"), ("SDR Cell ID", "scid"), ("eNB", "enb"), ("Sector", "sector"),
                 ("TAC", "tac"), ("LAC", "lac"), ("Modem RSRP/RSSI", "sig"), ("SDR power", "sdrsig"),
-                ("SDR decode ms", "dms"), ("Result", "result")]
+                ("Modem seen", "mseen"), ("SDR seen", "sseen"), ("SDR decode ms", "dms"), ("Result", "result")]
     return _finish(atts, cols_out, label)
 
 
@@ -1619,7 +1622,7 @@ h2.toggle{cursor:pointer;user-select:none}h2.toggle #termcar{color:#8b949e;font-
    <h3 style="margin:14px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase;letter-spacing:.03em">Target list - cells around you (modem + SDR)</h3>
    <div id=cellnote style="margin-bottom:6px"></div>
    <div id=cellbody>
-     <table><thead><tr><th>EARFCN<th>PCI<th>Operator<th>Cell ID<th>RSRP<th>RSRQ<th>SDR<th></tr></thead><tbody id=cells></tbody></table>
+     <table><thead><tr><th>EARFCN<th>PCI<th>Operator<th>Cell ID<th>RSRP<th>RSRQ<th>Modem seen<th>SDR<th>SDR seen<th></tr></thead><tbody id=cells></tbody></table>
      <small>SDR = decoded by the SDR <b>in this session</b> (a fresh ~/field/lte_cells.csv row). An old decode from a previous run is not counted.</small></div>
    <h3 style="margin:14px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase;letter-spacing:.03em">Timing &amp; IQ (while direction finding)</h3>
    <div id=dftim class=grid3></div>
@@ -1763,10 +1766,10 @@ function load(s){if(!s||!s.sys){return}
  document.getElementById('df').innerHTML=dh;
  renderTimings(s.timings);
  let c='';for(const r of s.cells){let t=s.df&&s.df.target&&s.df.target.earfcn==r.earfcn&&s.df.target.pci==r.pci;
-   c+=`<tr class="${t?'tgt':''}"><td>${r.earfcn}<td>${r.pci}<td>${r.operator||''}<td>${r.cell_id!=null?r.cell_id:'-'}<td>${r.rsrp}<td>${r.rsrq}`+
-      `<td class="${r.decoded?'green':'grey'}">${r.decoded?'decoded':'-'}`+
+   c+=`<tr class="${t?'tgt':''}"><td>${r.earfcn}<td>${r.pci}<td>${r.operator||''}<td>${r.cell_id!=null?r.cell_id:'-'}<td>${r.rsrp}<td>${r.rsrq}<td>${r.modem_seen||'-'}`+
+      `<td class="${r.decoded?'green':'grey'}">${r.decoded?'decoded':'-'}<td>${r.sdr_seen||'-'}`+
       `<td><button class=df onclick="dfcell(${r.earfcn},${r.pci},'${(r.operator||'').replace(/'/g,'')}',${r.cell_id!=null?r.cell_id:'null'})">DF</button></tr>`}
- document.getElementById('cells').innerHTML=c||'<tr><td colspan=8 class=grey>no cells yet - start the modem scan</td></tr>';
+ document.getElementById('cells').innerHTML=c||'<tr><td colspan=10 class=grey>no cells yet - start the modem scan</td></tr>';
  // when there is nothing live to point at, collapse this card to a single line instead of a big empty/stale table
  let slim=!s.cells.length&&!s.modem_on;
  document.getElementById('cellbody').style.display=slim?'none':'';

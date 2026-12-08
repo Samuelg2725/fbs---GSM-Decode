@@ -120,6 +120,8 @@ def modem_cells(path, keep_secs=120, fresh_s=None):
     out = []
     for key, c in best.items():
         if fresh_s is None or (last_seen.get(key) and last_seen[key] >= now - fresh_s):
+            ls = last_seen.get(key)
+            c["seen"] = time.strftime("%H:%M:%S", time.localtime(ls)) if ls else ""
             out.append(c)
     return sorted(out, key=lambda c: -c["level"])
 
