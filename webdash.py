@@ -216,6 +216,8 @@ def _targets_to_flags(name, targets):
         return ["--channel", toks[0]]                      # one channel only
     if name == "cells":
         return ["--cells"] + toks                          # EARFCN:PCI,PCI tokens, passed through
+    if name == "earfcn":
+        return ["--earfcn"] + toks                          # compare: specific LTE carriers to sweep
     return []
 
 
@@ -269,8 +271,9 @@ TOOLS = [
   "opts": [{"k": "band5", "label": "5 GHz", "type": "check", "flag": "--band", "value": "5"},
            {"k": "bssid", "label": "BSSID", "type": "text", "flag": "--bssid"}]},
  # ---- modem + SDR together ----------------------------------------------------------------------------------
- {"k": "compare", "label": "Compare (modem+SDR)", "group": "Modem + SDR together", "family": "none",
-  "base": ["compare_scan.py"], "cont": True, "sdr": True, "target": None,
+ {"k": "compare", "label": "Compare (modem+SDR)", "group": "Modem + SDR together", "family": "earfcn",
+  "base": ["compare_scan.py"], "cont": True, "sdr": True,
+  "target": "EARFCNs e.g. 6300 6400  -  blank = UK list + whatever the modem heard",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
  {"k": "sync", "label": "Sync check (same cell)", "group": "Modem + SDR together", "family": "cells",
   "base": ["sync_check.py"], "cont": False, "sdr": True, "need_target": True,

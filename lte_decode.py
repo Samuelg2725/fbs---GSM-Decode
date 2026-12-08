@@ -45,7 +45,10 @@ import pcap_out                                      # noqa: E402
 from lte_pci_search import search_samples            # noqa: E402
 
 BLADE_LIBS = "/usr/local/lib"
-SC16 = "/dev/shm/_lte.sc16"
+# Per-user, per-process scratch file. A fixed name collided across privilege levels: the dashboard starts tools
+# as root (sudo), compare_scan re-runs the SDR as the normal user, and /dev/shm is sticky, so a root-owned
+# _lte.sc16 could not be deleted by the user's run -> PermissionError. Keeping it unique sidesteps that entirely.
+SC16 = "/dev/shm/_lte_%d_%d.sc16" % (os.getuid(), os.getpid())
 # capture rate needed for a cell width (resource blocks): 10 MHz -> 15.36, 15 MHz -> 23.04, 20 MHz -> 30.72 Msps
 RATES = [(15.36e6, 50), (23.04e6, 75), (30.72e6, 100)]
 BW_MHZ = {6: 1.4, 15: 3, 25: 5, 50: 10, 75: 15, 100: 20}
@@ -180,8 +183,11 @@ def _cli_raw(freq_hz, rate, secs, gain, dual, gain2=None):
     [I1, Q1] or [I1, Q1, I2, Q2]. Includes the tuning transient. None on failure."""
     n = int(rate * (secs + 0.01))
     chans = 2 if dual else 1
-    if os.path.exists(SC16):
-        os.remove(SC16)
+    try:
+        if os.path.exists(SC16):
+            os.remove(SC16)
+    except OSError:
+        pass                                             # someone else's stale file - our name is unique, ignore it
     cmd = ["bladeRF-cli", "-e", "set agc off" if dual else "set agc rx off",
            "-e", "set frequency rx %d" % int(freq_hz),
            "-e", "set samplerate rx %d" % int(rate),
@@ -593,7 +599,7 @@ def clean_leftovers():
     import glob
     n = C.stop_leftovers(("lte_decode", "lte_track", "gsm_arfcn_fast", "gsm_dual", "gsm_neigh"), ("pdsch_ue",))
     freed = 0
-    for f in glob.glob("/dev/shm/lte_dec_*") + glob.glob("/dev/shm/tmp*.cf32") + [SC16]:
+    for f in glob.glob("/dev/shm/lte_dec_*") + glob.glob("/dev/shm/tmp*.cf32") + glob.glob("/dev/shm/_lte_*.sc16"):
         try:
             freed += os.path.getsize(f)
             os.remove(f)
