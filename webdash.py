@@ -1280,7 +1280,8 @@ def _compare_attempts(sup, tool):
                          "chan": _nd(d.get("ARFCN") or d.get("EARFCN")), "pci": _nd(d.get("PCI")),
                          "operator": _nd(d.get("Operator")), "mcid": _nd(d.get("Modem Cell ID")),
                          "scid": _nd(d.get("SDR Cell ID")), "lac": _nd(d.get("LAC")),
-                         "sig": _nd(d.get("Modem RSRP") or d.get("Modem RSSI")), "result": res, "cat": cat})
+                         "sig": _nd(d.get("Modem RSRP") or d.get("Modem RSSI") or d.get("RSRP") or d.get("RSSI")),
+                         "result": res, "cat": cat})
     label = TOOLBYK[tool]["label"] + (("  (" + summary[0] + ")") if summary[0] else "")
     cols_out = [("Tech", "tech"), ("Chan", "chan"), ("PCI", "pci"), ("Operator", "operator"),
                 ("Modem Cell ID", "mcid"), ("SDR Cell ID", "scid"), ("LAC", "lac"), ("Signal", "sig"),
@@ -1297,11 +1298,50 @@ def _attempts(sup):
         t = fn(sup)
         if t:
             out[tool] = t
-    for tool in ("compare", "compare_gsm", "compare_both"):
+    for tool in ("compare", "compare_gsm", "compare_both", "sync"):
         t = _compare_attempts(sup, tool)
         if t:
             out[tool] = t
+    t = _modem_timing_attempts(sup)
+    if t:
+        out["modem_timing"] = t
     return out
+
+
+# ---- Modem timing: how long the modem takes to scan each band, and what it finds ----
+def _modem_timing_attempts(sup):
+    ok, path = _running_or_recent(sup, "modem_timing")
+    if not ok:
+        return None
+    cols, rows = [None], [None]
+    tables = [None]
+    for raw in _this_run(DB.tail(path, 2000)):
+        line = _ANSI.sub("", raw)
+        if line.strip().startswith("|"):
+            fields = [f.strip() for f in line.strip().strip("|").split("|")]
+            if "Technology" in fields and "Seconds" in fields:
+                cols[0], rows[0] = fields, []
+            elif cols[0] is not None and len(fields) == len(cols[0]):
+                rows[0].append(dict(zip(cols[0], fields)))
+        elif cols[0] is not None and not line.strip().startswith("+"):
+            tables[0] = (cols[0], rows[0])
+            cols[0], rows[0] = None, None
+    if cols[0] is not None and rows[0]:
+        tables[0] = (cols[0], rows[0])
+    if not tables[0]:
+        return None
+    atts = []
+    for d in tables[0][1]:
+        cells = _nd(d.get("Cells"))
+        res = d.get("Result", "")
+        cat = ("none" if ("error" in res.lower() or "not supported" in res.lower())
+               else "ok" if (cells and cells not in ("0", "-")) else "empty")
+        atts.append({"tech": _nd(d.get("Technology")), "band": _nd(d.get("Band")), "secs": _nd(d.get("Seconds")),
+                     "first": _nd(d.get("First cell at")), "cells": cells, "operators": _nd(d.get("Operators")),
+                     "result": res, "cat": cat})
+    cols_out = [("Technology", "tech"), ("Band", "band"), ("Seconds", "secs"), ("First cell at", "first"),
+                ("Cells", "cells"), ("Operators", "operators"), ("Result", "result")]
+    return _finish(atts, cols_out, TOOLBYK["modem_timing"]["label"])
 
 
 def _pcaps(field):
@@ -1548,9 +1588,9 @@ function rec(){let lb=(document.getElementById('reclabel')||{}).value||'';
 function dial(deg){let w=31,i=Math.max(0,Math.min(w-1,Math.round((deg+90)/180*(w-1))));return '['+'-'.repeat(i)+'|'+'-'.repeat(w-1-i)+']'}
 function st(l,v){return `<div class=stat><span>${l}</span><span>${v}</span></div>`}
 const RCATS=[['all','All'],['ok','Decoded'],['part','Partial'],['none','Nothing'],['empty','Empty']];
-const RUNIT={lte:'freq',nr:'freq',gsm:'ARFCN',wifi:'channel',lte_track:'cell',gsm_track:'reading',
- wifi_watch:'device',compare:'cell',compare_gsm:'cell',compare_both:'cell',sync:'cell'};
-const RORDER=['lte','lte_track','nr','gsm','gsm_track','wifi','wifi_watch','compare','compare_gsm','compare_both','sync'];
+const RUNIT={lte:'freq',nr:'freq',gsm:'ARFCN',wifi:'channel',lte_track:'cell',gsm_track:'cell',
+ wifi_watch:'device',compare:'cell',compare_gsm:'cell',compare_both:'cell',sync:'cell',modem_timing:'band'};
+const RORDER=['lte','lte_track','nr','gsm','gsm_track','wifi','wifi_watch','compare','compare_gsm','compare_both','sync','modem_timing'];
 function setFilter(f){FILTER=f;renderResults(CUR)}
 function cell(v){return (v===''||v==null)?'<span class=grey>-</span>':v}
 function attTable(k,tb,run){let ri=tb.cols.indexOf('Result'),unit=RUNIT[k]||'row';
