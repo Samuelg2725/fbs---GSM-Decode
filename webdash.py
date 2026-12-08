@@ -274,14 +274,14 @@ TOOLS = [
            {"k": "bssid", "label": "BSSID", "type": "text", "flag": "--bssid"}]},
  # ---- modem + SDR together ----------------------------------------------------------------------------------
  {"k": "compare", "label": "Compare 4G (modem+SDR)", "group": "Modem + SDR together", "family": "earfcn",
-  "base": ["compare_scan.py", "--rat", "lte"], "cont": True, "sdr": True,
+  "base": ["compare_scan.py", "--rat", "lte", "--loop"], "cont": True, "sdr": True,
   "target": "EARFCNs e.g. 6300 6400  -  blank = UK list + what the modem heard",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
  {"k": "compare_gsm", "label": "Compare 2G (modem+SDR)", "group": "Modem + SDR together", "family": "arfcn",
-  "base": ["compare_scan.py", "--rat", "gsm"], "cont": True, "sdr": True,
+  "base": ["compare_scan.py", "--rat", "gsm", "--loop"], "cont": True, "sdr": True,
   "target": "ARFCNs e.g. 13 22 975  -  blank = what the modem heard, else band 900", "opts": []},
  {"k": "compare_both", "label": "Compare 2G+4G (modem+SDR)", "group": "Modem + SDR together", "family": "earfcn",
-  "base": ["compare_scan.py", "--rat", "both"], "cont": True, "sdr": True,
+  "base": ["compare_scan.py", "--rat", "both", "--loop"], "cont": True, "sdr": True,
   "target": "LTE EARFCNs  -  blank = UK list; the 2G side sweeps what the modem heard / band 900",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
  {"k": "sync", "label": "Sync check (same cell)", "group": "Modem + SDR together", "family": "cells",
@@ -745,6 +745,7 @@ _RE_FOUND = re.compile(r"PCI (\d+)\s*\(strength (\d+)")
 _RE_TIMING = re.compile(r"timing:\s*PCI (\d+)\s+decode\s+([\d.]+)\s*ms\s*->\s*(.+?)\s*$")
 _RE_DECODED = re.compile(r"PCI (\d+)\s+(?:decoded|still on air)\s+Cell ID (\d+)"
                          r"(?: \(eNB (\d+), sector (\d+)\))?(?:\s+TAC (\d+))?\s+(.+?)\s+(\d{3})-(\d{2,3})\b")
+_RE_CARDONE = re.compile(r"carrier done in ([\d.]+)\s*s")
 
 
 def _cat_of(text):
@@ -789,12 +790,15 @@ def _lte_attempts(sup):
             close()
             cur[0] = {"loop": cur_pass[0] or 1, "mhz": mc.group(1), "earfcn": mc.group(2), "band": mc.group(3),
                       "gain": "", "gain_from": "", "pcis": {}, "cat": "empty", "result": "no cell",
-                      "found": "none", "cell_id": "", "operator": "", "rx": "", "decode_ms": ""}
+                      "found": "none", "cell_id": "", "operator": "", "rx": "", "decode_ms": "", "took": ""}
             atts.append(cur[0])
             continue
         a = cur[0]
         if not a:
             continue
+        mcd = _RE_CARDONE.search(line)
+        if mcd:
+            a["took"] = round(float(mcd.group(1)), 1)        # wall-clock seconds this carrier took, end to end
         g = _RE_AUTOGAIN.search(line)
         if g:
             a["gain_from"], a["gain"] = g.group(1), g.group(2)
@@ -825,7 +829,8 @@ def _lte_attempts(sup):
             a["gain"] = "%s (%s→%s)" % (a["gain"], a["gain_from"], a["gain"])
     cols = [("Loop", "loop"), ("MHz", "mhz"), ("EARFCN", "earfcn"), ("Band", "band"), ("Gain", "gain"),
             ("Found", "found"), ("Result", "result"), ("Cell ID", "cell_id"), ("Operator", "operator"),
-            ("eNB", "enb"), ("Sector", "sector"), ("TAC", "tac"), ("RX1/RX2", "rx"), ("decode ms", "decode_ms")]
+            ("eNB", "enb"), ("Sector", "sector"), ("TAC", "tac"), ("RX1/RX2", "rx"), ("decode ms", "decode_ms"),
+            ("Took s", "took")]
     return _finish(atts, cols, TOOLBYK["lte"]["label"])
 
 

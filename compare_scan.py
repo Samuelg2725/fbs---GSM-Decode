@@ -242,6 +242,9 @@ def main():
     ap.add_argument("--earfcn", type=int, nargs="+", help="SDR LTE carriers (default: UK list + the modem's)")
     ap.add_argument("--arfcn", type=int, nargs="+", help="SDR GSM channels (default: band 900)")
     ap.add_argument("--sdr-args", default="", help="extra lte_decode.py options, e.g. '--dual --retries 4'")
+    ap.add_argument("--loop", action="store_true",
+                    help="keep re-sweeping with the SDR and reprinting the comparison until Ctrl-C "
+                         "(the modem scans throughout); without it the SDR does a single sweep")
     ap.add_argument("--timeout", type=float, default=600, help="seconds per modem scan (default 600)")
     args, passthrough = ap.parse_known_args()
     sdr_extra = passthrough + args.sdr_args.split()   # any lte_decode.py option, e.g. --dual, goes to the 4G SDR
@@ -274,40 +277,59 @@ def main():
     if args.rat in ("gsm", "both"):
         C.info("modem heard %d GSM cells: %s" % (len(seen_gsm), " ".join("%d" % a for a in seen_gsm) or "-"))
 
-    # ---- the 4G SDR sweep ----
-    if args.rat in ("lte", "both"):
-        earfcns = args.earfcn
-        if not earfcns:
-            old = set()
-            if os.path.exists(M.OUT_CSV):
-                with open(M.OUT_CSV) as fh:
-                    for r in csv.DictReader(fh):
-                        if r.get("rat") == "LTE":
-                            try:
-                                old.add(int(r["freq"]))
-                            except (ValueError, TypeError):
-                                pass
-            earfcns = sorted(set(uk_earfcns()) | {k[0] for k in seen_lte} | old)
-        C.heading("SDR 4G: one pass through %d carriers (the modem keeps scanning meanwhile)" % len(earfcns))
-        run_sdr("lte_decode.py", ["--earfcn"] + [str(e) for e in earfcns], lte_sdr_csv, sdr_extra)
+    def lte_targets():
+        """The LTE carriers to sweep: what was asked, else the UK list plus every EARFCN the modem has heard so
+        far (re-read each pass, so a carrier the modem finds later gets swept on the next loop)."""
+        if args.earfcn:
+            return args.earfcn
+        old = set()
+        if os.path.exists(M.OUT_CSV):
+            with open(M.OUT_CSV) as fh:
+                for r in csv.DictReader(fh):
+                    if r.get("rat") == "LTE":
+                        try:
+                            old.add(int(r["freq"]))
+                        except (ValueError, TypeError):
+                            pass
+        with modem.lock:
+            heard = {k[0] for k in modem.cells}
+        return sorted(set(uk_earfcns()) | heard | old)
 
-    # ---- the 2G SDR sweep (single antenna; lte-only flags do not apply) ----
-    if args.rat in ("gsm", "both"):
+    def gsm_targets():
         if args.arfcn:
-            gsm_tgt = ["--arfcn"] + [str(a) for a in args.arfcn]
-        elif seen_gsm:
-            gsm_tgt = ["--arfcn"] + [str(a) for a in seen_gsm]
-        else:
-            gsm_tgt = ["--band", "900"]
-        C.heading("SDR 2G: one pass through %s" % ("ARFCNs " + " ".join(gsm_tgt[1:]) if gsm_tgt[0] == "--arfcn"
-                                                   else "band 900"))
-        run_sdr("gsm_arfcn_fast.py", gsm_tgt + ["--passes", "1"], gsm_sdr_csv, [])
+            return ["--arfcn"] + [str(a) for a in args.arfcn]
+        with modem.lock:
+            heard = sorted(modem.gsm)
+        return (["--arfcn"] + [str(a) for a in heard]) if heard else ["--band", "900"]
 
+    # The modem thread keeps scanning on its own the whole time. The SDR sweeps once through its carriers; with
+    # --loop it then starts over, and the comparison is reprinted after every sweep, until Ctrl-C (or the
+    # dashboard stops the tool). Each SDR pass appends to the same CSV, so the comparison is cumulative-best.
+    passn = 0
+    try:
+        while True:
+            passn += 1
+            if args.loop:
+                C.heading("Compare pass %d  (modem has done %d scans; Ctrl-C to stop)" % (passn, modem.scans))
+            finished = True
+            if args.rat in ("lte", "both"):
+                earfcns = lte_targets()
+                C.heading("SDR 4G: sweep of %d carriers (the modem keeps scanning meanwhile)" % len(earfcns))
+                finished = run_sdr("lte_decode.py", ["--earfcn"] + [str(e) for e in earfcns], lte_sdr_csv, sdr_extra)
+            if finished and args.rat in ("gsm", "both"):
+                gt = gsm_targets()
+                C.heading("SDR 2G: sweep of %s" % ("ARFCNs " + " ".join(gt[1:]) if gt[0] == "--arfcn" else "band 900"))
+                finished = run_sdr("gsm_arfcn_fast.py", gt + ["--passes", "1"], gsm_sdr_csv, [])
+            if args.rat in ("lte", "both"):
+                compare_lte(modem, lte_sdr_csv, lte_out, time.time() - t0)
+            if args.rat in ("gsm", "both"):
+                compare_gsm(modem, gsm_sdr_csv, gsm_out, time.time() - t0)
+            if not args.loop or not finished:
+                break
+    except KeyboardInterrupt:
+        print("")
+        C.warn("stopped")
     modem.stop.set()
-    if args.rat in ("lte", "both"):
-        compare_lte(modem, lte_sdr_csv, lte_out, time.time() - t0)
-    if args.rat in ("gsm", "both"):
-        compare_gsm(modem, gsm_sdr_csv, gsm_out, time.time() - t0)
     return 0
 
 
