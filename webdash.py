@@ -31,6 +31,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -496,7 +497,7 @@ def merged_cells(field, since=None):
     return rows
 
 
-REC = {"on": False, "path": None}
+REC = {"on": False, "dir": None, "label": "", "started": 0.0, "pcaps": set(), "rows": 0}
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")              # strip terminal colour codes for the web view
 
 
@@ -546,10 +547,12 @@ def build_state(sup):
     state = {"time": time.strftime("%H:%M:%S"), "df_mode": sup.df_mode, "sys": sys_stats,
              "jobs": jobs, "cells": merged_cells(field, since=sup.t0), "df": df, "logs": logs,
              "timings": _timings(sup), "results": _results(sup, sup.t0), "pcaps": _pcaps(field),
-             "attempts": _attempts(sup),
-             "recording": REC["on"], "tools": TOOLS, "modem_on": sup.running("modem"), "cells_age": cells_age}
-    if REC["on"] and REC["path"]:
-        _record_row(state)
+             "records": _records(field), "attempts": _attempts(sup),
+             "recording": REC["on"], "rec_label": REC["label"], "rec_dir": os.path.basename(REC["dir"] or ""),
+             "rec_rows": REC["rows"], "rec_pcaps": len(REC["pcaps"]),
+             "tools": TOOLS, "modem_on": sup.running("modem"), "cells_age": cells_age}
+    if REC["on"] and REC["dir"]:
+        _record_snapshot(state, field)
     return state
 
 
@@ -1219,15 +1222,99 @@ def _pcaps(field):
     return out
 
 
-def _record_row(state):
-    s = state["sys"]
-    new = not os.path.exists(REC["path"])
+def _records(field):
+    """Saved field-capture sessions, newest first, each downloadable as one zip."""
+    out = []
     try:
-        with open(REC["path"], "a") as fh:
+        dirs = sorted(glob.glob(os.path.join(field, "records", "*")), key=os.path.getmtime, reverse=True)
+    except OSError:
+        dirs = []
+    for d in dirs[:20]:
+        if not os.path.isdir(d):
+            continue
+        try:
+            files = glob.glob(os.path.join(d, "*"))
+            mb = round(sum(os.path.getsize(f) for f in files) / 1e6, 2)
+            pcaps = sum(1 for f in files if ".pcap" in f)
+            out.append({"name": os.path.basename(d), "mb": mb, "files": len(files), "pcaps": pcaps,
+                        "age": round(time.time() - os.path.getmtime(d))})
+        except OSError:
+            continue
+    return out
+
+
+def _safe_label(s):
+    s = re.sub(r"[^A-Za-z0-9._-]+", "_", (s or "").strip()).strip("_")
+    return s[:48] or "capture"
+
+
+def rec_start(field, label):
+    label = _safe_label(label)
+    d = os.path.join(field, "records", "%s_%s" % (label, time.strftime("%Y%m%d_%H%M%S")))
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError as e:
+        return "could not start recording: %s" % e
+    REC.update(on=True, dir=d, label=label, started=time.time(), pcaps=set(), rows=0)
+    try:
+        with open(os.path.join(d, "session.json"), "w") as fh:
+            json.dump({"label": label, "started": C.utc_iso(), "host": socket.gethostname()}, fh)
+    except OSError:
+        pass
+    return "recording to records/%s" % os.path.basename(d)
+
+
+def rec_stop():
+    d, label, rows, started = REC["dir"], REC["label"], REC["rows"], REC["started"]
+    pcaps = sorted(REC["pcaps"])
+    REC.update(on=False, dir=None, label="", started=0.0, pcaps=set(), rows=0)
+    if not d:
+        return "not recording"
+    try:
+        with open(os.path.join(d, "session.json"), "w") as fh:
+            json.dump({"label": label, "stopped": C.utc_iso(), "duration_s": round(time.time() - started),
+                       "snapshots": rows, "pcaps": [os.path.basename(p) for p in pcaps],
+                       "host": socket.gethostname()}, fh, indent=1)
+    except OSError:
+        pass
+    return "saved recording records/%s (%d snapshots, %d pcap(s))" % (os.path.basename(d), rows, len(pcaps))
+
+
+def _record_snapshot(state, field):
+    """While recording: append the whole-machine stats and the live results/timings each poll, and pull in any
+    pcap the tools have just written so one named folder holds everything captured at this spot."""
+    d = REC["dir"]
+    s = state["sys"]
+    try:
+        stats = os.path.join(d, "stats.csv")
+        new = not os.path.exists(stats)
+        with open(stats, "a") as fh:
             if new:
-                fh.write("utc,cpu_pct,load,mem_used_mb,mem_total_mb,temp_c,disk_free_gb\n")
-            fh.write("%s,%s,%s,%s,%s,%s,%s\n" % (C.utc_iso(), s.get("cpu"), s.get("load"), s.get("mem_used"),
-                     s.get("mem_total"), s.get("temp"), s.get("disk_free_gb")))
+                fh.write("utc,cpu_all_cores_pct,cpu_whole_pc_pct,sdr_cpu_pct,load_1m,"
+                         "mem_used_mb,mem_total_mb,cpu_temp_c,disk_free_gb\n")
+            fh.write("%s,%s,%s,%s,%s,%s,%s,%s,%s\n" % (
+                C.utc_iso(), s.get("cpu_total"), s.get("cpu"), s.get("sdr_cpu"), s.get("load"),
+                s.get("mem_used"), s.get("mem_total"), s.get("temp"), s.get("disk_free_gb")))
+        # the decoded cells + timings + DF + which tools are running, one JSON object per poll
+        with open(os.path.join(d, "results.jsonl"), "a") as fh:
+            fh.write(json.dumps({"utc": C.utc_iso(), "sys": s, "attempts": state.get("attempts"),
+                                 "df": state.get("df"), "timings": state.get("timings"),
+                                 "running": [k for k, v in state["jobs"].items() if v.get("running")]}) + "\n")
+        REC["rows"] += 1
+    except OSError:
+        pass
+    # tag every pcap written since recording began into the session folder (hard link, falls back to copy)
+    try:
+        for p in glob.glob(os.path.join(field, "pcap", "*.pcap*")):
+            if p in REC["pcaps"] or os.path.getmtime(p) < REC["started"] - 2:
+                continue
+            dest = os.path.join(d, "%s_%s" % (REC["label"], os.path.basename(p)))
+            try:
+                if not os.path.exists(dest):
+                    os.link(p, dest)
+            except OSError:
+                shutil.copy2(p, dest)
+            REC["pcaps"].add(p)
     except OSError:
         pass
 
@@ -1284,7 +1371,7 @@ h2.toggle{cursor:pointer;user-select:none}h2.toggle #termcar{color:#8b949e;font-
 <header><h1>FBS field dashboard</h1><span id=clock class=grey></span>
 <span class=row>DF source: <b id=dfmode></b> <button onclick="ctl('auto')">back to AUTO</button></span>
 <span class=row>spacing <input id=sp size=4 value="0.18"> m</span>
-<span class=row><button id=recbtn onclick="rec()">start recording stats</button></span>
+<span class=row>capture <input id=reclabel size=14 placeholder="e.g. liverpool_6400"> <button id=recbtn onclick="rec()">● record</button><small id=recstat class=grey></small></span>
 <span class=row style="margin-left:auto"><button onclick="ctl('stop_all')" style="background:#6e1414;border-color:#f85149">■ STOP ALL</button></span>
 </header>
 <div class=wrap>
@@ -1316,6 +1403,8 @@ h2.toggle{cursor:pointer;user-select:none}h2.toggle #termcar{color:#8b949e;font-
    <pre id=logview class=term></pre><small>the full output of the selected tool, live - gain lines, cell search, interference cancellation, the result tables, 5G sweep, track cycles. Follows the tail unless you scroll up. Click the heading to collapse this section.</small></div></div>
  <div class=card style="grid-column:1/-1"><h2>pcap files (~/field/pcap)</h2><div id=pcaps></div>
    <small>click a filename to download it onto this computer (the Mac). ✕ deletes it on the mini PC.</small></div>
+ <div class=card style="grid-column:1/-1"><h2>field captures (~/field/records)</h2><div id=records></div>
+   <small>each is one named session: stats over time (CPU/RAM/temp), the decoded results + timings, and its pcaps. Click to download the whole session as a zip.</small></div>
 </div>
 <script>
 const TARGETS={},OPTS={},META={};
@@ -1355,7 +1444,8 @@ function dfctl(){let on=CUR&&CUR.jobs&&CUR.jobs.df&&CUR.jobs.df.running;
 function dfcell(e,p,op,cid){fetch('/api/target',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({earfcn:e,pci:p,operator:op,cell_id:cid,spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(poll)}
 function pcapDel(n){if(confirm('Delete '+n+'?'))fetch('/api/pcap_delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})}).then(r=>r.json()).then(poll)}
-function rec(){fetch('/api/record',{method:'POST'}).then(r=>r.json()).then(poll)}
+function rec(){let lb=(document.getElementById('reclabel')||{}).value||'';
+ fetch('/api/record',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label:lb})}).then(r=>r.json()).then(poll)}
 function dial(deg){let w=31,i=Math.max(0,Math.min(w-1,Math.round((deg+90)/180*(w-1))));return '['+'-'.repeat(i)+'|'+'-'.repeat(w-1-i)+']'}
 function st(l,v){return `<div class=stat><span>${l}</span><span>${v}</span></div>`}
 const RCATS=[['all','All'],['ok','Decoded'],['part','Partial'],['none','Nothing'],['empty','Empty']];
@@ -1415,8 +1505,10 @@ function load(s){if(!s||!s.sys){return}
  let dfon=s.jobs.df&&s.jobs.df.running,dfb=document.getElementById('dfbtn');
  dfb.textContent=dfon?'■ stop Direction find':'▶ Direction find';dfb.className=dfon?'on':'';
  document.getElementById('dfstat').textContent=dfon?`running ${s.jobs.df.uptime}s`:'stopped';
- document.getElementById('recbtn').textContent=s.recording?'stop recording stats':'start recording stats';
+ document.getElementById('recbtn').textContent=s.recording?'■ stop recording':'● record';
  document.getElementById('recbtn').className=s.recording?'on':'';
+ document.getElementById('recstat').innerHTML=s.recording?` <span class=green>REC</span> ${s.rec_label||''} · ${s.rec_rows||0} snapshots · ${s.rec_pcaps||0} pcap(s)`:'';
+ {let rl=document.getElementById('reclabel');if(rl&&s.recording&&rl.value!==s.rec_label)rl.value=s.rec_label;}
  renderJobs(s);
  let sy=s.sys,h='';
  h+=`<div class=stat><span>CPU <small class=grey>all ${sy.cores||'?'} cores, like top</small></span><span>${sy.cpu_total!=null?sy.cpu_total+'%':'-'}</span></div>`+bar(sy.cpu);
@@ -1471,6 +1563,8 @@ function load(s){if(!s||!s.sys){return}
  }
  let pc=s.pcaps||[];
  document.getElementById('pcaps').innerHTML=pc.length?pc.map(f=>`<div class=stat><span><a class=dl href="/api/pcap?name=${encodeURIComponent(f.name)}" download>${f.name}</a></span><span>${f.mb} MB · ${f.age}s ago <span class=del title="delete" onclick="pcapDel('${f.name}')">✕</span></span></div>`).join(''):'<small class=grey>none yet</small>';
+ let rc=s.records||[],re=document.getElementById('records');
+ if(re)re.innerHTML=rc.length?rc.map(f=>`<div class=stat><span><a class=dl href="/api/record_zip?dir=${encodeURIComponent(f.name)}" download>${f.name}.zip</a></span><span>${f.mb} MB · ${f.files} file(s)${f.pcaps?', '+f.pcaps+' pcap':''} · ${f.age}s ago</span></div>`).join(''):'<small class=grey>none yet - type a label and hit ● record</small>';
 }
 function poll(){fetch('/api/state').then(r=>r.json()).then(load).catch(()=>{})}
 try{if(localStorage.getItem('termhide')){document.getElementById('termbody').classList.add('hide');document.getElementById('termcar').textContent='▸'}}catch(e){}
@@ -1508,7 +1602,36 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(build_state(self.sup)))
         if self.path.startswith("/api/pcap?"):
             return self._serve_pcap()
+        if self.path.startswith("/api/record_zip?"):
+            return self._serve_record_zip()
         self._send(404, "{}")
+
+    def _serve_record_zip(self):
+        """Download a whole capture session as one zip (stats.csv, results.jsonl, session.json and its pcaps)."""
+        import io
+        import zipfile
+        from urllib.parse import urlparse, parse_qs
+        want = (parse_qs(urlparse(self.path).query).get("dir") or [""])[0]
+        rdir = os.path.join(self.sup.field, "records")
+        path = os.path.join(rdir, os.path.basename(want))
+        if not want or not os.path.isdir(path) or os.path.dirname(os.path.abspath(path)) != os.path.abspath(rdir):
+            return self._send(404, "{}")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for f in sorted(glob.glob(os.path.join(path, "*"))):
+                if os.path.isfile(f):
+                    z.write(f, os.path.join(os.path.basename(path), os.path.basename(f)))
+        data = buf.getvalue()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Disposition", 'attachment; filename="%s.zip"' % os.path.basename(path))
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
 
     def _serve_pcap(self):
         """Download one pcap file to the browser (click a file in the list -> saves on the Mac). The name is
@@ -1576,10 +1699,11 @@ class Handler(BaseHTTPRequestHandler):
                     pass
             return self._send(200, json.dumps({"deleted": ok}))
         if self.path == "/api/record":
-            REC["on"] = not REC["on"]
             if REC["on"]:
-                REC["path"] = os.path.join(self.sup.field, "dashboard_stats.csv")
-            return self._send(200, json.dumps({"recording": REC["on"], "path": REC["path"]}))
+                msg = rec_stop()
+            else:
+                msg = rec_start(self.sup.field, b.get("label", ""))
+            return self._send(200, json.dumps({"recording": REC["on"], "label": REC["label"], "msg": msg}))
         self._send(404, "{}")
 
 
