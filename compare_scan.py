@@ -78,11 +78,13 @@ class Modem(threading.Thread):
                             key, d = c["freq"], self.gsm        # one best cell per ARFCN
                         else:
                             continue
+                        # Keep the LATEST reading (not the best ever), so the signal tracks you moving around.
+                        # A scan that re-sees the cell without resolving its Cell ID keeps the known one.
                         old = d.get(key)
-                        if old is None or c["level"] > old["level"]:
-                            c["times"] = (old or {}).get("times", 0)
-                            d[key] = c
-                        d[key]["times"] = d[key].get("times", 0) + 1
+                        if old and not c.get("cell_id") and old.get("cell_id"):
+                            c["cell_id"] = old["cell_id"]
+                        c["times"] = (old or {}).get("times", 0) + 1
+                        d[key] = c
                     for n in neigh:
                         key = (n["freq"], n["pci"])
                         if key not in self.neigh or n["rsrp"] > self.neigh[key]["rsrp"]:
@@ -148,9 +150,9 @@ def compare_lte(modem, sdr_csv, out_csv, secs):
     sdr = sdr_rows(sdr_csv)
     keys = sorted(set(cells) | set(sdr) | {k for k in neigh if k not in cells})
     t = C.Table(["EARFCN", "Band", "PCI", "Operator", "Modem Cell ID", "SDR Cell ID", "eNB", "Sector", "TAC",
-                 "Modem RSRP", "Result"],
+                 "Modem RSRP", "SDR decode ms", "Result"],
                 align={k: "right" for k in ("EARFCN", "Band", "PCI", "Modem Cell ID", "SDR Cell ID", "eNB",
-                                            "Sector", "TAC", "Modem RSRP")})
+                                            "Sector", "TAC", "Modem RSRP", "SDR decode ms")})
     count = {"both": 0, "modem only": 0, "SDR only": 0, "different ID": 0, "neither decoded": 0}
     rows = []
     for key in keys:
@@ -167,6 +169,7 @@ def compare_lte(modem, sdr_csv, out_csv, secs):
         sector = (s.get("sector") if s and s.get("sector") else (m.get("sector") if m and m.get("sector") is not None
                                                                  else (cid % 256 if cid else "")))
         tac = (s.get("tac") if s and s.get("tac") else (m.get("tac") if m and m.get("tac") is not None else ""))
+        dms = (s.get("decode_ms") if s else "") or ""
         if mid and sid:
             res = ("both" if mid == sid else "different ID")
         elif mid:
@@ -186,9 +189,9 @@ def compare_lte(modem, sdr_csv, out_csv, secs):
         colour = {"both": "green", "modem only": "red", "SDR only": "cyan", "different ID": "yellow"}.get(res, "grey")
         t.add([key[0], band or "-", key[1], C.op_cell(op), mid if mid else "-", sid if sid else "-",
                enb if enb != "" else "-", sector if sector != "" else "-", tac if tac != "" else "-",
-               "%g" % rsrp if rsrp is not None else "-", (note, colour)])
+               "%g" % rsrp if rsrp is not None else "-", dms if dms != "" else "-", (note, colour)])
         rows.append([key[0], band, key[1], op, mid or "", sid or "", enb, sector, tac,
-                     "" if rsrp is None else rsrp, note])
+                     "" if rsrp is None else rsrp, dms, note])
     C.heading("4G: modem vs SDR - same %.0f minutes, %d modem scans" % (secs / 60, scans))
     t.show("Every LTE cell found by either")
     C.info("  ".join("%s: %d" % (k, v) for k, v in count.items() if v))
@@ -197,7 +200,7 @@ def compare_lte(modem, sdr_csv, out_csv, secs):
     with open(out_csv, "w") as fh:
         w = csv.writer(fh)
         w.writerow(["earfcn", "band", "pci", "operator", "modem_cell_id", "sdr_cell_id", "enb", "sector", "tac",
-                    "modem_rsrp", "result"])
+                    "modem_rsrp", "sdr_decode_ms", "result"])
         w.writerows(rows)
     M.give_back(out_csv)
     C.info("saved %s" % out_csv)
@@ -328,7 +331,8 @@ def main():
             if args.rat in ("lte", "both"):
                 earfcns = lte_targets()
                 C.heading("SDR 4G: sweep of %d carriers (the modem keeps scanning meanwhile)" % len(earfcns))
-                finished = run_sdr("lte_decode.py", ["--earfcn"] + [str(e) for e in earfcns], lte_sdr_csv, sdr_extra)
+                lte_extra = sdr_extra if "--timing" in sdr_extra else sdr_extra + ["--timing"]
+                finished = run_sdr("lte_decode.py", ["--earfcn"] + [str(e) for e in earfcns], lte_sdr_csv, lte_extra)
             if finished and args.rat in ("gsm", "both"):
                 gt = gsm_targets()
                 C.heading("SDR 2G: sweep of %s" % ("ARFCNs " + " ".join(gt[1:]) if gt[0] == "--arfcn" else "band 900"))

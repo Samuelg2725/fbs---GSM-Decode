@@ -688,6 +688,7 @@ def decode_cell(samples, rate, hit, args, freq_mhz, aligned=None):
     t0 = time.perf_counter()
     r = _decode_cell(samples, rate, hit, args, freq_mhz, aligned)
     dt = (time.perf_counter() - t0) * 1e3
+    r["decode_ms"] = round(dt)
     got = "identity (MIB+SIB1)" if r.get("ident") else ("MIB only" if (r.get("mib") or r.get("mib_odd"))
                                                         else "nothing")
     C.info("  timing: PCI %s decode %.0f ms -> %s" % (hit.get("pci"), dt, got))
@@ -1710,15 +1711,15 @@ def write_csv(path, rows):
     with open(path, "a") as fh:
         if new:
             fh.write("utc,mhz,earfcn,band,pci,status,operator,mcc,mnc,tac,enb,sector,cell_id,width_mhz,"
-                     "found_by,pass\n")
+                     "found_by,pass,decode_ms\n")
         for r in rows:
             x = r.get("ident") or {}
-            fh.write("%s,%.1f,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n" % (
+            fh.write("%s,%.1f,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n" % (
                 C.utc_iso(), r["mhz"], r.get("earfcn") or "", r.get("band") or "",
                 "" if r.get("pci") is None else r["pci"], r.get("status", "").replace(",", ";"),
                 x.get("operator", ""), x.get("mcc", ""), x.get("mnc", ""), x.get("tac", ""), x.get("enb", ""),
                 x.get("sector", ""), x.get("cell_id", ""), BW_MHZ.get(r.get("mib"), "") if x else "",
-                r.get("how", ""), r.get("pass", "")))
+                r.get("how", ""), r.get("pass", ""), "" if r.get("decode_ms") is None else r.get("decode_ms")))
     C.info("results added to %s" % path)
 
 

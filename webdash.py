@@ -1337,11 +1337,13 @@ def _compare_attempts(sup, tool):
                          "enb": _nd(d.get("eNB")), "sector": _nd(d.get("Sector")),
                          "tac": _nd(d.get("TAC")), "lac": _nd(d.get("LAC")),
                          "sig": _nd(d.get("Modem RSRP") or d.get("Modem RSSI") or d.get("RSRP") or d.get("RSSI")),
+                         "dms": _nd(d.get("SDR decode ms")),
                          "result": res, "cat": cat})
     label = TOOLBYK[tool]["label"] + (("  (" + summary[0] + ")") if summary[0] else "")
     cols_out = [("Tech", "tech"), ("Chan", "chan"), ("Band", "band"), ("PCI", "pci"), ("Operator", "operator"),
                 ("Modem Cell ID", "mcid"), ("SDR Cell ID", "scid"), ("eNB", "enb"), ("Sector", "sector"),
-                ("TAC", "tac"), ("LAC", "lac"), ("Modem RSRP/RSSI", "sig"), ("Result", "result")]
+                ("TAC", "tac"), ("LAC", "lac"), ("Modem RSRP/RSSI", "sig"), ("SDR decode ms", "dms"),
+                ("Result", "result")]
     return _finish(atts, cols_out, label)
 
 
@@ -1639,6 +1641,7 @@ function dfctl(){let on=CUR&&CUR.jobs&&CUR.jobs.df&&CUR.jobs.df.running;
 function dfcell(e,p,op,cid){fetch('/api/target',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({earfcn:e,pci:p,operator:op,cell_id:cid,spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(poll)}
 function pcapDel(n){if(confirm('Delete '+n+'?'))fetch('/api/pcap_delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})}).then(r=>r.json()).then(poll)}
+function recDel(n){if(confirm('Delete capture '+n+' (the whole folder)?'))fetch('/api/record_delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})}).then(r=>r.json()).then(poll)}
 function rec(){let lb=(document.getElementById('reclabel')||{}).value||'';
  fetch('/api/record',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label:lb})}).then(r=>r.json()).then(poll)}
 function dial(deg){let w=31,i=Math.max(0,Math.min(w-1,Math.round((deg+90)/180*(w-1))));return '['+'-'.repeat(i)+'|'+'-'.repeat(w-1-i)+']'}
@@ -1759,7 +1762,7 @@ function load(s){if(!s||!s.sys){return}
  let pc=s.pcaps||[];
  document.getElementById('pcaps').innerHTML=pc.length?pc.map(f=>`<div class=stat><span><a class=dl href="/api/pcap?name=${encodeURIComponent(f.name)}" download>${f.name}</a></span><span>${f.mb} MB · ${f.age}s ago <span class=del title="delete" onclick="pcapDel('${f.name}')">✕</span></span></div>`).join(''):'<small class=grey>none yet</small>';
  let rc=s.records||[],re=document.getElementById('records');
- if(re)re.innerHTML=rc.length?rc.map(f=>`<div class=stat><span><a class=dl href="/api/record_zip?dir=${encodeURIComponent(f.name)}" download>${f.name}.zip</a></span><span>${f.mb} MB · ${f.files} file(s)${f.pcaps?', '+f.pcaps+' pcap':''} · ${f.age}s ago</span></div>`).join(''):'<small class=grey>none yet - type a label and hit ● record</small>';
+ if(re)re.innerHTML=rc.length?rc.map(f=>`<div class=stat><span><a class=dl href="/api/record_zip?dir=${encodeURIComponent(f.name)}" download>${f.name}.zip</a></span><span>${f.mb} MB · ${f.files} file(s)${f.pcaps?', '+f.pcaps+' pcap':''} · ${f.age}s ago <span class=del title="delete" onclick="recDel('${f.name}')">✕</span></span></div>`).join(''):'<small class=grey>none yet - type a label and hit ● record</small>';
 }
 function poll(){fetch('/api/state').then(r=>r.json()).then(load).catch(()=>{})}
 try{if(localStorage.getItem('termhide')){document.getElementById('termbody').classList.add('hide');document.getElementById('termcar').textContent='▸'}}catch(e){}
@@ -1899,6 +1902,19 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 msg = rec_start(self.sup.field, b.get("label", ""))
             return self._send(200, json.dumps({"recording": REC["on"], "label": REC["label"], "msg": msg}))
+        if self.path == "/api/record_delete":
+            rdir = os.path.join(self.sup.field, "records")
+            path = os.path.join(rdir, os.path.basename(b.get("name", "")))
+            ok = False
+            # don't delete the session that is still recording
+            if (os.path.dirname(os.path.abspath(path)) == os.path.abspath(rdir) and os.path.isdir(path)
+                    and os.path.abspath(path) != os.path.abspath(REC["dir"] or "")):
+                try:
+                    shutil.rmtree(path)
+                    ok = True
+                except OSError:
+                    pass
+            return self._send(200, json.dumps({"deleted": ok}))
         self._send(404, "{}")
 
 
