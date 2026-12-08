@@ -44,6 +44,7 @@ One baseline (two antennas) cannot tell front from back, nor left+angle from rig
 the line between the antennas, mirrored. Moving, or a third antenna, resolves it. That is expected.
 """
 import argparse
+import json
 import math
 import os
 import sys
@@ -516,6 +517,7 @@ def run_cell_gated(args):
     freq_hz = freq_mhz * 1e6
     lam = C_LIGHT / freq_hz
     pci = args.pci
+    _apply_cal(args, "lte:%s" % args.earfcn)
     if args.spacing > lam / 2 * 1.02:
         C.warn("antenna spacing %.0f mm is more than half a wavelength (%.0f mm) at %.0f MHz - bearings will be "
                "ambiguous. Move the antennas closer." % (args.spacing * 1000, lam / 2 * 1000, freq_mhz))
@@ -1238,12 +1240,32 @@ class WifiDF(object):
             self.iq_writer.close()
 
 
+def _apply_cal(args, key):
+    """Use the zero offset saved for this frequency (the dashboard's "zero here" button writes --cal-file:
+    {"lte:6400": {"cal_phase": rad, ...}, "wifi:2.4:6": {...}}). A --cal-phase given by hand is the fallback."""
+    if not hasattr(args, "_cal_cli"):
+        args._cal_cli = getattr(args, "cal_phase", 0.0)
+    args.cal_phase = args._cal_cli
+    path = getattr(args, "cal_file", None)
+    if not path:
+        return
+    try:
+        with open(path) as f:
+            e = (json.load(f) or {}).get(key)
+    except (OSError, ValueError):
+        return
+    if e and e.get("cal_phase") is not None:
+        args.cal_phase = float(e["cal_phase"])
+        C.info("zero offset for %s: %+.3f rad (set %s)" % (key, args.cal_phase, e.get("utc", "?")))
+
+
 def _wifi_setup(args):
     import wifi_decode as WD
     import wifi_phy as W
     band = args.band
     freq = WD.ch_freq(band, args.channel)
     lam = C_LIGHT / (freq * 1e6)
+    _apply_cal(args, "wifi:%s:%s" % (band, args.channel))
     # 2.4 GHz is recorded at 22 Msps for the 802.11b search; an AP with 802.11b off (no "b" in its standards) sends
     # only OFDM, so --ofdm-only records at 20 Msps and skips the 802.11b search and the 22->20 Msps conversion.
     rate = W.DSSS_RATE if (band == "2.4" and not getattr(args, "ofdm_only", False)) else WIFI_RATE
@@ -1585,6 +1607,8 @@ def main():
     ap.add_argument("--secs", type=float, default=0.1, help="capture length per bearing in s (default 0.1)")
     ap.add_argument("--cal-phase", type=float, default=0.0,
                     help="known cable phase offset in radians (from a --cal run)")
+    ap.add_argument("--cal-file", default=None, metavar="JSON",
+                    help="per-frequency zero offsets saved by the dashboard (overrides --cal-phase for those)")
     ap.add_argument("--cal", type=float, default=None, metavar="DEG",
                     help="calibrate: point the array at a source of known bearing DEG and read the offset")
     ap.add_argument("--csv", default=os.path.join(C.field_dir(), "df.csv"),

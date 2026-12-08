@@ -27,6 +27,7 @@ import csv
 import glob
 import html
 import json
+import math
 import os
 import re
 import shutil
@@ -394,6 +395,7 @@ class Supervisor(object):
         self.procs = {}                                                # name -> {proc, started, log}
         self.lock = threading.Lock()
         self.t0 = time.time()                                          # session start - older SDR decodes don't count
+        self.df_opts = None
 
     def df_target_path(self):
         return self.manual_target if self.df_mode == "manual" else self.auto_target
@@ -412,17 +414,20 @@ class Supervisor(object):
                     "--average", str((opts or {}).get("average") or 5), "--timing", "--save-iq", "lock"] + (
                     ["--stream", "--buffer", "2", "--workers", str(w.get("workers") or 4)] if w.get("stream", True)
                     else []) + (
-                    ["--ofdm-only"] if w.get("ofdm_only") else []), None
+                    ["--ofdm-only"] if w.get("ofdm_only") else []) + ["--cal-file", self.cal_path()], None
         if name == "df":
             # save the target's raw IQ on lock (rate-limited, pruned) so a recording always carries the
             # ground-truth samples for the cell being direction-found - the evidence for a congested-channel hit.
             return [sys.executable, "df_blade.py", "--watch-target", self.df_target_path(),
                     "--spacing", str(self.spacing), "--secs", "0.5", "--average", str((opts or {}).get("average")
                     or 5), "--timing", "--save-iq", "lock"] + (
-                    ["--bw-rb", str(opts["bw"])] if (opts or {}).get("bw") else []), None
+                    ["--bw-rb", str(opts["bw"])] if (opts or {}).get("bw") else []) + [
+                    "--cal-file", self.cal_path()], None
         return build_cmd(self, name, targets, opts)
 
     def start(self, name, targets="", opts=None):
+        if name == "df":
+            self.df_opts = opts
         cmd, err = self.spec(name, targets, opts)
         if err:
             return err
@@ -516,6 +521,68 @@ class Supervisor(object):
         if self.running("df"):
             self.stop("df")
         return self.start("df")
+
+    def cal_path(self):
+        return os.path.join(self.field, "df_cal.json")
+
+    def cal_key(self):
+        """(calibration key, per-burst key) of what DF is pointed at now: the cable/receiver phase offset depends
+        on frequency, so each Wi-Fi channel / LTE EARFCN keeps its own zero."""
+        if self.df_mode == "wifi" and self.wifi_target:
+            w = self.wifi_target
+            return "wifi:%s:%s" % (w["band"], w["channel"]), w["mac"]
+        try:
+            import df_target
+            fp, _ = df_target.read_target(self.df_target_path())
+        except Exception:
+            fp = None
+        if fp and fp.get("earfcn") is not None and fp.get("pci") is not None:
+            return "lte:%s" % fp["earfcn"], "lte:%s:%s" % (fp["earfcn"], fp["pci"])
+        return None, None
+
+    def cal_table(self):
+        try:
+            with open(self.cal_path()) as f:
+                return json.load(f) or {}
+        except (OSError, ValueError):
+            return {}
+
+    def df_zero(self, action):
+        """'zero': the array is pointing straight at the target now (it is at 0 deg), so whatever phase the last
+        ~10 s of its bursts show is the setup's own offset - save it for this frequency and restart DF with it.
+        'clear': forget this frequency's offset."""
+        key, bkey = self.cal_key()
+        if not key:
+            return "point DF at a cell or Wi-Fi device first"
+        tab = self.cal_table()
+        if action == "clear":
+            tab.pop(key, None)
+            msg = "zero offset cleared for %s" % key
+        else:
+            rows = _wifi_bursts(os.path.join(self.field, "df_bursts.csv"), bkey, self.t0, n=2000)
+            if rows:
+                newest = DB._epoch(rows[0]["t_full"]) or 0
+                rows = [r for r in rows if (DB._epoch(r["t_full"]) or 0) >= newest - 10]
+            strong = [r for r in rows if "strong" in r["frame"]]
+            use = [r for r in (strong or rows) if r.get("dphi") not in ("", None)]
+            if len(use) < 10:
+                return "need at least 10 bursts from the target in the last 10 s to zero (have %d) - let DF run" % len(use)
+            ph = [float(r["dphi"]) for r in use]
+            mean = math.atan2(sum(math.sin(p) for p in ph), sum(math.cos(p) for p in ph))
+            old = float((tab.get(key) or {}).get("cal_phase") or 0.0)
+            new = (old + mean + math.pi) % (2 * math.pi) - math.pi
+            tab[key] = {"cal_phase": round(new, 4), "utc": C.utc_iso(), "bursts": len(use),
+                        "spacing": self.spacing, "was_deg": _med([float(r["bearing"]) for r in use if r["bearing"]])}
+            msg = "zeroed %s: offset %+.3f rad from %d bursts (it read %s deg)" % (
+                key, new, len(use), tab[key]["was_deg"])
+        tmp = self.cal_path() + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(tab, f, indent=1)
+        os.replace(tmp, self.cal_path())
+        if self.running("df"):
+            self.stop("df")
+            self.start("df", opts=self.df_opts)
+        return msg
 
     def set_wifi_target(self, b):
         """Point DF at one Wi-Fi device (MAC-gated): validate, switch DF to Wi-Fi mode and (re)start it."""
@@ -626,6 +693,9 @@ def build_state(sup):
         df = {"target": tgt, "bearing": b,
               "bursts": _wifi_bursts(os.path.join(field, "df_bursts.csv"),
                                      "lte:%s:%s" % (tgt["earfcn"], tgt["pci"]), sup.t0)}
+    if df is not None:
+        ck, _bk = sup.cal_key()
+        df["cal"] = dict(sup.cal_table().get(ck) or {}, key=ck) if ck else None
     logs = {}
     for n in ["df"] + [t["k"] for t in TOOLS]:
         p = os.path.join(sup.logdir, "%s.log" % n)
@@ -714,7 +784,7 @@ def _wifi_bursts(path, mac, since, n=300):
         e = DB._epoch(f[0])
         if since is not None and (e is None or e < since - 1):
             break
-        out.append({"t": f[0][11:], "kind": f[4], "frame": f[5], "mbps": f[6], "dur_us": f[8], "snr": f[9],
+        out.append({"t": f[0][11:], "t_full": f[0], "dphi": f[12], "kind": f[4], "frame": f[5], "mbps": f[6], "dur_us": f[8], "snr": f[9],
                     "bearing": f[10], "coh": f[11], "delay_ms": f[13]})
         if len(out) >= n:
             break
@@ -1857,6 +1927,8 @@ function burstFeed(bs,sm,cellmode){
    if(i>0){let g=tsec(bs[i-1].t)-tsec(r.t);if(g>(cellmode?0.05:0.3))rows+=`<tr><td colspan=9 class=grey style="text-align:center;font-size:11px">··· ${g.toFixed(2)} s with nothing from ${who} ···</td></tr>`}
    rows+=`<tr><td>${r.t}<td>${r.kind}<td>${r.frame}<td>${r.mbps}<td>${r.dur_us}<td>${cell(r.snr)}<td>${r.bearing!==''?r.bearing+'°':'-'}<td>${cell(r.coh)}<td>${r.delay_ms}</tr>`}
  return h+`<div id=feedbox style="max-height:420px;overflow:auto"><table><thead><tr><th>on air (UTC)<th>type<th>frame<th>Mbps<th>length µs<th>SNR<th>bearing<th>coh<th>delay ms</tr></thead><tbody>${rows}</tbody></table></div>`}
+function dfzero(a){if(a==='zero'&&!confirm('Is the front of the car pointing straight at this target right now? The last ~10 s of bursts will be taken as 0°.'))return;
+ fetch('/api/df_zero',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})}).then(r=>r.json()).then(r=>{if(r&&r.msg)alert(r.msg);poll()})}
 function med(a){if(!a.length)return null;a=a.slice().sort((x,y)=>x-y);let m=a.length>>1;return a.length%2?a[m]:(a[m-1]+a[m])/2}
 // The two sync bursts of each 10 ms frame can come from different tower antennas: show one bearing per group
 // (strong / weak) instead of only the blend, and highlight the stronger one.
@@ -1985,6 +2057,9 @@ function load(s){if(!s||!s.sys){return}
    if(b){let col=b.conf>0.6?'green':b.conf>0.3?'yellow':'grey';
      dh+=`<div class=row><span class="big ${col}">${b.bearing.toFixed(1)}°</span><span class=dial>${dial(b.bearing)}</span><span>confidence <b class="${col}">${b.conf.toFixed(2)}</b></span></div>`;
      if(b.clone)dh+=`<div class=red><b>PCI seen from more than one direction - possible clone / fake cell</b></div>`}
+   {let c=d.cal;dh+=`<div class=row style="margin-top:4px"><small>zero offset ${c&&c.cal_phase!=null?`<b>${c.cal_phase>=0?'+':''}${c.cal_phase.toFixed(3)} rad</b> <span class=grey>set ${String(c.utc||'').slice(11,16)} UTC from ${c.bursts} bursts (read ${c.was_deg}° before)</span>`:'<span class=yellow>not set for this frequency</span>'}</small>`+
+     `<button onclick="dfzero('zero')" title="Point the front of the car straight at this target, let DF run ~10 s, then press">zero here (pointing straight at it)</button>`+
+     (c&&c.cal_phase!=null?`<button onclick="dfzero('clear')">clear offset</button>`:'')+`</div>`}
    if(t.wifi){let sm=d.stream,bs=d.bursts||[];
      if(sm)dh+=`<div class=row style="margin-top:6px"><span><b>continuous</b> ${sm.msps} Msps x 2 · buffer ${sm.buffer_s} s</span>`+
        `<span>analysed <b class="${sm.analysed_pct>=90?'green':sm.analysed_pct>=40?'yellow':'red'}">${sm.analysed_pct}%</b> of air time</span>`+
@@ -2167,6 +2242,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 msg = "unknown action"
             return self._send(200, json.dumps({"msg": msg}))
+        if self.path == "/api/df_zero":
+            return self._send(200, json.dumps({"msg": self.sup.df_zero(b.get("action") or "zero")}))
         if self.path == "/api/wifi_target":
             if b.get("spacing"):
                 self.sup.spacing = float(b["spacing"])
