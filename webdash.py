@@ -319,8 +319,12 @@ class Supervisor(object):
             logpath = os.path.join(self.logdir, "%s.log" % name)
             logf = open(logpath, "ab", buffering=0)
             logf.write(("\n=== %s  start: %s ===\n" % (C.utc_iso(), " ".join(cmd))).encode())
+            # HOME = the real user's home (the same one field_dir() resolves to), so a tool's default ~/field
+            # output lands where the dashboard reads it. Under `sudo python3 webdash.py` sudo sets HOME=/root, so
+            # a tool expanding ~/field wrote to /root/field while the dashboard read /home/<user>/field and the
+            # result tables stayed empty. Pin them to the same place.
             env = dict(os.environ, LD_LIBRARY_PATH=os.environ.get("LD_LIBRARY_PATH", "/usr/local/lib"),
-                       STATUS_LINES="1", PYTHONUNBUFFERED="1")          # flush lines so the web terminal is live
+                       HOME=C.user_home(), STATUS_LINES="1", PYTHONUNBUFFERED="1")  # flush lines for a live terminal
             try:
                 proc = subprocess.Popen(cmd, cwd=HERE, stdout=logf, stderr=subprocess.STDOUT, env=env,
                                         start_new_session=True)
