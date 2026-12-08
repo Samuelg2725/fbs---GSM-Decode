@@ -404,10 +404,13 @@ class Supervisor(object):
         if name == "df" and self.df_mode == "wifi" and self.wifi_target:
             # MAC-gated Wi-Fi DF: decode the channel, take the bearing only from the target MAC's frames
             # (802.11b beacons + OFDM on 2.4 GHz, OFDM on 5 GHz), save its bursts' IQ on lock for the recording.
+            # "continuous" = --stream: the radio never stops, a 2 s rolling buffer is decoded behind it by
+            # worker processes (falls back to record-decode-repeat by itself if the stream cannot start).
             w = self.wifi_target
             return [sys.executable, "df_blade.py", "--channel", str(w["channel"]), "--band", w["band"],
                     "--mac", w["mac"], "--spacing", str(self.spacing), "--secs", "0.1",
-                    "--average", str((opts or {}).get("average") or 5), "--timing", "--save-iq", "lock"], None
+                    "--average", str((opts or {}).get("average") or 5), "--timing", "--save-iq", "lock"] + (
+                    ["--stream", "--buffer", "2"] if w.get("stream", True) else []), None
         if name == "df":
             # save the target's raw IQ on lock (rate-limited, pruned) so a recording always carries the
             # ground-truth samples for the cell being direction-found - the evidence for a congested-channel hit.
@@ -525,7 +528,8 @@ class Supervisor(object):
             return "need a Wi-Fi channel number (e.g. 6 or 36)"
         if not band:
             band = "2.4" if ch <= 14 else "5"
-        self.wifi_target = {"mac": mac, "channel": ch, "band": band, "ssid": str(b.get("ssid") or "")[:64]}
+        self.wifi_target = {"mac": mac, "channel": ch, "band": band, "ssid": str(b.get("ssid") or "")[:64],
+                            "stream": b.get("stream", True) is not False}
         self.df_mode = "wifi"
         if self.running("df"):
             self.stop("df")
@@ -607,7 +611,9 @@ def build_state(sup):
         lam_half_m = 299792458.0 / (_wifi_mhz(w["band"], w["channel"]) * 1e6) / 2
         w["half_wave_mm"] = round(lam_half_m * 1000)
         w["spacing_ok"] = sup.spacing <= lam_half_m * 1.02
-        df = {"target": w, "bearing": _latest_wifi_bearing(os.path.join(field, "df.csv"), w["mac"])}
+        df = {"target": w, "bearing": _latest_wifi_bearing(os.path.join(field, "df.csv"), w["mac"]),
+              "bursts": _wifi_bursts(os.path.join(field, "df_bursts.csv"), w["mac"], sup.t0),
+              "stream": _stream_stats(sup) if sup.running("df") else None}
     elif tgt and tgt.get("earfcn") is not None and tgt.get("pci") is not None:
         b = DB.latest_bearing(os.path.join(field, "df.csv"), tgt["earfcn"], tgt["pci"])
         df = {"target": tgt, "bearing": b}
@@ -657,6 +663,40 @@ def _latest_wifi_bearing(path, mac):
         except ValueError:
             continue
     return None
+
+
+_RE_STREAM = re.compile(r"stream: ([\d.]+) Msps\s+buffer ([\d.]+) s\s+behind (\d+) ms\s+analysed (\d+)% of air time"
+                        r"\s+skipped ([\d.]+) s\s+gaps (\d+) \((\d+) ms\)\s+block (\d+) ms decoded in (\S+) ms x (\d+) "
+                        r"workers\s+bursts (\d+)\s+delay med (\S+) ms")
+
+
+def _stream_stats(sup):
+    """The newest 'stream:' line of the continuous Wi-Fi DF (df_blade --stream), as named figures."""
+    for line in reversed(DB.tail(os.path.join(sup.logdir, "df.log"), 300)):
+        m = _RE_STREAM.search(line)
+        if m:
+            g = m.groups()
+            return {"msps": g[0], "buffer_s": g[1], "behind_ms": int(g[2]), "analysed_pct": int(g[3]),
+                    "skipped_s": g[4], "gaps": int(g[5]), "gap_ms": int(g[6]), "block_ms": int(g[7]),
+                    "decode_ms": g[8], "workers": int(g[9]), "bursts": int(g[10]), "delay_ms": g[11]}
+    return None
+
+
+def _wifi_bursts(path, mac, since, n=15):
+    """The newest per-burst rows (df_bursts.csv) for this MAC from this session, newest first."""
+    out = []
+    for line in reversed(DB.tail(path, 2000)):
+        f = line.strip().split(",")
+        if len(f) < 15 or f[1] != mac:
+            continue
+        e = DB._epoch(f[0])
+        if since is not None and (e is None or e < since - 1):
+            break
+        out.append({"t": f[0][11:], "kind": f[4], "frame": f[5], "mbps": f[6], "dur_us": f[8], "snr": f[9],
+                    "bearing": f[10], "coh": f[11], "delay_ms": f[13]})
+        if len(out) >= n:
+            break
+    return out
 
 
 _RE_DFT = re.compile(r"capture ([\d.]+) ms \+ acquire ([\d.]+) ms \+ bearing ([\d.]+) ms = "
@@ -1708,6 +1748,7 @@ h2.toggle{cursor:pointer;user-select:none}h2.toggle #termcar{color:#8b949e;font-
    <div class=row style="margin-bottom:8px"><b>Wi-Fi target</b>
      <span>MAC <input id=wfmac size=17 placeholder="aa:bb:cc:dd:ee:ff"></span>
      <span>channel <input id=wfch size=3 placeholder="6"></span>
+     <label class=opt title="continuous: the radio never stops listening; a 2 s rolling buffer is decoded behind it (off = record 0.1 s, decode, repeat)"><input type=checkbox id=wfstream checked>continuous</label>
      <span>band <select id=wfband><option value="2.4">2.4 GHz</option><option value="5">5 GHz</option><option value="6">6 GHz</option></select></span>
      <button class=df onclick="dfwifi(document.getElementById('wfch').value,document.getElementById('wfband').value,document.getElementById('wfmac').value,'')">DF this Wi-Fi device</button>
      <small class=grey>or click <b>DF</b> on a row of the Wi-Fi tables in Results</small></div>
@@ -1777,7 +1818,7 @@ function dfcell(e,p,op,cid){fetch('/api/target',{method:'POST',headers:{'Content
 function dfwifi(ch,band,mac,ssid){if(!mac||!ch){alert('give the Wi-Fi MAC and its channel');return}
   band=String(band||'');band=band.startsWith('2')?'2.4':band.startsWith('6')?'6':band?'5':(parseInt(ch)<=14?'2.4':'5');
   fetch('/api/wifi_target',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({mac:mac,channel:ch,band:band,ssid:ssid||'',average:parseInt(document.getElementById('dfavg').value)||5,
+  body:JSON.stringify({mac:mac,channel:ch,band:band,ssid:ssid||'',stream:document.getElementById('wfstream').checked,average:parseInt(document.getElementById('dfavg').value)||5,
     spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(r=>{if(r&&r.msg&&/need|could not|no blade/i.test(r.msg))alert(r.msg);poll()})}
 function wfbtn(ch,band,mac,ssid){if(!mac||!ch||!/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(mac))return '';
   return `<button class=df onclick="dfwifi('${esc(ch)}','${esc(band)}','${esc(mac)}','${esc(String(ssid||'').replace(/'/g,''))}')">DF</button>`}
@@ -1831,6 +1872,8 @@ function renderLatency(s){let el=document.getElementById('latency');if(!el)retur
    if(dms===''&&!run)continue;
    rows.push({label:tb.label,run:run,dms:dms,sig:sig,sigcol:si>=0?tb.cols[si]:''})}
  let h='';
+ let sm=s&&s.df&&s.df.stream;
+ if(sm)h+=`<div class=stat><span><b>Wi-Fi direction find (continuous)</b> <small class=grey>${sm.block_ms} ms block decoded in ${sm.decode_ms} ms x ${sm.workers} workers · analysed ${sm.analysed_pct}% of air time · behind ${sm.behind_ms} ms</small></span><span>burst on air → bearing <b>${sm.delay_ms} ms</b></span></div>`;
  if(d&&d.total_last!=null)h+=`<div class=stat><span><b>Direction find</b> <small class=grey>capture ${d.capture_last} ms + process ${d.bearing_last} ms</small></span><span><b>${d.total_last} ms</b>/reading · raw IQ ${d.held_mb} MB <small class=grey>@ ${d.msps} Msps</small></span></div>`;
  for(const r of rows)h+=`<div class=stat><span>${r.label} ${r.run?'<span class=green>· running</span>':'<span class=grey>· stopped</span>'}</span><span>${r.dms!==''?'decode <b>'+r.dms+' ms</b>':'<span class=grey>—</span>'}${(r.sig!==''&&r.sig!=null)?' · '+r.sig+' <small class=grey>'+r.sigcol+'</small>':''}</span></div>`;
  el.innerHTML=h||'<small class=grey>start a scan or Direction find to see live capture / process / decode latency here</small>'}
@@ -1887,7 +1930,17 @@ function load(s){if(!s||!s.sys){return}
    if(b){let col=b.conf>0.6?'green':b.conf>0.3?'yellow':'grey';
      dh+=`<div class=row><span class="big ${col}">${b.bearing.toFixed(1)}°</span><span class=dial>${dial(b.bearing)}</span><span>confidence <b class="${col}">${b.conf.toFixed(2)}</b></span></div>`;
      if(b.clone)dh+=`<div class=red><b>PCI seen from more than one direction - possible clone / fake cell</b></div>`}
-   else dh+=`<div class=grey>${t.wifi?'waiting for frames from this MAC (start Direction find; is it on this channel and active?)':'waiting for a bearing (start Direction find)'}</div>`}
+   if(t.wifi){let sm=d.stream,bs=d.bursts||[];
+     if(sm)dh+=`<div class=row style="margin-top:6px"><span><b>continuous</b> ${sm.msps} Msps x 2 · buffer ${sm.buffer_s} s</span>`+
+       `<span>analysed <b class="${sm.analysed_pct>=90?'green':sm.analysed_pct>=40?'yellow':'red'}">${sm.analysed_pct}%</b> of air time</span>`+
+       `<span>behind radio <b>${sm.behind_ms} ms</b></span><span>block ${sm.block_ms} ms decoded in ${sm.decode_ms} ms x ${sm.workers}</span>`+
+       `<span>burst on air → bearing <b>${sm.delay_ms} ms</b></span><span>gaps ${sm.gaps} · skipped ${sm.skipped_s} s</span></div>`;
+     else if(t.stream)dh+=`<div class=grey style="margin-top:6px">continuous mode: stream figures appear here once it runs (if the stream cannot start it falls back to record-decode-repeat - see Live output)</div>`;
+     dh+=`<h3 style="margin:10px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase">Every burst from this MAC (newest first)</h3>`;
+     dh+=bs.length?`<div style="overflow:auto"><table><thead><tr><th>on air (UTC)<th>type<th>frame<th>Mbps<th>length µs<th>SNR<th>bearing<th>coh<th>delay ms</tr></thead><tbody>`+
+       bs.map(r=>`<tr><td>${r.t}<td>${r.kind}<td>${r.frame}<td>${r.mbps}<td>${r.dur_us}<td>${cell(r.snr)}<td>${r.bearing!==''?r.bearing+'°':'-'}<td>${cell(r.coh)}<td>${r.delay_ms}</tr>`).join('')+`</tbody></table></div>`
+       :'<small class=grey>no bursts yet</small>'}
+   if(!b)dh+=`<div class=grey>${t.wifi?'waiting for frames from this MAC (start Direction find; is it on this channel and active?)':'waiting for a bearing (start Direction find)'}</div>`}
  document.getElementById('df').innerHTML=dh;
  renderTimings(s.timings);
  let c='';for(const r of s.cells){let t=s.df&&s.df.target&&s.df.target.earfcn==r.earfcn&&s.df.target.pci==r.pci;

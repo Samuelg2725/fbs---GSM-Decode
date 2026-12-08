@@ -37,8 +37,32 @@ def with_fcs(frame):
 
 
 def _windowed_sum(v, w):
-    c = np.concatenate([[0], np.cumsum(v)])
+    """Sum of every w consecutive values (running sum), without the extra copy of a concatenate."""
+    c = np.empty(len(v) + 1, np.result_type(v.dtype, np.float64))
+    c[0] = 0
+    np.cumsum(v, out=c[1:])
     return c[w:] - c[:-w]
+
+
+def _barker_filter(x, sps):
+    """c[n] = sum over m of x[n+m] * repeat(BARKER, sps)[m] (zero past the end) - the matched filter for one Barker
+    symbol, done as sps-sample box sums and 11 signed shifted adds: the same numbers as an FFT convolution, several
+    times faster on a long recording."""
+    n = len(x)
+    L = 11 * sps
+    xp = np.zeros(n + L, np.complex64)
+    xp[:n] = x
+    box = xp[:n + L - sps + 1].copy()
+    for j in range(1, sps):
+        box += xp[j:n + L - sps + 1 + j]
+    c = np.zeros(n, np.complex64)
+    for k, bk in enumerate(BARKER):
+        seg = box[k * sps:k * sps + n]
+        if bk > 0:
+            c += seg
+        else:
+            c -= seg
+    return c
 
 
 # ---------------------------------------------------------------------------------------- DSSS (802.11b)
@@ -87,14 +111,13 @@ def _val(bits):
 
 def dsss_decode(x, fs=DSSS_RATE):
     """802.11b frames in a recording (22 Msps) -> list of {psdu, start, rate, snr_db, level_db, kind}."""
-    from scipy.signal import fftconvolve
     x = np.asarray(x, np.complex64)
     sps = int(round(fs / 11e6))
     sym = 11 * sps
     if len(x) < sym * 400:
         return []
     tpl = np.repeat(BARKER, sps).astype(np.complex64)
-    c = fftconvolve(x, tpl[::-1], mode="full")[len(tpl) - 1:len(tpl) - 1 + len(x)]   # c[n] = sum x[n+m] tpl[m]
+    c = _barker_filter(x, sps)                                 # c[n] = sum x[n+m] tpl[m]
     e = _windowed_sum(np.abs(x).astype(np.float64) ** 2, sym)
     n = min(len(c), len(e))
     q = (np.abs(c[:n]) ** 2) / (len(tpl) * e[:n] + 1e-20)    # 1 = a clean Barker symbol starting here
@@ -463,7 +486,8 @@ def ofdm_decode(x, fs=OFDM_RATE, want=None, stats=None, want_bytes=10):
         a, p = a[:n], p[:n]
         asum = a if asum is None else asum + a
         psum = p if psum is None else psum + p
-        fsum = np.median(p) if fsum is None else fsum + np.median(p)
+        med = np.median(p[::8])                       # noise floor: every 8th value is plenty for the median
+        fsum = med if fsum is None else fsum + med
     good = (asum > OFDM_DETECT * psum) & (psum > 1.6 * (fsum + 1e-20))
     # runs of the short-training pattern at least 64 samples long
     edges = np.diff(np.concatenate([[0], good.astype(np.int8), [0]]))

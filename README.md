@@ -105,6 +105,7 @@ Add `--selftest` to most tools to check the processing on synthetic signals with
 | Point at a Wi-Fi AP by frequency + MAC | `sudo python3 df_blade.py --mhz 2437 --mac AA:BB:CC:DD:EE:FF --spacing 0.06` |
 | MAC-gated: only one Wi-Fi device on a channel | `sudo python3 df_blade.py --channel 6 --mac AA:BB:CC:DD:EE:FF --spacing 0.06` |
 | …5 GHz, saving the target's frames as IQ on lock | `sudo python3 df_blade.py --channel 36 --band 5 --mac AA:BB:CC:DD:EE:FF --spacing 0.025 --save-iq lock` |
+| Wi-Fi, continuous (radio never stops; 2 s rolling buffer decoded by 3 workers) | add `--stream` (`--buffer 2 --workers 3`); every burst's own bearing, time and delay goes to `~/field/df_bursts.csv` |
 | Calibrate the cable phase offset on a known source | `sudo python3 df_blade.py --mhz 942.6 --cal 0` then reuse `--cal-phase <rad>` |
 
 ### Live field survey (modem → SDR → DF, three terminals)

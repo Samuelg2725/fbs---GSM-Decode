@@ -804,6 +804,14 @@ def _dsss_frame_samples(psdu, mbps, rate):
     return int((192.0 + 8.0 * len(psdu) / float(mbps or 1)) * rate / 1e6)
 
 
+def _to_20msps(x1, x2):
+    """Both antennas 22 -> 20 Msps in one call, as four float32 columns (the same numbers as resample_poly on each
+    complex antenna, ~40% faster)."""
+    from scipy.signal import resample_poly
+    r = resample_poly(np.stack([x1.real, x1.imag, x2.real, x2.imag], 1), 10, 11, axis=0)
+    return [(r[:, 0] + 1j * r[:, 1]).astype(np.complex64), (r[:, 2] + 1j * r[:, 3]).astype(np.complex64)]
+
+
 def wifi_target_bursts(xs, rate, band, target):
     """Every frame the target MAC transmitted in a two-antenna recording -> (bursts, others).
     bursts: list of {s, e, kind, mbps, snr, sub} in sample indices of xs (at rate), overlapping detections merged.
@@ -830,8 +838,7 @@ def wifi_target_bursts(xs, rate, band, target):
                 e = min(n, int(fr["start"]) + _dsss_frame_samples(psdu, fr.get("rate", 1), rate))
                 found.append({"s": s, "e": e, "kind": "11b", "mbps": fr.get("rate"), "snr": fr.get("snr_db"),
                               "sub": hdr["subtype"]})
-        from scipy.signal import resample_poly
-        ys = [resample_poly(x[:n], 10, 11).astype(np.complex64) for x in (x1, x2)]
+        ys = _to_20msps(x1[:n], x2[:n])
     else:
         ys = [x1[:n], x2[:n]]
     scale = rate / W.OFDM_RATE
@@ -969,28 +976,281 @@ def gated_selftest():
     return 0 if ok_all else 1
 
 
-def run_wifi_gated(args):
-    """Bearing to ONE Wi-Fi device: capture the channel on both antennas, decode frames, and measure the phase
-    ONLY from the bursts sent by the target MAC - so other devices on the same channel are ignored. Needs two
-    antennas (RX1, RX2). 802.11a/g/n/ac (OFDM, the legacy 20 MHz preamble every frame starts with) on 2.4 and 5 GHz,
-    plus 802.11b (1/2 Mbps, most 2.4 GHz beacons) on 2.4 GHz. The bearing is the sum over the last --average
-    captures that heard the target, so it follows you as you move."""
+def _annotate(x1, x2, bursts):
+    """Add each burst's own cross-product and powers (c, p1, p2) - all the bearing maths needs from the samples."""
+    for b in bursts:
+        b["c"], b["p1"], b["p2"] = _burst_cross(x1, x2, [b])
+    return bursts
+
+
+def _stream_block(raw, rate, band, target, want_iq):
+    """One block of the continuous stream, in a worker process: decode, gate on the target MAC, and return only
+    what the main process needs - the target's bursts with their cross-products, the count of other packets, and
+    (if asked) the bursts' IQ slice. -> (bursts, others, (iq_raw, segs) or None, decode ms)."""
+    import iq_stream as Q
+    t = time.perf_counter()
+    x1, x2 = Q.to_iq(raw)
+    bursts, others = wifi_target_bursts([x1, x2], rate, band, target)
+    _annotate(x1, x2, bursts)
+    iq = wifi_iq_slice(x1, x2, bursts) if (want_iq and bursts) else None
+    return bursts, others, iq, (time.perf_counter() - t) * 1e3
+
+
+class WifiDF(object):
+    """What happens with the target's bursts, the same in both modes (one recording at a time, or the continuous
+    stream): a bearing for EVERY burst (exact on-air time, length, type, bearing, coherence, and the delay from the
+    burst being on air to its bearing coming out) to df_bursts.csv; the steadier bearing over the last --average
+    blocks to df.csv; and, on lock, the bursts' raw IQ."""
+
+    BURST_HDR = ("utc,mac,band,channel,kind,frame,mbps,start_us,dur_us,snr_db,bearing_deg,coherence,dphi_rad,"
+                 "delay_ms,mode\n")
+
+    def __init__(self, args, band, freq, rate, lam, mode):
+        from collections import deque
+        self.args, self.band, self.freq, self.rate, self.lam, self.mode = args, band, freq, rate, lam, mode
+        self.target = args.mac.lower()
+        self.label = "AP %s (gated)" % self.target
+        self.win = deque(maxlen=max(1, args.average))
+        self.nburst = self.n11b = 0
+        self.delays = deque(maxlen=200)
+        self.printed = [0.0, 0, 0]                   # [second, lines this second, suppressed]
+        self.csv = self.bcsv = None
+        if args.csv:
+            path = os.path.expanduser(args.csv)
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            new = not os.path.exists(path)
+            self.csv = open(path, "a")
+            if new:
+                self.csv.write("utc,target,mhz,bearing_deg,confidence,dphi_rad\n")
+            bpath = os.path.join(os.path.dirname(path) or ".", "df_bursts.csv")
+            newb = not os.path.exists(bpath)
+            self.bcsv = open(bpath, "a")
+            if newb:
+                self.bcsv.write(self.BURST_HDR)
+        self.iq_writer, self.iq_last = None, [0.0]
+        if getattr(args, "save_iq", "none") != "none":
+            try:
+                from lte_track import IQWriter
+                self.iq_writer = IQWriter(args.iq_dir, args.iq_max_gb, prefix="dfwifi_")
+                C.info("  saving the target's bursts as IQ to %s (%s)" % (args.iq_dir,
+                       "every block" if args.save_iq == "all" else "on lock, <=1 per %.0fs" % args.iq_every))
+            except Exception as e:                   # noqa: BLE001
+                C.warn("  could not start IQ saving: %s" % e)
+
+    def _burst_line(self, text):
+        """Per-burst lines are printed, but at most 10 a second (a busy client sends hundreds); all go to the CSV."""
+        now = int(time.time())
+        if now != self.printed[0]:
+            if self.printed[2]:
+                C.info("    (+%d more bursts that second - all in df_bursts.csv)" % self.printed[2])
+            self.printed[:] = [now, 0, 0]
+        if self.printed[1] < 10:
+            self.printed[1] += 1
+            C.clear_status()
+            C.info(text)
+        else:
+            self.printed[2] += 1
+
+    def handle(self, bursts, t_first, iq=None):
+        """bursts of one block (with c/p1/p2 from _annotate; s/e are sample indices into the block) whose first
+        sample was on air at host time t_first. iq: () -> (raw, segs) of the bursts, for saving on lock.
+        -> the windowed (bearing, coherence, dphi) or None."""
+        args = self.args
+        now = time.time()
+        for b in bursts:
+            r = _wifi_bearing(b["c"], b["p1"], b["p2"], args.spacing, self.lam, args.cal_phase)
+            t_b = t_first + b["s"] / self.rate
+            dur_us = (b["e"] - b["s"]) / self.rate * 1e6
+            delay_ms = (now - (t_first + b["e"] / self.rate)) * 1e3        # burst finished on air -> bearing out
+            self.delays.append(delay_ms)
+            self.nburst += 1
+            self.n11b += b["kind"] == "11b"
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t_b)) + ".%06d" % int((t_b % 1) * 1e6)
+            if self.bcsv:
+                self.bcsv.write("%s,%s,%s,%d,%s,%s,%s,%.0f,%.0f,%s,%s,%s,%s,%.0f,%s\n" % (
+                    stamp, self.target, self.band, args.channel, b["kind"], b["sub"], b["mbps"],
+                    (t_b % 1) * 1e6, dur_us, "" if b["snr"] is None else "%.1f" % b["snr"],
+                    "" if r is None else "%.2f" % r[0], "" if r is None else "%.3f" % r[1],
+                    "" if r is None else "%.4f" % r[2], delay_ms, self.mode))
+            self._burst_line("    burst %s  %-4s %-10s %4.0f us  %s  delay %4.0f ms" % (
+                stamp[11:], b["kind"], b["sub"], dur_us,
+                ("bearing %+5.1f deg coh %.2f" % (r[0], r[1])) if r else "no bearing", delay_ms))
+        if self.bcsv and bursts:
+            self.bcsv.flush()
+        if bursts:
+            self.win.append((sum(b["c"] for b in bursts), sum(b["p1"] for b in bursts),
+                             sum(b["p2"] for b in bursts)))
+        if not self.win:
+            return None
+        r = _wifi_bearing(sum(w[0] for w in self.win), sum(w[1] for w in self.win), sum(w[2] for w in self.win),
+                          args.spacing, self.lam, args.cal_phase)
+        if r is None or not bursts:
+            return r
+        br, coh, dphi = r
+        if self.csv:
+            self.csv.write("%s,%s,%.3f,%.2f,%.3f,%.4f\n" % (C.utc_iso(), self.label, self.freq, br, coh, dphi))
+            self.csv.flush()
+        if self.iq_writer is not None and (args.save_iq == "all" or
+                                           (coh >= 0.5 and now - self.iq_last[0] >= args.iq_every)):
+            self._save_iq(iq, t_first, r)
+        return r
+
+    def _save_iq(self, iq, t_first, r):
+        args = self.args
+        br, coh, dphi = r
+        raw, segs = (iq() if callable(iq) else iq) if iq is not None else (None, [])
+        if raw is None:
+            return
+        now = time.time()
+        self.iq_last[0] = now
+        name = "dfwifi_ch%d_%s_%s" % (args.channel, self.target.replace(":", ""),
+                                      time.strftime("%Y%m%d_%H%M%S", time.gmtime(now)))
+
+        def iso(t):
+            return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".%06dZ" % int((t % 1) * 1e6)
+        meta = {"global": {
+            "core:datatype": "ci16_le", "core:sample_rate": self.rate, "core:version": "1.0.0",
+            "core:num_channels": 2, "core:hw": "BladeRF 2.0 micro",
+            "core:description": "Wi-Fi direction-find target %s, %s GHz channel %d (%d MHz): only its own frames, "
+                                "cut from the %s. RX1+RX2 interleaved per sample (I1 Q1 I2 Q2), full scale 2048, "
+                                "DC removed." % (self.target, self.band, args.channel, self.freq,
+                                                 "continuous stream" if self.mode == "stream" else "capture"),
+            "wifi:mac": self.target, "wifi:band": self.band, "wifi:channel": args.channel,
+            "df:bearing_deg": round(br, 2), "df:coherence": round(coh, 3), "df:dphi_rad": round(dphi, 4),
+            "df:spacing_m": args.spacing, "df:cal_phase_rad": args.cal_phase, "df:mode": self.mode},
+            "captures": [{"core:sample_start": sg["file_start"], "core:frequency": self.freq * 1e6,
+                          "core:datetime": iso(t_first + sg["capture_offset"] / self.rate)} for sg in segs],
+            "annotations": [{"core:sample_start": sg["file_start"], "core:sample_count": sg["n"],
+                             "core:label": "%s %s %s Mbps" % (sg["kind"], sg["subtype"], sg["mbps"]),
+                             "wifi:capture_offset": sg["capture_offset"], "wifi:snr_db": sg["snr_db"]}
+                            for sg in segs]}
+        try:
+            self.iq_writer.save(name, raw, meta)
+        except Exception as e:                       # noqa: BLE001
+            C.warn("  could not save IQ: %s" % e)
+
+    def status(self, r, nb, others):
+        if r is not None and nb:
+            br, coh, _ = r
+            col = "green" if coh > 0.6 else ("yellow" if coh > 0.3 else "grey")
+            C.status("  %s  %s  bearing %s %s  confidence %.2f  (%d burst(s) now, %d total, %d of them 802.11b)"
+                     % (C.now_stamp(), self.target, C.c("%+5.1f deg" % br, col + "+bold"), _dial(br), coh, nb,
+                        self.nburst, self.n11b))
+        elif r is not None:
+            C.status("  %s  %s  nothing from this MAC in this block (%d other packet(s)) - holding %+.1f deg"
+                     % (C.now_stamp(), self.target, others, r[0]))
+        else:
+            C.status("  %s  %s  no frames from this MAC yet (%d other packet(s) on the channel) - is it on this "
+                     "channel and active?" % (C.now_stamp(), self.target, others))
+
+    def close(self):
+        for f in (self.csv, self.bcsv):
+            if f:
+                f.close()
+        if self.iq_writer is not None:
+            self.iq_writer.close()
+
+
+def _wifi_setup(args):
     import wifi_decode as WD
     import wifi_phy as W
-    from collections import deque
-    target = args.mac.lower()
     band = args.band
     freq = WD.ch_freq(band, args.channel)
-    freq_hz = freq * 1e6
-    lam = C_LIGHT / freq_hz
+    lam = C_LIGHT / (freq * 1e6)
     rate = W.DSSS_RATE if band == "2.4" else WIFI_RATE
     if args.spacing > lam / 2 * 1.02:
         C.warn("antenna spacing %.0f mm is more than half a wavelength (%.0f mm) at %.0f MHz - bearings will be "
                "ambiguous. Move the antennas closer." % (args.spacing * 1000, lam / 2 * 1000, freq))
+    return band, freq, lam, rate
+
+
+def stream_selftest(seconds=6.0):
+    """Continuous mode without a radio: 2 s of simulated 2.4 GHz air (target beacons in 802.11b every 102.4 ms, a
+    decoy's OFDM frames in between) played in real time through the rolling buffer. Every beacon analysed must
+    come out once (no duplicates from the block overlap), with the right bearing and ~102.4 ms apart."""
+    import tempfile
+    import types
+    import iq_stream as Q
+    import wifi_phy as W
+    from scipy.signal import resample_poly
+    rng = np.random.default_rng(11)
+    rate, band, ch = W.DSSS_RATE, "2.4", 6
+    freq = 2437e6
+    sp, tgt_ang, dec_ang = 0.06, -22.0, 40.0
+    lam = C_LIGHT / freq
+    target, decoy, ap = "66:77:88:99:aa:bb", "12:34:56:78:9a:bc", "aa:bb:cc:00:11:22"
+    dphi_t = 2 * math.pi * sp * math.sin(math.radians(tgt_ang)) / lam
+    dphi_d = 2 * math.pi * sp * math.sin(math.radians(dec_ang)) / lam
+    period = int(0.1024 * rate)
+    n = 20 * period                                  # the loop is a whole number of beacon periods
+    nv = 1e-4
+    x1 = ((rng.standard_normal(n) + 1j * rng.standard_normal(n)) * (nv / 2) ** 0.5).astype(np.complex64)
+    x2 = ((rng.standard_normal(n) + 1j * rng.standard_normal(n)) * (nv / 2) ** 0.5).astype(np.complex64)
+    bcn = W.dsss_tx(W.beacon_frame(target, "TargetNet", ch), 1, rate).astype(np.complex64)
+    bcn *= (nv * 10 / np.mean(np.abs(bcn) ** 2)) ** 0.5                         # +10 dB
+    hdr = bytes([0x88, 0x41, 0, 0]) + bytes.fromhex(ap.replace(":", "")) + bytes.fromhex(decoy.replace(":", "")) \
+        + bytes.fromhex(ap.replace(":", "")) + bytes([0, 0])
+    dec = resample_poly(W.ofdm_tx(W.with_fcs(hdr + b"\x00" * 200), 6), 11, 10).astype(np.complex64)
+    dec *= (nv * 100 / np.mean(np.abs(dec) ** 2)) ** 0.5                        # decoy 10 dB stronger
+    n_bcn = 0
+    for p in range(int(0.003 * rate), n - len(bcn), period):
+        x1[p:p + len(bcn)] += bcn
+        x2[p:p + len(bcn)] += bcn * np.exp(1j * dphi_t)
+        n_bcn += 1
+        q = p + len(bcn) + int(0.01 * rate)
+        if q + len(dec) < n:
+            x1[q:q + len(dec)] += dec
+            x2[q:q + len(dec)] += dec * np.exp(1j * dphi_d)
+    raw = Q.from_iq(x1, x2)
+    tmp = tempfile.mkdtemp()
+    args = types.SimpleNamespace(mac=target, band=band, channel=ch, spacing=sp, cal_phase=0.0, average=5,
+                                 workers=3, secs=0.1, gain=40, buffer=2.0, csv=os.path.join(tmp, "df.csv"), save_iq="none",
+                                 iq_dir=tmp, iq_every=5.0, iq_max_gb=1.0, timing=False)
+    st = Q.ArrayStream(raw, rate, buffer_s=2.0).start()
+    run_wifi_stream(args, stream=st, max_s=seconds)
+    rows = []
+    with open(os.path.join(tmp, "df_bursts.csv")) as fh:
+        next(fh)
+        for line in fh:
+            f = line.strip().split(",")
+            rows.append((f[0], float(f[10]), float(f[11]), float(f[13])))
+    ok = len(rows) >= 5
+    bad_b = [r for r in rows if abs(r[1] - tgt_ang) > 4]
+    import calendar
+    ts = [calendar.timegm(time.strptime(r[0][:19], "%Y-%m-%dT%H:%M:%S")) + float("0" + r[0][19:]) for r in rows]
+    gaps = [b - a for a, b in zip(ts, ts[1:])]
+    dup = [g for g in gaps if g < 0.05]
+    per = period / rate
+    off = [g for g in gaps if abs(g / per - round(g / per)) > 0.01]
+    ok = ok and not bad_b and not dup and not off
+    print("  stream: %d beacon bursts out in %.0f s (%d in the 2 s loop), bearings %+.1f..%+.1f (true %+.0f, decoy "
+          "%+.0f ignored), duplicates %d, spacing off 102.4 ms %d, delay med %.0f ms  %s"
+          % (len(rows), seconds, n_bcn, min(r[1] for r in rows) if rows else 0, max(r[1] for r in rows) if rows else 0,
+             tgt_ang, dec_ang, len(dup), len(off), sorted(r[3] for r in rows)[len(rows) // 2] if rows else 0,
+             "ok" if ok else "FAIL"))
+    print("stream self-test %s" % ("passed" if ok else "FAILED"))
+    return 0 if ok else 1
+
+
+def run_wifi_gated(args):
+    """Bearing to ONE Wi-Fi device: decode the channel on both antennas and measure the phase ONLY on the bursts
+    the target MAC sent, so other devices on the same channel are ignored. 802.11a/g/n/ac (OFDM, the legacy 20 MHz
+    preamble every frame starts with) on 2.4 and 5 GHz, plus 802.11b (1/2 Mbps, most 2.4 GHz beacons) on 2.4 GHz.
+    Each burst gets its own bearing and timestamp (df_bursts.csv); the steadier bearing is over the last --average
+    blocks that heard the target. --stream: listen continuously through a rolling buffer instead of capture-then-
+    process (falls back to this capture mode if the stream cannot start)."""
+    if getattr(args, "stream", False):
+        rc = run_wifi_stream(args)
+        if rc is not None:
+            return rc
+        C.warn("falling back to capture mode (record %.2f s, decode, repeat)" % args.secs)
+    import wifi_decode as WD
+    band, freq, lam, rate = _wifi_setup(args)
+    target = args.mac.lower()
     C.info("MAC-gated DF: bearing to %s on %s GHz channel %d (%d MHz), ignoring other devices. Ctrl-C to stop."
            % (target, band, args.channel, freq))
-    C.info("  frames gated: %s;  bearing = last %d capture(s) that heard the target"
-           % ("802.11b (1/2 Mbps beacons) + OFDM" if band == "2.4" else "OFDM", max(1, args.average)))
+    C.info("  capture mode: record %.2f s, decode, repeat (deaf while decoding);  frames gated: %s"
+           % (args.secs, "802.11b (1/2 Mbps beacons) + OFDM" if band == "2.4" else "OFDM"))
     args._gain = {band: [args.gain, args.gain]}
     args.dual = True
     try:
@@ -998,28 +1258,7 @@ def run_wifi_gated(args):
     except Exception as e:                           # noqa: BLE001
         C.warn("keeping the radio open failed (%s) - using bladeRF-cli (slower)" % e)
         L.RADIO[0] = None
-    csv = None
-    if args.csv:
-        path = os.path.expanduser(args.csv)
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        new = not os.path.exists(path)
-        csv = open(path, "a")
-        if new:
-            csv.write("utc,target,mhz,bearing_deg,confidence,dphi_rad\n")
-    # optional raw IQ of the target's bursts: on lock (window coherence >= 0.5, <= one per --iq-every s) or every
-    # capture that heard it. The dashboard pulls these into the recording zip as the evidence for the bearing.
-    iq_writer, iq_last = None, [0.0]
-    if getattr(args, "save_iq", "none") != "none":
-        try:
-            from lte_track import IQWriter
-            iq_writer = IQWriter(args.iq_dir, args.iq_max_gb, prefix="dfwifi_")
-            C.info("  saving the target's bursts as IQ to %s (%s)" % (args.iq_dir,
-                   "every capture" if args.save_iq == "all" else "on lock, <=1 per %.0fs" % args.iq_every))
-        except Exception as e:                       # noqa: BLE001
-            C.warn("  could not start IQ saving: %s" % e)
-    win = deque(maxlen=max(1, args.average))         # (cross, p1, p2) per capture that heard the target
-    nburst = nkinds_b = 0
-    label = "AP %s (gated)" % target
+    h = WifiDF(args, band, freq, rate, lam, "capture")
     timing = getattr(args, "timing", False)
     try:
         while True:
@@ -1032,71 +1271,19 @@ def run_wifi_gated(args):
             x1, x2 = xs[0], xs[1]
             t_proc = time.perf_counter()
             bursts, others = wifi_target_bursts([x1, x2], rate, band, target)
-            if bursts:
-                win.append(_burst_cross(x1, x2, bursts))
-                nburst += len(bursts)
-                nkinds_b += sum(1 for b in bursts if b["kind"] == "11b")
-            r = None
-            if win:
-                r = _wifi_bearing(sum(w[0] for w in win), sum(w[1] for w in win), sum(w[2] for w in win),
-                                  args.spacing, lam, args.cal_phase)
+            _annotate(x1, x2, bursts)
+            r = h.handle(bursts, t0 or time.time(), iq=lambda: wifi_iq_slice(x1, x2, bursts))
             t_proc = time.perf_counter() - t_proc
             if timing:
                 C.info("  timing: capture %.0f ms + acquire 0 ms + bearing %.0f ms = %.0f ms/reading "
                        "(chunk %.0f ms at %.2f Msps)  %d target burst(s), %d other packet(s)"
                        % (t_cap * 1e3, t_proc * 1e3, (t_cap + t_proc) * 1e3, len(x1) / rate * 1e3, rate / 1e6,
                           len(bursts), others))
-            if r is not None and bursts:
-                br, coh, dphi = r
-                col = "green" if coh > 0.6 else ("yellow" if coh > 0.3 else "grey")
-                C.status("  %s  %s  bearing %s %s  confidence %.2f  (%d burst(s) now, %d total, %d of them 802.11b)"
-                         % (C.now_stamp(), target, C.c("%+5.1f deg" % br, col + "+bold"), _dial(br), coh,
-                            len(bursts), nburst, nkinds_b))
-                if csv:
-                    csv.write("%s,%s,%.3f,%.2f,%.3f,%.4f\n" % (C.utc_iso(), label, freq, br, coh, dphi))
-                    csv.flush()
-                now = time.time()
-                if iq_writer is not None and (args.save_iq == "all" or
-                                              (coh >= 0.5 and now - iq_last[0] >= args.iq_every)):
-                    raw, segs = wifi_iq_slice(x1, x2, bursts)
-                    if raw is not None:
-                        iq_last[0] = now
-                        stamp = time.strftime("%Y%m%d_%H%M%S", time.gmtime(now))
-                        name = "dfwifi_ch%d_%s_%s" % (args.channel, target.replace(":", ""), stamp)
-                        t_iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t0 or now))
-                        meta = {"global": {
-                            "core:datatype": "ci16_le", "core:sample_rate": rate, "core:version": "1.0.0",
-                            "core:num_channels": 2, "core:hw": "BladeRF 2.0 micro",
-                            "core:description": "Wi-Fi direction-find target %s, %s GHz channel %d (%d MHz): only "
-                                                "its own frames, cut from one capture. RX1+RX2 interleaved per "
-                                                "sample (I1 Q1 I2 Q2), full scale 2048, DC removed."
-                                                % (target, band, args.channel, freq),
-                            "wifi:mac": target, "wifi:band": band, "wifi:channel": args.channel,
-                            "df:bearing_deg": round(br, 2), "df:coherence": round(coh, 3),
-                            "df:dphi_rad": round(dphi, 4), "df:spacing_m": args.spacing,
-                            "df:cal_phase_rad": args.cal_phase, "df:capture_samples": len(x1)},
-                            "captures": [{"core:sample_start": sg["file_start"], "core:frequency": freq_hz,
-                                          "core:datetime": t_iso + "Z"} for sg in segs],
-                            "annotations": [{"core:sample_start": sg["file_start"], "core:sample_count": sg["n"],
-                                             "core:label": "%s %s %s Mbps" % (sg["kind"], sg["subtype"], sg["mbps"]),
-                                             "wifi:capture_offset": sg["capture_offset"],
-                                             "wifi:snr_db": sg["snr_db"]} for sg in segs]}
-                        try:
-                            iq_writer.save(name, raw, meta)
-                        except Exception as e:           # noqa: BLE001
-                            C.warn("  could not save IQ: %s" % e)
-            elif r is not None:
-                C.status("  %s  %s  nothing from this MAC in this capture (%d other packet(s)) - holding %+.1f deg"
-                         % (C.now_stamp(), target, others, r[0]))
-            else:
-                C.status("  %s  %s  no frames from this MAC yet (%d other packet(s) on the channel) - is it on "
-                         "this channel and active?" % (C.now_stamp(), target, others))
+            h.status(r, len(bursts), others)
     except KeyboardInterrupt:
         C.clear_status()
-        if nburst:
-            print("\nheard %d bursts from %s (%d of them 802.11b)" % (nburst, target, nkinds_b))
-        else:
-            print("\nno frames from %s were heard - it may be idle or on another channel" % target)
+        print("\nheard %d bursts from %s (%d of them 802.11b)" % (h.nburst, target, h.n11b) if h.nburst else
+              "\nno frames from %s were heard - it may be idle or on another channel" % target)
     finally:
         C.ignore_ctrl_c()
         if L.RADIO[0] is not None:
@@ -1105,10 +1292,146 @@ def run_wifi_gated(args):
             except Exception:
                 pass
             L.RADIO[0] = None
-        if csv:
-            csv.close()
-        if iq_writer is not None:
-            iq_writer.close()
+        h.close()
+    return 0
+
+
+def run_wifi_stream(args, stream=None, max_s=None):
+    """Continuous MAC-gated Wi-Fi DF: the radio streams into a rolling buffer (--buffer s, default 2) and blocks of
+    --secs (plus a 25 ms overlap, longer than any 802.11b frame, so a burst cut by a block edge is taken whole from
+    the next block) are decoded by --workers processes in parallel, results taken in order. A block that falls out
+    of the buffer before it is picked up is skipped and counted ("don't keep anything older than the buffer unless
+    decoded"). Every second a 'stream:' line says how far behind the radio we are, how much of the air time was
+    analysed, gaps, decode time per block and the burst on-air -> bearing delay. Returns None if the stream cannot
+    start (the caller falls back to capture mode). stream/max_s: a ready stream and a time limit, for the self-test."""
+    import iq_stream as Q
+    from collections import deque
+    band, freq, lam, rate = _wifi_setup(args)
+    target = args.mac.lower()
+    own = stream is None
+    if own:
+        try:
+            stream = Q.open_stream(freq * 1e6, rate, args.gain, args.gain, buffer_s=args.buffer)
+        except Exception as e:                       # noqa: BLE001
+            C.warn("continuous stream could not start: %s" % e)
+            return None
+    workers = max(1, int(getattr(args, "workers", 3) or 1))
+    pool = None
+    if workers > 1:
+        import concurrent.futures as CF
+        import multiprocessing as MP
+        try:
+            pool = CF.ProcessPoolExecutor(workers, mp_context=MP.get_context("fork"))
+        except Exception as e:                       # noqa: BLE001
+            C.warn("could not start %d decode workers (%s) - decoding in one process" % (workers, e))
+            workers = 1
+    C.info("MAC-gated DF (continuous): bearing to %s on %s GHz channel %d (%d MHz). Ctrl-C to stop."
+           % (target, band, args.channel, freq))
+    C.info("  streaming %.2f Msps x 2 antennas into a %.1f s buffer; %.0f ms blocks decoded by %d worker(s); "
+           "frames gated: %s%s" % (rate / 1e6, stream.buffer_s, args.secs * 1e3, workers,
+                                   "802.11b (1/2 Mbps beacons) + OFDM" if band == "2.4" else "OFDM",
+                                   "" if stream.gap_check else "  (radio gap check off)"))
+    h = WifiDF(args, band, freq, rate, lam, "stream")
+    want_iq = h.iq_writer is not None
+    ring = stream.ring
+    step = max(int(rate * 0.02), int(rate * args.secs))
+    overlap = int(rate * 0.025)
+    pos = ring.head                                  # start from "now"
+    start_head = pos
+    analysed = skipped = nblk = 0
+    last_end = -1                                    # absolute end of the last burst taken (de-duplicates overlap)
+    gain = [args.gain, args.gain]
+    inflight = deque()                               # (a, future-or-result) in block order
+    last_stat, dec_ms = time.time(), deque(maxlen=50)
+    t_begin = time.time()
+    try:
+        while True:
+            if max_s is not None and time.time() - t_begin > max_s:
+                break
+            if stream.error:
+                C.warn("stream stopped: %s" % stream.error)
+                break
+            busy = False
+            # hand out blocks while a worker is free and the radio has written a whole block past `pos`
+            while len(inflight) < workers and ring.head - pos >= step + overlap:
+                if pos < ring.oldest() + overlap:    # fell out of the buffer before we got to it
+                    new = ring.head - step - overlap
+                    skipped += new - pos
+                    pos = new
+                a = pos
+                raw = ring.read(a, a + step + overlap)
+                if raw is None:
+                    pos = ring.head - step - overlap
+                    continue
+                nblk += 1
+                if nblk % 5 == 0:                    # gain: back off on clipping, step up when very quiet
+                    for i in range(2):
+                        iq = raw[::4, 2 * i:2 * i + 2]
+                        clip = float(np.mean(np.abs(iq) >= 2047))
+                        peak = float(np.max(np.abs(iq))) / 2048.0 if iq.size else 0.0
+                        if clip > 1e-4 and gain[i] > 0:
+                            gain[i] = max(0, gain[i] - 4)
+                            stream.set_gain(*gain)
+                        elif peak < 0.02 and gain[i] < 60:
+                            gain[i] = min(60, gain[i] + 2)
+                            stream.set_gain(*gain)
+                if pool is not None:
+                    inflight.append((a, pool.submit(_stream_block, raw, rate, band, target, want_iq)))
+                else:
+                    inflight.append((a, _stream_block(raw, rate, band, target, want_iq)))
+                pos = a + step
+                busy = True
+            # take finished blocks in order
+            while inflight:
+                a, fut = inflight[0]
+                if pool is not None:
+                    if not fut.done():
+                        break
+                    res = fut.result()
+                else:
+                    res = fut
+                inflight.popleft()
+                busy = True
+                bursts, others, iq, ms = res
+                dec_ms.append(ms)
+                keep = []
+                for bu in bursts:                    # only bursts starting before the overlap (else: next block)
+                    s_abs = a + bu["s"]
+                    if bu["s"] >= step or s_abs < last_end - 50:
+                        continue
+                    keep.append(bu)
+                    last_end = max(last_end, a + bu["e"])
+                r = h.handle(keep, stream.time_of(a), iq=iq)
+                analysed += step
+                h.status(r, len(keep), others)
+            now = time.time()
+            if now - last_stat >= 1.0:
+                last_stat = now
+                total = max(1, ring.head - start_head)
+                oldest = inflight[0][0] if inflight else pos
+                dl = sorted(h.delays) or [float("nan")]
+                pm = sorted(dec_ms) or [float("nan")]
+                C.clear_status()
+                C.info("  stream: %.2f Msps  buffer %.1f s  behind %.0f ms  analysed %.0f%% of air time  "
+                       "skipped %.1f s  gaps %d (%.0f ms)  block %.0f ms decoded in %.0f ms x %d workers  "
+                       "bursts %d  delay med %.0f ms  gain %d/%d"
+                       % (rate / 1e6, stream.buffer_s, (ring.head - oldest) / rate * 1e3,
+                          100.0 * analysed / total, skipped / rate, stream.overruns,
+                          stream.gap_samples / rate * 1e3, step / rate * 1e3, pm[len(pm) // 2], workers,
+                          h.nburst, dl[len(dl) // 2], gain[0], gain[1]))
+            if not busy:
+                time.sleep(0.003)
+    except KeyboardInterrupt:
+        C.clear_status()
+        print("\nheard %d bursts from %s (%d of them 802.11b);  analysed %.0f%% of the air time"
+              % (h.nburst, target, h.n11b, 100.0 * analysed / max(1, ring.head - start_head)))
+    finally:
+        if own:
+            C.ignore_ctrl_c()
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+        stream.close()
+        h.close()
     return 0
 
 
@@ -1205,6 +1528,15 @@ def main():
                     help="with --save-iq lock: at most one slice saved per this many seconds (default 5)")
     ap.add_argument("--iq-max-gb", dest="iq_max_gb", type=float, default=20.0,
                     help="keep the IQ folder under this many GB, deleting the oldest df_/dfwifi_ recordings (default 20)")
+    ap.add_argument("--stream", action="store_true",
+                    help="MAC-gated Wi-Fi DF: listen continuously (rolling buffer) instead of record-decode-repeat; "
+                         "--secs is then the block analysed at a time. Falls back to capture mode if it cannot start")
+    ap.add_argument("--workers", type=int, default=3,
+                    help="with --stream: decode this many blocks in parallel processes (default 3; the mini PC has 4 "
+                         "cores, one is left for the radio stream and the dashboard)")
+    ap.add_argument("--buffer", type=float, default=2.0,
+                    help="with --stream: seconds of raw IQ kept in the rolling buffer (default 2); anything older "
+                         "that was not analysed in time is dropped and counted")
     ap.add_argument("--selftest", action="store_true", help="check the maths with a synthetic signal, no radio")
     ap.add_argument("--no-color", action="store_true", help="plain text output")
     args = ap.parse_args()
@@ -1214,6 +1546,8 @@ def main():
         rc = selftest()
         print("")
         rc = gated_selftest() or rc
+        print("")
+        rc = stream_selftest() or rc
         print("")
         rc = cell_gated_selftest() or rc
         print("")
