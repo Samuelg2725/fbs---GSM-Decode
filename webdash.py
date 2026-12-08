@@ -1706,10 +1706,13 @@ function attTable(k,tb,run){let ri=tb.cols.indexOf('Result'),unit=RUNIT[k]||'row
 function renderResults(s){if(!s)return;let at=s.attempts||{},rs=s.results||{},rh='';
  document.getElementById('rfilter').innerHTML = Object.keys(at).length
    ? RCATS.map(c=>`<span class="chip${FILTER===c[0]?' on':''}" onclick="setFilter('${c[0]}')">${c[1]}</span>`).join('') : '';
- // per-frequency attempts table for each running SDR scan/track/compare, known keys first then any others
+ // per-frequency attempts table for each running SDR scan/track/compare, known keys first then any others.
+ // Wi-Fi's per-channel sweep table is only shown when it has channel rows (otherwise it just duplicates
+ // the "access points" table below with an empty block), so skip it when empty.
+ const skipAtt=(k,tb)=>k==='wifi'&&!(tb.rows&&tb.rows.length);
  let shown={};
- for(const k of RORDER)if(at[k]){rh+=attTable(k,at[k],s.jobs[k]&&s.jobs[k].running);shown[k]=1}
- for(const k in at)if(!shown[k])rh+=attTable(k,at[k],s.jobs[k]&&s.jobs[k].running);
+ for(const k of RORDER)if(at[k]){if(!skipAtt(k,at[k]))rh+=attTable(k,at[k],s.jobs[k]&&s.jobs[k].running);shown[k]=1}
+ for(const k in at)if(!shown[k]&&!skipAtt(k,at[k]))rh+=attTable(k,at[k],s.jobs[k]&&s.jobs[k].running);
  // Wi-Fi keeps its per-access-point list too (the attempts table is per channel, not per AP)
  for(const k in rs){if(k!=='wifi')continue;let tb=rs[k],run=s.jobs[k]&&s.jobs[k].running;
    rh+=`<div class=rtab><div class=rh><b>${tb.label} — access points</b><small class=grey>${tb.rows.length} AP(s)${run?' · running':' · stopped'}</small></div>`;
