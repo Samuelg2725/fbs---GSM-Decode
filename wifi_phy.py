@@ -437,10 +437,11 @@ class _Packet(object):
         return bits_to_bytes(d[16:16 + 8 * n])
 
 
-def ofdm_decode(x, fs=OFDM_RATE, want=None, stats=None):
+def ofdm_decode(x, fs=OFDM_RATE, want=None, stats=None, want_bytes=10):
     """802.11a/g frames in a recording (20 Msps) -> list of {psdu, start, rate, snr_db, level_db, cfo_hz, kind}.
     x: one antenna's samples, or a list of antennas (same radio, combined per packet).
     want(first_bytes) -> bool: decode the whole frame only when its first bytes pass (e.g. beacons only).
+    want_bytes: how many first bytes want() is given (default 10; 16 reaches the transmitter address).
     stats (dict, optional) is filled with counts: packets (Wi-Fi preambles found), signal (their header
     decoded), wanted (beacons / probe responses), decoded (checksum correct) - to tell 'nothing on this channel'
     from 'Wi-Fi here but too weak'."""
@@ -488,7 +489,7 @@ def ofdm_decode(x, fs=OFDM_RATE, want=None, stats=None):
         nsym = -(-(16 + 8 * length + 6) // ndbps)
         busy_until = pk.t + 128 + 80 * (nsym + 1)
         if want is not None:
-            head = pk.data(rate, length, prefix_bytes=min(length, 10))
+            head = pk.data(rate, length, prefix_bytes=min(length, want_bytes))
             if head is None or not want(head):
                 continue
         if stats is not None:
