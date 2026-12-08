@@ -1510,10 +1510,13 @@ def _record_snapshot(state, field):
             fh.write("%s,%s,%s,%s,%s,%s,%s,%s,%s\n" % (
                 C.utc_iso(), s.get("cpu_total"), s.get("cpu"), s.get("sdr_cpu"), s.get("load"),
                 s.get("mem_used"), s.get("mem_total"), s.get("temp"), s.get("disk_free_gb")))
-        # the decoded cells + timings + DF + which tools are running, one JSON object per poll
+        # everything on the page this poll: per-tool results tables, the modem+SDR cell/DF target list, DF
+        # bearing, timings, and which tools are running - one JSON object per poll.
         with open(os.path.join(d, "results.jsonl"), "a") as fh:
             fh.write(json.dumps({"utc": C.utc_iso(), "sys": s, "attempts": state.get("attempts"),
-                                 "df": state.get("df"), "timings": state.get("timings"),
+                                 "cells": state.get("cells"), "results": state.get("results"),
+                                 "df": state.get("df"), "df_mode": state.get("df_mode"),
+                                 "timings": state.get("timings"),
                                  "running": [k for k, v in state["jobs"].items() if v.get("running")]}) + "\n")
         REC["rows"] += 1
     except OSError:
