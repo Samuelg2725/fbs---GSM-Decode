@@ -780,20 +780,37 @@ def _lte_attempts(sup):
     cur_pass, atts, cur = [0], [], [None]
 
     def close():
-        a = cur[0]
-        if not a:
+        # One row per genuinely decoded cell. A carrier can decode several cells: different PCIs, or even a
+        # second cell on the SAME PCI (interference cancellation), so cells are keyed by (PCI, Cell ID) and a
+        # MIB-only partial by (PCI, "mib"). A PCI the cell search HEARD but could not decode gets a "nothing"
+        # row; PCIs the decoder only tried on a hunch (same sync-group) and heard nothing are not shown.
+        c = cur[0]
+        if not c:
             return
-        if a["pcis"]:
-            best = max(a["pcis"].values(), key=lambda d: _CAT_RANK[d["cat"]])
-            a["cat"], a["result"] = best["cat"], best["label"]
-            dec = [p for p in a["pcis"].values() if p["cat"] in ("ok", "part")]
-            d = dec[0] if dec else {}
-            a["decode_ms"] = (dec[0] if dec else best).get("ms", "")
-            for f in ("cell_id", "operator", "enb", "sector", "tac", "rx"):
-                a[f] = d.get(f, "")
-            a["found"] = "%d (PCI %s)" % (len(a["pcis"]), ",".join(str(p) for p in a["pcis"]))
+        gain = c["gain"]
+        if c["gain_from"] and gain and c["gain_from"] != gain:
+            gain = "%s (%s→%s)" % (gain, c["gain_from"], gain)
+        base = {"loop": c["loop"], "started": c["started"], "mhz": c["mhz"], "earfcn": c["earfcn"],
+                "band": c["band"], "gain": gain, "took": c["took"]}
+
+        def mkrow(**kw):
+            r = dict(base, pci="", result="", cat="empty", cell_id="", operator="",
+                     enb="", sector="", tac="", rx="", decode_ms="")
+            r.update(kw)
+            atts.append(r)
+
+        cells = list(c["cells"].values())
+        decoded_pcis = {d["pci"] for d in cells}
+        undecoded = [p for p in c["heard"] if p not in decoded_pcis]   # heard but no MIB/SIB1
+        if cells or undecoded:
+            for d in cells:
+                mkrow(pci=d["pci"], result=d["label"], cat=d["cat"], cell_id=d.get("cell_id", ""),
+                      operator=d.get("operator", ""), enb=d.get("enb", ""), sector=d.get("sector", ""),
+                      tac=d.get("tac", ""), rx=d.get("rx", ""), decode_ms=d.get("ms", ""))
+            for p in undecoded:
+                mkrow(pci=p, result="nothing", cat="none", decode_ms=c["attempt_ms"].get(p, ""))
         else:
-            a["cat"], a["result"], a["found"] = "empty", "no cell", "none"
+            mkrow(pci="-", result="no cell", cat="empty")
         cur[0] = None
 
     for line in _this_run(DB.tail(path, 1200)):
@@ -806,50 +823,45 @@ def _lte_attempts(sup):
             close()
             mst = _RE_STARTED.search(line)
             cur[0] = {"loop": cur_pass[0] or 1, "started": mst.group(1) if mst else "", "mhz": mc.group(1),
-                      "earfcn": mc.group(2), "band": mc.group(3),
-                      "gain": "", "gain_from": "", "pcis": {}, "cat": "empty", "result": "no cell",
-                      "found": "none", "cell_id": "", "operator": "", "rx": "", "decode_ms": "", "took": ""}
-            atts.append(cur[0])
+                      "earfcn": mc.group(2), "band": mc.group(3), "gain": "", "gain_from": "", "took": "",
+                      "heard": [], "cells": {}, "last_ms": {}, "attempt_ms": {}, "full": set()}
             continue
-        a = cur[0]
-        if not a:
+        c = cur[0]
+        if not c:
             continue
         mcd = _RE_CARDONE.search(line)
         if mcd:
-            a["took"] = round(float(mcd.group(1)), 1)        # wall-clock seconds this carrier took, end to end
+            c["took"] = round(float(mcd.group(1)), 1)        # wall-clock seconds this carrier took, end to end
         g = _RE_AUTOGAIN.search(line)
         if g:
-            a["gain_from"], a["gain"] = g.group(1), g.group(2)
+            c["gain_from"], c["gain"] = g.group(1), g.group(2)
         elif _RE_RXGAIN.search(line):
-            a["gain"] = _RE_RXGAIN.search(line).group(1)
-        for pci, strength in _RE_FOUND.findall(line):
-            a["pcis"].setdefault(int(pci), {"cat": "none", "label": "nothing", "ms": ""})
+            c["gain"] = _RE_RXGAIN.search(line).group(1)
+        for pci, _strength in _RE_FOUND.findall(line):     # PCIs the cell search actually heard
+            if int(pci) not in c["heard"]:
+                c["heard"].append(int(pci))
         mt = _RE_TIMING.search(line)
         if mt:
+            pci, ms = int(mt.group(1)), round(float(mt.group(2)))
             cat, label = _cat_of(mt.group(3))
-            p = a["pcis"].setdefault(int(mt.group(1)), {"cat": "none", "label": "nothing", "ms": ""})
-            # Interference cancellation re-decodes an already-decoded PCI looking for a second cell and
-            # prints "-> nothing"; never let that (or any weaker retry) downgrade a PCI's best result.
-            if _CAT_RANK[cat] >= _CAT_RANK.get(p.get("cat", "none"), 0):
-                p["cat"], p["label"], p["ms"] = cat, label, round(float(mt.group(2)))
+            c["last_ms"][pci] = ms
+            c["attempt_ms"][pci] = ms
+            if cat == "part" and pci not in c["full"]:      # MIB only, no Cell ID (kept unless a full decode lands)
+                c["cells"]["m%d" % pci] = {"pci": pci, "cat": "part", "label": "MIB only", "ms": ms}
         md = _RE_DECODED.search(line)
         if md:
-            p = a["pcis"].setdefault(int(md.group(1)), {"cat": "ok", "label": "MIB+SIB1", "ms": ""})
-            p["cat"], p["label"] = "ok", "MIB+SIB1"
-            p["cell_id"], p["enb"], p["sector"], p["tac"] = (
-                md.group(2), md.group(3) or "", md.group(4) or "", md.group(5) or "")
-            p["operator"] = "%s %s-%s" % (md.group(6).strip(), md.group(7), md.group(8))
-        mr = _RE_RX.search(line)
-        if mr and "PCI" in line:
-            mpci = re.search(r"PCI (\d+)", line)
-            if mpci and int(mpci.group(1)) in a["pcis"]:
-                a["pcis"][int(mpci.group(1))]["rx"] = "%s/%s" % (mr.group(1), mr.group(2))
+            pci, cell_id = int(md.group(1)), md.group(2)
+            mr = _RE_RX.search(line)
+            c["full"].add(pci)
+            c["cells"].pop("m%d" % pci, None)               # a full decode supersedes a MIB-only row for this PCI
+            c["cells"]["f%d_%s" % (pci, cell_id)] = {
+                "pci": pci, "cat": "ok", "label": "MIB+SIB1", "cell_id": cell_id,
+                "enb": md.group(3) or "", "sector": md.group(4) or "", "tac": md.group(5) or "",
+                "operator": "%s %s-%s" % (md.group(6).strip(), md.group(7), md.group(8)),
+                "ms": c["last_ms"].get(pci, ""), "rx": ("%s/%s" % (mr.group(1), mr.group(2))) if mr else ""}
     close()
-    for a in atts:
-        if a["gain_from"] and a["gain"] and a["gain_from"] != a["gain"]:
-            a["gain"] = "%s (%s→%s)" % (a["gain"], a["gain_from"], a["gain"])
     cols = [("Loop", "loop"), ("Started", "started"), ("MHz", "mhz"), ("EARFCN", "earfcn"), ("Band", "band"),
-            ("Gain", "gain"), ("Found", "found"), ("Result", "result"), ("Cell ID", "cell_id"),
+            ("Gain", "gain"), ("PCI", "pci"), ("Result", "result"), ("Cell ID", "cell_id"),
             ("Operator", "operator"), ("eNB", "enb"), ("Sector", "sector"), ("TAC", "tac"), ("RX1/RX2", "rx"),
             ("decode ms", "decode_ms"), ("Took s", "took")]
     return _finish(atts, cols, TOOLBYK["lte"]["label"])
@@ -869,13 +881,35 @@ def _nr_attempts(sup):
         return None
     cur_pass, band, atts, cur = [0], [""], [], [None]
 
+    def close():
+        # One row per decoded 5G cell. A single SSB frequency can carry several cells (different PCIs), each
+        # keyed by (PCI, NCI); a PCI that got MIB but no SIB1 is a partial row; otherwise one summary row.
+        c = cur[0]
+        if not c:
+            return
+        base = {"loop": c["loop"], "started": c["started"], "fc": c["fc"], "band": c["band"],
+                "mib_ms": c["mib_ms"]}
+
+        def mkrow(**kw):
+            r = dict(base, pci="", result="", cat="empty", nci="", tac="", operator="", rx="", sib_ms="")
+            r.update(kw)
+            atts.append(r)
+
+        cells = list(c["cells"].values())
+        if cells:
+            for d in cells:
+                mkrow(pci=d["pci"], result=d["label"], cat=d["cat"], nci=d.get("nci", ""), tac=d.get("tac", ""),
+                      operator=d.get("operator", ""), rx=d.get("rx", ""), sib_ms=d.get("sib_ms", ""))
+        else:
+            mkrow(result=c["result"], cat=c["cat"])
+        cur[0] = None
+
     def at_for(fc):
         if cur[0] and cur[0]["fc"] == fc:
             return cur[0]
-        cur[0] = {"loop": cur_pass[0] or 1, "started": "", "fc": fc, "band": band[0], "mib_ms": "", "found": "0",
-                  "cat": "empty", "result": "no 5G cell", "nci": "", "tac": "", "operator": "", "rx": "",
-                  "sib_ms": ""}
-        atts.append(cur[0])
+        close()
+        cur[0] = {"loop": cur_pass[0] or 1, "started": "", "fc": fc, "band": band[0], "mib_ms": "",
+                  "cat": "empty", "result": "no 5G cell", "cells": {}, "sib_ms": {}, "full": set()}
         return cur[0]
 
     for line in _this_run(DB.tail(path, 1500)):
@@ -889,43 +923,48 @@ def _nr_attempts(sup):
         mm = _RE_NR_MIBCK.search(line)
         if mm:
             a = at_for(mm.group(1))
-            a["mib_ms"], a["found"] = round(float(mm.group(2))), mm.group(3)
+            a["mib_ms"] = round(float(mm.group(2)))
             a["cat"], a["result"] = "part", "MIB (%s cell)" % mm.group(3)
             st = _RE_STARTED.search(line)
             if st:
                 a["started"] = st.group(1)
             continue
+        mc = _RE_NR_CELL.search(line)                       # a fully decoded cell (printed before its SIB1 timing)
+        if mc:
+            a = at_for("%.1f" % float(mc.group(2)))
+            pci, nci = int(mc.group(1)), mc.group(3)
+            mr = _RE_RX.search(line)
+            a["full"].add(pci)
+            a["cells"].pop("m%d" % pci, None)
+            a["cells"]["f%d_%s" % (pci, nci)] = {
+                "pci": pci, "cat": "ok", "label": "MIB+SIB1", "nci": nci, "tac": mc.group(4),
+                "operator": "%s %s-%s" % (mc.group(5), mc.group(6), mc.group(7)),
+                "rx": ("%s/%s" % (mr.group(1), mr.group(2))) if mr else "", "sib_ms": a["sib_ms"].get(pci, "")}
+            continue
         ms = _RE_NR_SIB.search(line)
         if ms and cur[0]:
             a = cur[0]
-            got = ms.group(3)
-            a["sib_ms"] = round(float(ms.group(2)))
-            if "nci" in got.lower():
-                a["cat"], a["result"] = "ok", "MIB+SIB1"
-            elif a["cat"] != "ok":
-                a["cat"], a["result"] = "part", "MIB (no SIB1)"
+            pci, sib_ms, got = int(ms.group(1)), round(float(ms.group(2))), ms.group(3)
+            a["sib_ms"][pci] = sib_ms
+            key = next((k for k in a["cells"] if k.startswith("f%d_" % pci)), None)
+            if key:
+                a["cells"][key]["sib_ms"] = sib_ms         # attach timing to the cell decoded just above
+            elif pci not in a["full"]:                      # MIB decoded but SIB1 did not: a partial cell
+                a["cells"]["m%d" % pci] = {"pci": pci, "cat": "part", "label": "MIB (no SIB1)", "sib_ms": sib_ms}
             continue
-        mc = _RE_NR_CELL.search(line)
-        if mc:
-            a = at_for("%.1f" % float(mc.group(2)))
-            a["nci"], a["tac"] = mc.group(3), mc.group(4)
-            a["operator"] = "%s %s-%s" % (mc.group(5), mc.group(6), mc.group(7))
-            a["cat"], a["result"] = "ok", "MIB+SIB1"
         mn = _RE_NR_NO.search(line)
         if mn:
             a = at_for(mn.group(1))
             st = _RE_STARTED.search(line)
             if st:
                 a["started"] = st.group(1)
-            if a["nci"] == "" and a["cat"] not in ("ok", "part"):
+            if not a["cells"]:
                 if mn.group(3):
-                    a["cat"], a["result"], a["found"] = "none", "%s peaks, no MIB" % mn.group(3), mn.group(3)
+                    a["cat"], a["result"] = "none", "%s peaks, no MIB" % mn.group(3)
                 else:
                     a["cat"], a["result"] = "empty", "no 5G cell"
-        mr = _RE_RX.search(line)
-        if mr and cur[0] and "PCI" in line:
-            cur[0]["rx"] = "%s/%s" % (mr.group(1), mr.group(2))
-    cols = [("Loop", "loop"), ("Started", "started"), ("SSB MHz", "fc"), ("Band", "band"), ("Found", "found"),
+    close()
+    cols = [("Loop", "loop"), ("Started", "started"), ("SSB MHz", "fc"), ("Band", "band"), ("PCI", "pci"),
             ("Result", "result"), ("NCI", "nci"), ("TAC", "tac"), ("Operator", "operator"), ("RX1/RX2", "rx"),
             ("MIB-check ms", "mib_ms"), ("SIB1 ms", "sib_ms")]
     return _finish(atts, cols, TOOLBYK["nr"]["label"])
