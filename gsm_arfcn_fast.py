@@ -299,8 +299,8 @@ def scan(args, channels):
                 freq = downlink(arfcn)
                 if freq is None:
                     continue
-                C.status("  pass %d: checking ARFCN %d (%.1f MHz)   channel %d of %d   %d cell(s) found so far"
-                         % (passes, arfcn, freq / 1e6, i, len(channels), len(found)))
+                C.status("  pass %d: checking ARFCN %d (%.1f MHz) started %s   channel %d of %d   %d cell(s) so far"
+                         % (passes, arfcn, freq / 1e6, time.strftime("%H:%M:%S"), i, len(channels), len(found)))
                 rx = radio.tune(freq)
                 t0, seen, cell, synced = time.time(), 0, None, False
                 while time.time() - t0 < args.dwell:

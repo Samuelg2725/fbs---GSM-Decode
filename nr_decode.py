@@ -601,6 +601,7 @@ def scan_band(args, band_name, freqs=None, signal=None):
     cells = []
     for fc, gscns in plan:
         t0 = time.time()
+        _started = time.strftime("%H:%M:%S")
         C.status("  %.1f MHz: recording..." % (fc / 1e6))
         x_list = signal(fc) if signal else record(args, fc)
         if x_list is None:
@@ -629,7 +630,8 @@ def scan_band(args, band_name, freqs=None, signal=None):
         seen = {(c["gscn"], c["pci"]) for c in cells}
         new = [c for c in found if (c["gscn"], c["pci"]) not in seen]
         if getattr(args, "timing", False) and found:
-            C.info("  timing: %.1f MHz  MIB-check %.0f ms for %d cell(s)" % (fc / 1e6, _mib_ms, len(found)))
+            C.info("  timing: %.1f MHz  MIB-check %.0f ms for %d cell(s) started %s"
+                   % (fc / 1e6, _mib_ms, len(found), _started))
         for cell in new:
             cell["fc"] = fc
             cell["band"] = band_name
@@ -649,10 +651,10 @@ def scan_band(args, band_name, freqs=None, signal=None):
                        % (cell["pci"], (time.perf_counter() - _t_sib) * 1e3, got))
         cells += new
         if not new:
-            print(C.c("  %.1f MHz: %s  (%.1f s)" % (fc / 1e6, "no 5G cell" if not cands else
+            print(C.c("  %.1f MHz: %s  (%.1f s) started %s" % (fc / 1e6, "no 5G cell" if not cands else
                                                     "%d sync peak%s, no MIB" % (len(cands), "" if len(cands) == 1
-                                                                                 else "s"), time.time() - t0),
-                      "grey"), flush=True)
+                                                                                 else "s"), time.time() - t0,
+                                                    _started), "grey"), flush=True)
     return cells
 
 

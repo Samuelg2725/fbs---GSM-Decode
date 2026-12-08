@@ -430,8 +430,8 @@ def main():
             heard = 0
             for band, ch, freq in chans:
                 rate = 22e6 if band == "2.4" else 20e6
-                C.status("  sweep %d: %s GHz channel %d (%d MHz), %d access points so far..." % (
-                    n_sweep, band, ch, freq, len(aps)))
+                C.status("  sweep %d: %s GHz channel %d (%d MHz) started %s, %d access points so far..." % (
+                    n_sweep, band, ch, freq, time.strftime("%H:%M:%S"), len(aps)))
                 xs, t0 = capture(args, band, freq, rate)
                 if xs is None:
                     fails += 1

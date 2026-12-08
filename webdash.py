@@ -746,7 +746,7 @@ _RE_TIMING = re.compile(r"timing:\s*PCI (\d+)\s+decode\s+([\d.]+)\s*ms\s*->\s*(.
 _RE_DECODED = re.compile(r"PCI (\d+)\s+(?:decoded|still on air)\s+Cell ID (\d+)"
                          r"(?: \(eNB (\d+), sector (\d+)\))?(?:\s+TAC (\d+))?\s+(.+?)\s+(\d{3})-(\d{2,3})\b")
 _RE_CARDONE = re.compile(r"carrier done in ([\d.]+)\s*s")
-_RE_CARSTART = re.compile(r"started (\d{2}:\d{2}:\d{2})")
+_RE_STARTED = re.compile(r"started (\d{2}:\d{2}:\d{2})")
 
 
 def _cat_of(text):
@@ -789,7 +789,7 @@ def _lte_attempts(sup):
         mc = _RE_CAR.search(line)
         if mc:
             close()
-            mst = _RE_CARSTART.search(line)
+            mst = _RE_STARTED.search(line)
             cur[0] = {"loop": cur_pass[0] or 1, "started": mst.group(1) if mst else "", "mhz": mc.group(1),
                       "earfcn": mc.group(2), "band": mc.group(3),
                       "gain": "", "gain_from": "", "pcis": {}, "cat": "empty", "result": "no cell",
@@ -838,7 +838,7 @@ def _lte_attempts(sup):
 
 
 # ---- 5G NR: one row per recording (SSB) frequency ----
-_RE_NR_BAND = re.compile(r"5G\s+(\S+)\s")
+_RE_NR_BAND = re.compile(r"5G\s+(n\d+)\b")      # the band heading "5G n78 ..."; not "no 5G cell"
 _RE_NR_MIBCK = re.compile(r"timing:\s*([\d.]+) MHz\s+MIB-check ([\d.]+) ms for (\d+) cell")
 _RE_NR_SIB = re.compile(r"timing:\s*PCI (\d+)\s+SIB1 decode ([\d.]+) ms\s*->\s*(.+?)\s*$")
 _RE_NR_CELL = re.compile(r"PCI (\d+)\s+([\d.]+) MHz.*?decoded\s+NCI (\d+)\s+TAC (\S+)\s+(\S+)\s+(\d+)-(\d+)")
@@ -854,7 +854,7 @@ def _nr_attempts(sup):
     def at_for(fc):
         if cur[0] and cur[0]["fc"] == fc:
             return cur[0]
-        cur[0] = {"loop": cur_pass[0] or 1, "fc": fc, "band": band[0], "mib_ms": "", "found": "0",
+        cur[0] = {"loop": cur_pass[0] or 1, "started": "", "fc": fc, "band": band[0], "mib_ms": "", "found": "0",
                   "cat": "empty", "result": "no 5G cell", "nci": "", "tac": "", "operator": "", "rx": "",
                   "sib_ms": ""}
         atts.append(cur[0])
@@ -873,6 +873,9 @@ def _nr_attempts(sup):
             a = at_for(mm.group(1))
             a["mib_ms"], a["found"] = round(float(mm.group(2))), mm.group(3)
             a["cat"], a["result"] = "part", "MIB (%s cell)" % mm.group(3)
+            st = _RE_STARTED.search(line)
+            if st:
+                a["started"] = st.group(1)
             continue
         ms = _RE_NR_SIB.search(line)
         if ms and cur[0]:
@@ -893,6 +896,9 @@ def _nr_attempts(sup):
         mn = _RE_NR_NO.search(line)
         if mn:
             a = at_for(mn.group(1))
+            st = _RE_STARTED.search(line)
+            if st:
+                a["started"] = st.group(1)
             if a["nci"] == "" and a["cat"] not in ("ok", "part"):
                 if mn.group(3):
                     a["cat"], a["result"], a["found"] = "none", "%s peaks, no MIB" % mn.group(3), mn.group(3)
@@ -901,8 +907,8 @@ def _nr_attempts(sup):
         mr = _RE_RX.search(line)
         if mr and cur[0] and "PCI" in line:
             cur[0]["rx"] = "%s/%s" % (mr.group(1), mr.group(2))
-    cols = [("Loop", "loop"), ("SSB MHz", "fc"), ("Band", "band"), ("Found", "found"), ("Result", "result"),
-            ("NCI", "nci"), ("TAC", "tac"), ("Operator", "operator"), ("RX1/RX2", "rx"),
+    cols = [("Loop", "loop"), ("Started", "started"), ("SSB MHz", "fc"), ("Band", "band"), ("Found", "found"),
+            ("Result", "result"), ("NCI", "nci"), ("TAC", "tac"), ("Operator", "operator"), ("RX1/RX2", "rx"),
             ("MIB-check ms", "mib_ms"), ("SIB1 ms", "sib_ms")]
     return _finish(atts, cols, TOOLBYK["nr"]["label"])
 
@@ -923,7 +929,7 @@ def _gsm_attempts(sup):
     def row(arfcn, pass_n=None, mhz=None):
         a = by.get(arfcn)
         if a is None:
-            a = by[arfcn] = {"loop": pass_n or 1, "arfcn": arfcn, "mhz": mhz or "", "cat": "empty",
+            a = by[arfcn] = {"loop": pass_n or 1, "started": "", "arfcn": arfcn, "mhz": mhz or "", "cat": "empty",
                              "result": "not checked", "cell_id": "", "operator": "", "lac": "", "decode_ms": ""}
             atts.append(a)
         return a
@@ -934,6 +940,9 @@ def _gsm_attempts(sup):
         if mk:
             a = row(mk.group(2), int(mk.group(1)), mk.group(3))
             a["loop"] = int(mk.group(1))
+            st = _RE_STARTED.search(line)
+            if st:
+                a["started"] = st.group(1)
             continue
         md = _RE_GSM_DEC.search(line)
         if md:
@@ -954,8 +963,8 @@ def _gsm_attempts(sup):
                 a["cat"], a["result"] = "empty", "no signal"
             else:
                 a["cat"], a["result"] = "part", "signal, no cell"
-    cols = [("Loop", "loop"), ("ARFCN", "arfcn"), ("MHz", "mhz"), ("Result", "result"), ("Cell ID", "cell_id"),
-            ("Operator", "operator"), ("LAC", "lac"), ("decode ms", "decode_ms")]
+    cols = [("Loop", "loop"), ("Started", "started"), ("ARFCN", "arfcn"), ("MHz", "mhz"), ("Result", "result"),
+            ("Cell ID", "cell_id"), ("Operator", "operator"), ("LAC", "lac"), ("decode ms", "decode_ms")]
     return _finish(atts, cols, TOOLBYK["gsm"]["label"])
 
 
@@ -973,7 +982,9 @@ def _wifi_attempts(sup):
         line = _ANSI.sub("", line)
         mk = _RE_WIFI_CH.search(line)
         if mk:
-            cur[0] = {"loop": mk.group(1), "band": mk.group(2), "channel": mk.group(3), "mhz": mk.group(4),
+            st = _RE_STARTED.search(line)
+            cur[0] = {"loop": mk.group(1), "started": st.group(1) if st else "", "band": mk.group(2),
+                      "channel": mk.group(3), "mhz": mk.group(4),
                       "beacons": "", "aps": "", "cat": "empty", "result": "nothing", "decode_ms": ""}
             atts.append(cur[0])
             continue
@@ -987,8 +998,8 @@ def _wifi_attempts(sup):
                 a["cat"], a["result"] = "none", "signal, no AP"
             else:
                 a["cat"], a["result"] = "empty", "nothing"
-    cols = [("Sweep", "loop"), ("Band", "band"), ("Ch", "channel"), ("MHz", "mhz"), ("Beacons", "beacons"),
-            ("APs", "aps"), ("Result", "result"), ("decode ms", "decode_ms")]
+    cols = [("Sweep", "loop"), ("Started", "started"), ("Band", "band"), ("Ch", "channel"), ("MHz", "mhz"),
+            ("Beacons", "beacons"), ("APs", "aps"), ("Result", "result"), ("decode ms", "decode_ms")]
     return _finish(atts, cols, TOOLBYK["wifi"]["label"])
 
 
