@@ -122,18 +122,27 @@ def load_driver():
     return True
 
 
-def _probe_ports():
-    """The first /dev/ttyUSB*|ttyACM* that answers AT, or None. The CALYX AT port is usually ttyUSB2."""
-    ports = sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*"))
-    ports.sort(key=lambda p: p != "/dev/ttyUSB2")
+def _probe_ports(imei=None):
+    """The AT port of a CALYX (ALA440 - the modem whose AT^NETSCAN this scan uses), or None. With several modems
+    on the USB (a second CALYX, the Quectel 5G one) only an ALA440 is taken - the Quectel answers AT too but has
+    no AT^NETSCAN. imei (or its last digits, or env FBS_MODEM_IMEI) picks one CALYX when there are two."""
+    imei = imei or os.environ.get("FBS_MODEM_IMEI") or None
+    ports = sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*"),
+                   key=lambda p: (len(p), p))         # ttyUSB2 before ttyUSB10
     for p in ports:
         try:
             fd = open_port(p)
         except OSError:
             continue
         try:
-            if "OK" in command(fd, "AT", 1.5):
-                return p
+            if "OK" not in command(fd, "AT", 1.5):
+                continue
+            ident = command(fd, "ATI", 2.0)
+            if "ALA440" not in ident:
+                continue                             # another modem (e.g. the Quectel RG255C): not for this scan
+            if imei and str(imei) not in ident:
+                continue
+            return p
         finally:
             os.close(fd)
     return None
@@ -156,6 +165,8 @@ def find_port(given):
                 C.info("modem port is up: %s" % port)
                 return port
     hint = "" if os.geteuid() == 0 else "\nRun the dashboard/scan with sudo so it can load the modem driver."
+    if os.environ.get("FBS_MODEM_IMEI"):
+        hint += "\n(only looking for the CALYX with IMEI ...%s - FBS_MODEM_IMEI)" % os.environ["FBS_MODEM_IMEI"]
     sys.exit("No modem AT port found. Is the CALYX plugged in (USB)? Check with: lsusb | grep -i 1d12\n"
              "Load the driver by hand: sudo modprobe option && echo 1d12 0101 | "
              "sudo tee /sys/bus/usb-serial/drivers/option1/new_id" + hint)
