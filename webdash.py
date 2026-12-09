@@ -282,6 +282,9 @@ TOOLS = [
   "target": "EARFCNs e.g. 6400 6175, or bands 20 3  -  blank = all LTE",
   "opts": [{"k": "rat_all", "label": "+2G (4G&2G)", "type": "check", "flag": "--rat", "value": "all"},
            {"k": "rat_gsm", "label": "2G only", "type": "check", "flag": "--rat", "value": "gsm"}]},
+ {"k": "modem5g", "label": "Modem 5G scan", "group": "Scan - keep running (find everything)", "family": "none",
+  "base": ["quectel_scan.py", "--loop"], "cont": True, "sdr": False, "target": None,
+  "opts": [{"k": "both", "label": "+4G", "type": "check", "flag": "--rat", "value": "both"}]},
  {"k": "lte", "label": "LTE 4G", "group": "Scan - keep running (find everything)", "family": "lte",
   "base": ["lte_decode.py", "--loop", "--timing"], "cont": True, "sdr": True, "dflt": ["--uk"],
   "target": "EARFCNs 6400 6175, or 816.0 for MHz  -  blank = all UK",
@@ -901,6 +904,10 @@ RESULTS = {
                       ("Band", "band_ghz"), ("Ch", "channel"), ("Width", "width_mhz"), ("Security", "security"),
                       ("Std", "standards"), ("SNR", "snr_db"), ("Beacons", "beacons"),
                       ("Last heard", "last_seen_utc")]},
+    "modem5g": {"csv": "modem5g_cells.csv", "key": "cellkey", "extra": False,
+                "cols": [("Sweep", "pass"), ("Tech", "rat"), ("Channel", "arfcn"), ("MHz", "mhz"), ("Band", "band"),
+                         ("PCI", "pci"), ("Operator", "operator"), ("Cell ID", "cell_id"), ("TAC", "tac"),
+                         ("RSRP", "rsrp"), ("RSRQ", "rsrq"), ("Last seen", "utc"), ("Sweep s", "scan_s")]},
 }
 _RE_RX = re.compile(r"RX1 (\d+)% ?/ ?RX2 (\d+)%")
 
@@ -950,20 +957,23 @@ def _results(sup, since):
                     best[r.get(cfg["key"])] = r                # last row per key wins
         except OSError:
             continue
-        ms, rx = _decode_extra(sup, tool)
-        cols = [c[0] for c in cfg["cols"]] + (["RX1/RX2", "decode ms"] if tool in ("lte", "nr") else ["decode ms"])
+        extra = cfg.get("extra", True)                   # the modem tables have no SDR decode-ms / RX1-RX2
+        ms, rx = _decode_extra(sup, tool) if extra else ({}, {})
+        cols = [c[0] for c in cfg["cols"]] + ((["RX1/RX2", "decode ms"] if tool in ("lte", "nr") else ["decode ms"])
+                                              if extra else [])
         rows = []
         for r in best.values():
             row = []
             for _lbl, src in cfg["cols"]:
                 v = r.get(src, "")
-                if src.endswith("_utc") and isinstance(v, str) and len(v) >= 19 and v[10] == "T":
+                if (src == "utc" or src.endswith("_utc")) and isinstance(v, str) and len(v) >= 19 and v[10] == "T":
                     v = v[11:19]                          # show a UTC stamp as just HH:MM:SS
                 row.append(v)
             k = str(r.get(cfg["key"], ""))
-            if tool in ("lte", "nr"):
-                row.append(rx.get(k, ""))
-            row.append(ms.get(k, ""))
+            if extra:
+                if tool in ("lte", "nr"):
+                    row.append(rx.get(k, ""))
+                row.append(ms.get(k, ""))
             rows.append(row)
         out[tool] = {"label": TOOLBYK[tool]["label"], "cols": cols, "rows": rows}
     return out
@@ -1985,6 +1995,14 @@ function renderResults(s){if(!s)return;let at=s.attempts||{},rs=s.results||{},rh
  let shown={};
  for(const k of RORDER)if(at[k]){if(!skipAtt(k,at[k]))rh+=attTable(k,at[k],s.jobs[k]&&s.jobs[k].running);shown[k]=1}
  for(const k in at)if(!shown[k]&&!skipAtt(k,at[k]))rh+=attTable(k,at[k],s.jobs[k]&&s.jobs[k].running);
+ // the 5G modem's cells: one row per cell (channel + PCI), strongest first
+ if(rs.modem5g){let tb=rs.modem5g,run=s.jobs.modem5g&&s.jobs.modem5g.running,ri=tb.cols.indexOf('RSRP'),ti=tb.cols.indexOf('Tech');
+   let rows=(tb.rows||[]).slice().sort((a,b)=>(a[ti]==='NR'?0:1)-(b[ti]==='NR'?0:1)||(+b[ri]||-999)-(+a[ri]||-999));
+   let n5=rows.filter(r=>r[ti]==='NR').length;
+   rh+=`<div class=rtab><div class=rh><b>${tb.label} — cells (Quectel)</b><small class=grey>${n5} 5G${rows.length>n5?', '+(rows.length-n5)+' 4G':''}${run?' · running':' · stopped'}</small></div>`;
+   if(!rows.length)rh+=`<small class=grey>${tb.note||'no cells yet - a sweep takes about 30 s to 2 min'}</small></div>`;
+   else rh+=`<div style="overflow:auto"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`</tr></thead><tbody>`+
+     rows.map(r=>`<tr>`+r.map((v,i)=>i===ti?`<td>${v==='NR'?'<b>5G</b>':'4G'}`:`<td>${cell(v)}`).join('')+`</tr>`).join('')+`</tbody></table></div></div>`}
  // Wi-Fi keeps its per-access-point list too (the attempts table is per channel, not per AP)
  for(const k in rs){if(k!=='wifi')continue;let tb=rs[k],run=s.jobs[k]&&s.jobs[k].running;
    rh+=`<div class=rtab><div class=rh><b>${tb.label} — access points</b><small class=grey>${tb.rows.length} AP(s)${run?' · running':' · stopped'}</small></div>`;
