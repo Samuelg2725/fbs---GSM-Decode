@@ -560,6 +560,10 @@ class Supervisor(object):
             msg = "zero offset cleared for %s" % key
         else:
             rows = _wifi_bursts(os.path.join(self.field, "df_bursts.csv"), bkey, self.t0, n=2000)
+            # only bursts measured with the CURRENT offset: anything from before the last zero (DF restarts then)
+            # still carries the old residual, so a second press would apply the same correction twice
+            last = DB._epoch((tab.get(key) or {}).get("utc") or "") or 0
+            rows = [r for r in rows if (DB._epoch(r["t_full"]) or 0) > last + 2]
             if rows:
                 newest = DB._epoch(rows[0]["t_full"]) or 0
                 rows = [r for r in rows if (DB._epoch(r["t_full"]) or 0) >= newest - 10]
