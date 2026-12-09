@@ -26,6 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import common as C                                   # noqa: E402
 from modem_probe import open_port, command          # noqa: E402
+from modem_scan import claim, release                # noqa: E402  (one program per modem: the CALYX scans skip it)
 
 FIELD = C.field_dir()
 OUT_CSV = os.path.join(FIELD, "modem5g_cells.csv")
@@ -34,6 +35,11 @@ HEADER = ("utc,pass,rat,arfcn,mhz,band,pci,operator,plmn,tac,cell_id,rsrp,rsrq,s
           "scan_s\n")
 QSCAN_RE = re.compile(r'\+QSCAN:\s*"(NR5G|LTE)",(.*)')
 SCS_KHZ = {"0": 15, "1": 30, "2": 60, "3": 120, "4": 240}
+# 5G bands in use or licensed in the UK. n78 covers the 3.4-3.8 GHz cells; n77 is a superset of the same range, so
+# searching both scans 3.5 GHz twice - it is left out. n79 (4.4-5 GHz), n41 etc. are not used here.
+UK_NR_BANDS = "1:3:7:8:20:28:38:40:78"
+BANDS_ORIG = os.path.join(FIELD, "quectel_nr5g_band_orig.txt")
+BAND_RE = re.compile(r'"nr5g_band",\s*([\d:]+)')
 
 
 def nr_arfcn_to_mhz(n):
@@ -105,21 +111,75 @@ def parse(text):
 def find_port(given):
     """The Quectel's AT port: the first serial port whose ATI says Quectel (or RG255)."""
     if given:
+        claim(given)
         return given
     for p in sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*"), key=lambda p: (len(p), p)):
+        if not claim(p):
+            continue                                 # a modem another scan is using: do not talk to it
+        found = False
         try:
             fd = open_port(p)
         except OSError:
+            release(p)
             continue
         try:
-            if "OK" not in command(fd, "AT", 1.5):
-                continue
-            ident = command(fd, "ATI", 2.5)
-            if "Quectel" in ident or "RG255" in ident:
-                return p
+            if "OK" in command(fd, "AT", 1.5):
+                ident = command(fd, "ATI", 2.5)
+                found = "Quectel" in ident or "RG255" in ident
         finally:
             os.close(fd)
+        if found:
+            return p                                 # keep the claim while we run
+        release(p)
     return None
+
+
+def nr_bands(fd):
+    m = BAND_RE.search(command(fd, 'AT+QNWPREFCFG="nr5g_band"', 5))
+    return m.group(1) if m else None
+
+
+def set_bands(port, want):
+    """Make the modem search only these 5G bands. The setting is stored in the modem, so the first time we change
+    it the original list is saved to quectel_nr5g_band_orig.txt - --restore-bands puts it back."""
+    fd = open_port(port)
+    try:
+        cur = nr_bands(fd)
+        if cur is None:
+            C.warn("  could not read the modem's 5G band list - sweeping all bands")
+            return False
+        if cur == want:
+            return True
+        if not os.path.exists(BANDS_ORIG):
+            os.makedirs(FIELD, exist_ok=True)
+            with open(BANDS_ORIG, "w") as fh:
+                fh.write(cur + "\n")
+        r = command(fd, 'AT+QNWPREFCFG="nr5g_band",%s' % want, 10)
+        if "OK" not in r:
+            C.warn("  the modem refused the band list (%s) - sweeping all bands" % r.strip())
+            return False
+        C.info("  5G bands set to %s (was %s; saved in %s)" % (want, cur, BANDS_ORIG))
+        return True
+    finally:
+        os.close(fd)
+
+
+def restore_bands(port):
+    if not os.path.exists(BANDS_ORIG):
+        C.info("nothing to restore - the 5G band list was never changed by this tool")
+        return 0
+    orig = open(BANDS_ORIG).read().strip()
+    fd = open_port(port)
+    try:
+        r = command(fd, 'AT+QNWPREFCFG="nr5g_band",%s' % orig, 10)
+    finally:
+        os.close(fd)
+    if "OK" not in r:
+        C.warn("the modem refused: %s" % r.strip())
+        return 1
+    os.remove(BANDS_ORIG)
+    C.info("5G band list restored to %s" % orig)
+    return 0
 
 
 def modemmanager_running():
@@ -162,18 +222,29 @@ def main():
     ap.add_argument("--rat", choices=("nr", "lte", "both"), default="nr", help="5G only (default), 4G only, or both")
     ap.add_argument("--loop", action="store_true", help="sweep again and again until Ctrl-C")
     ap.add_argument("--port", help="the Quectel's AT port (default: find it by asking each port)")
+    ap.add_argument("--uk", action="store_true",
+                    help="search only UK 5G bands (%s) - much shorter sweeps. Stored in the modem; the original "
+                         "list is saved first" % UK_NR_BANDS)
+    ap.add_argument("--bands", help="search only these 5G bands, e.g. 8:28:78 (stored in the modem, like --uk)")
+    ap.add_argument("--restore-bands", action="store_true",
+                    help="put the modem's 5G band list back to what it was before --uk / --bands, then exit")
     ap.add_argument("--timeout", type=float, default=300, help="longest to wait for one sweep, s (default 300)")
     ap.add_argument("--no-color", action="store_true", help="plain text output")
     args = ap.parse_args()
     if args.no_color:
         C.set_colour(False)
     if modemmanager_running():
-        C.warn("ModemManager is running and will steal the Quectel's replies (sweeps come back empty).\n"
-               "  Stop it first:  sudo systemctl stop ModemManager")
+        if not os.path.exists("/etc/udev/rules.d/77-fbs-modem-ignore.rules"):
+            C.warn("ModemManager is running and will steal the Quectel's replies (sweeps come back empty).\n"
+                   "  Fix it once for good:  sudo sh setup_modem_ignore.sh    (or now: sudo systemctl stop ModemManager)")
     port = find_port(args.port)
     if not port:
         sys.exit("No Quectel AT port found. Is the EBD070 plugged in (lsusb shows 2c7c:0316)? If ModemManager is "
                  "running, stop it: sudo systemctl stop ModemManager")
+    if args.restore_bands:
+        return restore_bands(port)
+    if args.uk or args.bands:
+        set_bands(port, args.bands or UK_NR_BANDS)
     mode = {"lte": 1, "nr": 2, "both": 3}[args.rat]
     cmd = "AT+QSCAN=%d,1" % mode
     C.info("Quectel on %s - %s sweeps with %s. Ctrl-C to stop." % (port, {"nr": "5G", "lte": "4G",

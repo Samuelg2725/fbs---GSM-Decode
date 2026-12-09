@@ -122,6 +122,42 @@ def load_driver():
     return True
 
 
+_CLAIM = {}                                          # usb device -> open lock file, held while this program runs
+
+
+def usb_device(port):
+    """The physical USB device a serial port belongs to (e.g. '3-4.1'), from sysfs - every AT port of one modem
+    maps to the same device. Falls back to the port name."""
+    try:
+        path = os.path.realpath("/sys/class/tty/%s/device" % os.path.basename(port))
+    except OSError:
+        return os.path.basename(port)
+    devs = [part for part in path.split("/") if re.match(r"^\d+-[\d.]+$", part)]
+    return devs[-1] if devs else os.path.basename(port)
+
+
+def claim(port):
+    """Lock this port's modem for this program (non-blocking). False if another scan already holds that modem -
+    then we must not even send it a command, or we would steal the replies of the scan that is using it."""
+    import fcntl
+    dev = usb_device(port)
+    if dev in _CLAIM:
+        return True
+    try:
+        fh = open(os.path.join("/tmp", "fbs_modem_%s.lock" % dev), "a")
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    _CLAIM[dev] = fh
+    return True
+
+
+def release(port):
+    fh = _CLAIM.pop(usb_device(port), None)
+    if fh:
+        fh.close()
+
+
 def _probe_ports(imei=None):
     """The AT port of a CALYX (ALA440 - the modem whose AT^NETSCAN this scan uses), or None. With several modems
     on the USB (a second CALYX, the Quectel 5G one) only an ALA440 is taken - the Quectel answers AT too but has
@@ -130,27 +166,32 @@ def _probe_ports(imei=None):
     ports = sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*"),
                    key=lambda p: (len(p), p))         # ttyUSB2 before ttyUSB10
     for p in ports:
+        if not claim(p):
+            continue                                 # another scan is using this modem: leave it alone
+        found = False
         try:
             fd = open_port(p)
         except OSError:
+            release(p)
             continue
         try:
-            if "OK" not in command(fd, "AT", 1.5):
-                continue
-            ident = command(fd, "ATI", 2.0)
-            if "ALA440" not in ident:
-                continue                             # another modem (e.g. the Quectel RG255C): not for this scan
-            if imei and str(imei) not in ident:
-                continue
-            return p
+            if "OK" in command(fd, "AT", 1.5):
+                ident = command(fd, "ATI", 2.0)
+                # only a CALYX (another modem, e.g. the Quectel RG255C, has no AT^NETSCAN), and the asked-for one
+                found = "ALA440" in ident and not (imei and str(imei) not in ident)
         finally:
             os.close(fd)
+        if found:
+            return p                                 # keep the claim: this modem is ours until we exit
+        release(p)
     return None
 
 
-def find_port(given):
+def find_port(given, imei=None):
     if given:
         return given
+    if imei:
+        os.environ["FBS_MODEM_IMEI"] = str(imei)
     port = _probe_ports()
     if port:
         return port
@@ -167,6 +208,9 @@ def find_port(given):
     hint = "" if os.geteuid() == 0 else "\nRun the dashboard/scan with sudo so it can load the modem driver."
     if os.environ.get("FBS_MODEM_IMEI"):
         hint += "\n(only looking for the CALYX with IMEI ...%s - FBS_MODEM_IMEI)" % os.environ["FBS_MODEM_IMEI"]
+    if any(os.path.exists(f) for f in glob.glob("/tmp/fbs_modem_*.lock")):
+        hint += ("\nIf both CALYX modems are already in use by other scans (e.g. the 2G and 4G modem scans), stop "
+                 "one of them first.")
     sys.exit("No modem AT port found. Is the CALYX plugged in (USB)? Check with: lsusb | grep -i 1d12\n"
              "Load the driver by hand: sudo modprobe option && echo 1d12 0101 | "
              "sudo tee /sys/bus/usb-serial/drivers/option1/new_id" + hint)
@@ -428,6 +472,7 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     ap.add_argument("--port", help="modem AT port (default: find it, usually /dev/ttyUSB2)")
     ap.add_argument("--rat", choices=sorted(RAT), default="lte", help="what to scan (default lte)")
+    ap.add_argument("--imei", help="use the CALYX with this IMEI (or its last digits) when two are plugged in")
     ap.add_argument("--earfcn", type=int, nargs="+",
                     help="only these LTE carriers (the modem scans their band; other carriers are left out)")
     ap.add_argument("--band", type=int, nargs="+", help="only these bands (LTE e.g. 20 3 1 8 7; GSM 1=900 2=1800)")
@@ -460,7 +505,7 @@ def main():
     if args.no_color:
         C.set_colour(False)
     os.makedirs(os.path.dirname(RAW), exist_ok=True)
-    port = find_port(args.port)
+    port = find_port(args.port, args.imei)
     fd = open_port(port)
     C.info("modem on %s" % port)
     command(fd, "ATE0", 2)

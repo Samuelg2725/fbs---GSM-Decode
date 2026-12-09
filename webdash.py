@@ -282,9 +282,12 @@ TOOLS = [
   "target": "EARFCNs e.g. 6400 6175, or bands 20 3  -  blank = all LTE",
   "opts": [{"k": "rat_all", "label": "+2G (4G&2G)", "type": "check", "flag": "--rat", "value": "all"},
            {"k": "rat_gsm", "label": "2G only", "type": "check", "flag": "--rat", "value": "gsm"}]},
+ {"k": "modem2g", "label": "Modem 2G scan", "group": "Scan - keep running (find everything)", "family": "none",
+  "base": ["modem_scan.py", "--loop", "--rat", "gsm"], "cont": True, "sdr": False, "target": None, "opts": []},
  {"k": "modem5g", "label": "Modem 5G scan", "group": "Scan - keep running (find everything)", "family": "none",
   "base": ["quectel_scan.py", "--loop"], "cont": True, "sdr": False, "target": None,
-  "opts": [{"k": "both", "label": "+4G", "type": "check", "flag": "--rat", "value": "both"}]},
+  "opts": [{"k": "uk", "label": "UK bands only (faster)", "type": "check", "flag": "--uk"},
+           {"k": "both", "label": "+4G", "type": "check", "flag": "--rat", "value": "both"}]},
  {"k": "lte", "label": "LTE 4G", "group": "Scan - keep running (find everything)", "family": "lte",
   "base": ["lte_decode.py", "--loop", "--timing"], "cont": True, "sdr": True, "dflt": ["--uk"],
   "target": "EARFCNs 6400 6175, or 816.0 for MHz  -  blank = all UK",
@@ -904,6 +907,9 @@ RESULTS = {
                       ("Band", "band_ghz"), ("Ch", "channel"), ("Width", "width_mhz"), ("Security", "security"),
                       ("Std", "standards"), ("SNR", "snr_db"), ("Beacons", "beacons"),
                       ("Last heard", "last_seen_utc")]},
+    "modem2g": {"csv": "modem_cells.csv", "key": ("freq", "pci_or_bsic"), "where": ("rat", "GSM"), "extra": False,
+                "cols": [("ARFCN", "freq"), ("BSIC", "pci_or_bsic"), ("Operator", "plmn"), ("LAC", "tac_or_lac"),
+                         ("Cell ID", "cell_id"), ("RSSI", "level_dbm"), ("Last seen", "utc")]},
     "modem5g": {"csv": "modem5g_cells.csv", "key": "cellkey", "extra": False,
                 "cols": [("Sweep", "pass"), ("Tech", "rat"), ("Channel", "arfcn"), ("MHz", "mhz"), ("Band", "band"),
                          ("PCI", "pci"), ("Operator", "operator"), ("Cell ID", "cell_id"), ("TAC", "tac"),
@@ -954,7 +960,11 @@ def _results(sup, since):
                     e = DB._epoch(r.get(utc_col))
                     if since is not None and (e is None or e < since - 1):
                         continue
-                    best[r.get(cfg["key"])] = r                # last row per key wins
+                    w = cfg.get("where")
+                    if w and r.get(w[0]) != w[1]:
+                        continue                           # a shared CSV: only this tool's kind of row
+                    kc = cfg["key"]
+                    best[tuple(r.get(x) for x in kc) if isinstance(kc, tuple) else r.get(kc)] = r  # last row wins
         except OSError:
             continue
         extra = cfg.get("extra", True)                   # the modem tables have no SDR decode-ms / RX1-RX2
@@ -966,10 +976,12 @@ def _results(sup, since):
             row = []
             for _lbl, src in cfg["cols"]:
                 v = r.get(src, "")
+                if src == "plmn" and v and v.isdigit():
+                    v = DB.operator_of(v) or v                # 23410 -> O2
                 if (src == "utc" or src.endswith("_utc")) and isinstance(v, str) and len(v) >= 19 and v[10] == "T":
                     v = v[11:19]                          # show a UTC stamp as just HH:MM:SS
                 row.append(v)
-            k = str(r.get(cfg["key"], ""))
+            k = str(r.get(cfg["key"], "")) if not isinstance(cfg["key"], tuple) else ""
             if extra:
                 if tool in ("lte", "nr"):
                     row.append(rx.get(k, ""))
@@ -1995,12 +2007,15 @@ function renderResults(s){if(!s)return;let at=s.attempts||{},rs=s.results||{},rh
  let shown={};
  for(const k of RORDER)if(at[k]){if(!skipAtt(k,at[k]))rh+=attTable(k,at[k],s.jobs[k]&&s.jobs[k].running);shown[k]=1}
  for(const k in at)if(!shown[k]&&!skipAtt(k,at[k]))rh+=attTable(k,at[k],s.jobs[k]&&s.jobs[k].running);
- // the 5G modem's cells: one row per cell (channel + PCI), strongest first
- if(rs.modem5g){let tb=rs.modem5g,run=s.jobs.modem5g&&s.jobs.modem5g.running,ri=tb.cols.indexOf('RSRP'),ti=tb.cols.indexOf('Tech');
-   let rows=(tb.rows||[]).slice().sort((a,b)=>(a[ti]==='NR'?0:1)-(b[ti]==='NR'?0:1)||(+b[ri]||-999)-(+a[ri]||-999));
-   let n5=rows.filter(r=>r[ti]==='NR').length;
-   rh+=`<div class=rtab><div class=rh><b>${tb.label} — cells (Quectel)</b><small class=grey>${n5} 5G${rows.length>n5?', '+(rows.length-n5)+' 4G':''}${run?' · running':' · stopped'}</small></div>`;
-   if(!rows.length)rh+=`<small class=grey>${tb.note||'no cells yet - a sweep takes about 30 s to 2 min'}</small></div>`;
+ // the modems' own cell tables (2G CALYX, 5G Quectel): one row per cell, strongest first
+ for(const [k,who] of [['modem2g','CALYX'],['modem5g','Quectel']]){if(!rs[k])continue;
+   let tb=rs[k],run=s.jobs[k]&&s.jobs[k].running,ti=tb.cols.indexOf('Tech'),ri=tb.cols.findIndex(c=>c==='RSRP'||c==='RSSI');
+   let rows=(tb.rows||[]).slice().sort((a,b)=>(ti>=0?((a[ti]==='NR'?0:1)-(b[ti]==='NR'?0:1)):0)||(+b[ri]||-999)-(+a[ri]||-999));
+   if(!rows.length&&!run)continue;
+   let n5=ti>=0?rows.filter(r=>r[ti]==='NR').length:0;
+   let cnt=k==='modem5g'?`${n5} 5G${rows.length>n5?', '+(rows.length-n5)+' 4G':''}`:`${rows.length} 2G cell(s)`;
+   rh+=`<div class=rtab><div class=rh><b>${tb.label} — cells (${who})</b><small class=grey>${cnt}${run?' · running':' · stopped'}</small></div>`;
+   if(!rows.length)rh+=`<small class=grey>${tb.note||(k==='modem5g'?'no cells yet - a sweep takes about 30 s to 2 min':'no 2G cells yet')}</small></div>`;
    else rh+=`<div style="overflow:auto"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`</tr></thead><tbody>`+
      rows.map(r=>`<tr>`+r.map((v,i)=>i===ti?`<td>${v==='NR'?'<b>5G</b>':'4G'}`:`<td>${cell(v)}`).join('')+`</tr>`).join('')+`</tbody></table></div></div>`}
  // Wi-Fi keeps its per-access-point list too (the attempts table is per channel, not per AP)
