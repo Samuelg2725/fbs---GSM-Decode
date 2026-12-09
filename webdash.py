@@ -285,7 +285,7 @@ TOOLS = [
  {"k": "modem2g", "label": "Modem 2G scan", "group": "Scan - keep running (find everything)", "family": "none",
   "base": ["modem_scan.py", "--loop", "--rat", "gsm"], "cont": True, "sdr": False, "target": None, "opts": []},
  {"k": "modem5g", "label": "Modem 5G scan", "group": "Scan - keep running (find everything)", "family": "none",
-  "base": ["quectel_scan.py", "--loop"], "cont": True, "sdr": False, "target": None,
+  "base": ["quectel_scan.py", "--loop", "--focus"], "cont": True, "sdr": False, "target": None,
   "opts": [{"k": "uk", "label": "UK bands only (faster)", "type": "check", "flag": "--uk"},
            {"k": "both", "label": "+4G", "type": "check", "flag": "--rat", "value": "both"}]},
  {"k": "lte", "label": "LTE 4G", "group": "Scan - keep running (find everything)", "family": "lte",
@@ -2191,7 +2191,7 @@ function load(s){if(!s||!s.sys){return}
  for(const r of s.cells){let T=s.df&&s.df.target,tech=r.tech||'LTE';
    let t=T&&(T.freq?(T.tech===tech&&T.chan==r.chan&&T.id==r.id):(tech==='LTE'&&T.earfcn==r.chan&&T.pci==r.id));
    let cid=r.cell_id!=null&&r.cell_id!==''?r.cell_id:null;
-   c+=`<tr class="${t?'tgt':''}"><td><b>${TN[tech]||tech}</b>${r.band?' <small class=grey>n'+r.band+'</small>':''}<td>${r.chan}<td>${r.id}<td>${r.operator||''}<td>${cid!=null?cid:'-'}<td>${r.rsrp!=null?r.rsrp:'-'}<td>${r.rsrq||'-'}<td>${r.modem_seen||'-'}`+
+   c+=`<tr class="${t?'tgt':''}"><td><b>${TN[tech]||tech}</b>${r.band?' <small class=grey>'+(/^\\d/.test(r.band)?'n':'')+r.band+'</small>':''}<td>${r.chan}<td>${r.id}<td>${r.operator||''}<td>${cid!=null?cid:'-'}<td>${r.rsrp!=null?r.rsrp:'-'}<td>${r.rsrq||'-'}<td>${r.modem_seen||'-'}`+
       `<td class="${r.decoded?'green':'grey'}">${tech!=='LTE'?'':r.decoded?'decoded':'-'}<td>${r.sdr_seen||'-'}`+
       `<td><button class=df title="${tech==='LTE'?'one-tower DF (PCI-gated)':'frequency-only DF on this channel'}" onclick="dfcell(${r.chan},${r.id},'${(r.operator||'').replace(/'/g,'')}',${cid!=null?JSON.stringify(String(cid)).replace(/"/g,"'"):'null'},'${tech}')">DF</button></tr>`}
  document.getElementById('cells').innerHTML=c||'<tr><td colspan=11 class=grey>no cells yet - start a modem scan (2G, 4G or 5G)</td></tr>';

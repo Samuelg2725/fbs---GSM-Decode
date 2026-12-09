@@ -208,7 +208,7 @@ def nr_bands(fd):
     return m.group(1) if m else None
 
 
-def set_bands(port, want):
+def set_bands(port, want, quiet=False):
     """Make the modem search only these 5G bands. The setting is stored in the modem, so the first time we change
     it the original list is saved to quectel_nr5g_band_orig.txt - --restore-bands puts it back."""
     fd = open_port(port)
@@ -227,7 +227,8 @@ def set_bands(port, want):
         if "OK" not in r:
             C.warn("  the modem refused the band list (%s) - sweeping all bands" % r.strip())
             return False
-        C.info("  5G bands set to %s (was %s; saved in %s)" % (want, cur, BANDS_ORIG))
+        if not quiet:
+            C.info("  5G bands set to %s (was %s; saved in %s)" % (want, cur, BANDS_ORIG))
         return True
     finally:
         os.close(fd)
@@ -297,6 +298,11 @@ def main():
     ap.add_argument("--bands", help="search only these 5G bands, e.g. 8:28:78 (stored in the modem, like --uk)")
     ap.add_argument("--restore-bands", action="store_true",
                     help="put the modem's 5G band list back to what it was before --uk / --bands, then exit")
+    ap.add_argument("--focus", action="store_true",
+                    help="with --loop: after a full sweep, re-sweep only the bands that had cells (much faster); "
+                         "a full sweep every --full-every passes still catches a new band")
+    ap.add_argument("--full-every", dest="full_every", type=int, default=5, metavar="N",
+                    help="with --focus: a full sweep every N passes (default 5)")
     ap.add_argument("--timeout", type=float, default=300, help="longest to wait for one sweep, s (default 300)")
     ap.add_argument("--no-color", action="store_true", help="plain text output")
     args = ap.parse_args()
@@ -312,8 +318,17 @@ def main():
                  "running, stop it: sudo systemctl stop ModemManager")
     if args.restore_bands:
         return restore_bands(port)
-    if args.uk or args.bands:
-        set_bands(port, args.bands or UK_NR_BANDS)
+    full = args.bands or (UK_NR_BANDS if args.uk else None)
+    if full:
+        set_bands(port, full)
+    if args.focus and not full:
+        fd = open_port(port)
+        try:
+            full = nr_bands(fd)                      # focus needs the full list to go back to
+        finally:
+            os.close(fd)
+    focus = None                                     # bands that had cells on the last full sweep, e.g. "8:78"
+    focus_on = args.focus and args.loop and args.rat == "nr" and bool(full)
     mode = {"lte": 1, "nr": 2, "both": 3}[args.rat]
     cmd = "AT+QSCAN=%d,1" % mode
     C.info("Quectel on %s - %s sweeps with %s. Ctrl-C to stop." % (port, {"nr": "5G", "lte": "4G",
@@ -322,6 +337,12 @@ def main():
     try:
         while True:
             npass += 1
+            if focus_on:
+                use_focus = focus and (npass - 1) % max(1, args.full_every) != 0
+                set_bands(port, focus if use_focus else full, quiet=True)
+                what = ("only band(s) %s (full sweep every %d)" % (focus, args.full_every) if use_focus
+                        else "full sweep %s" % full)
+                C.info("  pass %d: %s" % (npass, what))
             fd = open_port(port)
             try:
                 command(fd, "ATE0", 2)
@@ -353,6 +374,10 @@ def main():
                 time.sleep(5)
                 continue
             cells = parse(text)
+            if focus_on and (not focus or (npass - 1) % max(1, args.full_every) == 0):
+                seen = sorted({int(str(c["band"]).lstrip("nN")) for c in cells
+                               if c["rat"] == "NR" and str(c["band"]).lstrip("nN").isdigit()})
+                focus = ":".join(str(b) for b in seen) or None
             show(cells, npass, secs)
             save(cells, npass, secs)
             if not args.loop:
@@ -360,6 +385,11 @@ def main():
     except KeyboardInterrupt:
         C.clear_status()
         print("")
+    if focus_on:
+        try:
+            set_bands(port, full, quiet=True)        # leave the modem on the full list, not the focused one
+        except Exception:                            # noqa: BLE001
+            pass
     C.info("results added to %s" % OUT_CSV)
     return 0
 
