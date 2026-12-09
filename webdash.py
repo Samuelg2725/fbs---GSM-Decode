@@ -328,19 +328,21 @@ TOOLS = [
   "target": "channels 1 6 11, or bands 2.4 5  -  blank = all",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
  # ---- camp on ONE target continuously (the base for direction finding) --------------------------------------
- {"k": "lte_track", "desc": "Stays on one or more 4G EARFCNs: quick check of the known cells each cycle (~0.4 s), full search for new ones every 10, a bearing for each cell with both antennas.", "label": "LTE track carrier", "group": "Track - stay on one target",
+ {"k": "lte_track", "desc": "Stays on one or more 4G EARFCNs: quick check of the known cells each cycle (~0.4 s), full search for new ones every 10, tick rough bearing for a 2-antenna bearing per cell.", "label": "LTE track carrier", "group": "Track - stay on one target",
   "family": "lte", "base": ["lte_track.py"], "cont": True, "sdr": True, "need_target": True,
   "target": "EARFCNs e.g. 6400 6300 - one or more (required)",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"},
+           {"k": "bearing", "label": "rough bearing", "type": "check", "flag": "__bearing"},
            {"k": "saveiq", "label": "save all IQ", "type": "check", "flag": "--save-iq", "value": "all"}]},
  {"k": "gsm_track", "desc": "Stays on one or more 2G ARFCNs: one = decodes it nonstop; several = visits each in turn, a quick sync check each visit and a full Cell ID decode every 10.", "label": "GSM track cell", "group": "Track - stay on one target",
   "family": "gsm", "base": ["gsm_arfcn_fast.py", "--track"], "cont": True, "sdr": True, "need_target": True,
   "target": "ARFCNs e.g. 13 22 975 - one or more (required)",
   "opts": [{"k": "full_every", "label": "full decode every N", "type": "num", "flag": "--full-every"}]},
- {"k": "nr_track", "desc": "Stays on one or more 5G SSB frequencies: quick PCI check each cycle (~0.2 s) with beams, SNR and a bearing (both antennas), full decode every 10.", "label": "5G track", "group": "Track - stay on one target",
+ {"k": "nr_track", "desc": "Stays on one or more 5G SSB frequencies: quick PCI check each cycle (~0.2 s) with beams and SNR, full decode every 10; tick rough bearing for a 2-antenna bearing.", "label": "5G track", "group": "Track - stay on one target",
   "family": "nrtrack", "base": ["nr_track.py"], "cont": True, "sdr": True, "need_target": True,
   "target": "NR-ARFCNs e.g. 628032, or 628032:32 to follow PCI 32 straight away (required)",
-  "opts": [{"k": "dual", "label": "both ant (bearing)", "type": "check", "flag": "--dual"},
+  "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"},
+           {"k": "bearing", "label": "rough bearing", "type": "check", "flag": "__bearing"},
            {"k": "full_every", "label": "full every N", "type": "num", "flag": "--full-every"}]},
  {"k": "wifi_watch", "desc": "Lists every device talking: give channel(s), a network name, both, or neither (= hop every channel). Channels 1-14 are 2.4 GHz, higher are 5 GHz.", "label": "Wi-Fi watch", "group": "Track - stay on one target",
   "family": "wifi_watch", "base": ["wifi_watch.py"], "cont": True, "sdr": True,
@@ -477,11 +479,16 @@ class Supervisor(object):
                     ["--bw-rb", str(opts["bw"])] if (opts or {}).get("bw") else []) + [
                     "--cal-file", self.cal_path()], None
         cmd, err = build_cmd(self, name, targets, opts)
-        if name in ("lte_track", "nr_track") and cmd and (name == "lte_track" or "--dual" in cmd):
-            # live bearing for every cell it follows (with both antennas): same spacing and zero offsets as DF
-            cmd = cmd + ([] if "--dual" in cmd else ["--dual"]) + [
-                         "--spacing", str(self.spacing), "--cal-file", self.cal_path(),
-                         "--df-csv", os.path.join(self.field, "df.csv")]
+        if name in ("lte_track", "nr_track") and cmd:
+            # tracking is for decoding; the 2-antenna bearing is only added when "rough bearing" is ticked
+            # (needs both antennas; same spacing and zero offsets as Direction find)
+            if "__bearing" in cmd:
+                cmd = [c for c in cmd if c != "__bearing"]
+                cmd = cmd + ([] if "--dual" in cmd else ["--dual"]) + [
+                    "--spacing", str(self.spacing), "--cal-file", self.cal_path(),
+                    "--df-csv", os.path.join(self.field, "df.csv")]
+            else:
+                cmd = cmd + ["--no-bearing"]
         return cmd, err
 
     def start(self, name, targets="", opts=None):
@@ -1087,6 +1094,10 @@ RESULTS = {
                       ("Band", "band_ghz"), ("Ch", "channel"), ("Width", "width_mhz"), ("Security", "security"),
                       ("Std", "standards"), ("SNR", "snr_db"), ("Beacons", "beacons"),
                       ("Last heard", "last_seen_utc")]},
+    "modem": {"csv": "modem_cells.csv", "key": ("freq", "pci_or_bsic"), "where": ("rat", "LTE"), "extra": False,
+              "cols": [("EARFCN", "freq"), ("PCI", "pci_or_bsic"), ("Operator", "plmn"), ("TAC", "tac_or_lac"),
+                       ("Cell ID", "cell_id"), ("eNB", "enb"), ("Sector", "sector"), ("RSRP", "level_dbm"),
+                       ("RSRQ", "rsrq"), ("Barred", "barred"), ("Last seen", "utc")]},
     "modem2g": {"csv": "modem_cells.csv", "key": ("freq", "pci_or_bsic"), "where": ("rat", "GSM"), "extra": False,
                 "cols": [("ARFCN", "freq"), ("BSIC", "pci_or_bsic"), ("Operator", "plmn"), ("LAC", "tac_or_lac"),
                          ("Cell ID", "cell_id"), ("RSSI", "level_dbm"), ("Last seen", "utc")]},
@@ -2548,14 +2559,14 @@ function renderResults(s){if(!s)return;let at=s.attempts||{},rs=s.results||{},rh
  for(const k of RORDER)if(at[k]){if(!skipAtt(k,at[k]))rh+=attTable(k,at[k],jr(k));shown[k]=1}
  for(const k in at)if(!shown[k]&&!skipAtt(k,at[k]))rh+=attTable(k,at[k],jr(k));
  // the modems' own cell tables (2G CALYX, 5G Quectel): one row per cell, strongest first
- for(const [k,who] of [['modem2g','CALYX'],['modem5g','Quectel']]){if(!rs[k])continue;
+ for(const [k,who] of [['modem','CALYX 4G'],['modem2g','CALYX 2G'],['modem5g','Quectel']]){if(!rs[k])continue;
    let tb=rs[k],run=s.jobs[k]&&s.jobs[k].running,ti=tb.cols.indexOf('Tech'),ri=tb.cols.findIndex(c=>c==='RSRP'||c==='RSSI');
    let rows=(tb.rows||[]).slice().sort((a,b)=>(ti>=0?((a[ti]==='NR'?0:1)-(b[ti]==='NR'?0:1)):0)||(+b[ri]||-999)-(+a[ri]||-999));
    if(!rows.length&&!run)continue;
    let n5=ti>=0?rows.filter(r=>r[ti]==='NR').length:0;
-   let cnt=k==='modem5g'?`${n5} 5G${rows.length>n5?', '+(rows.length-n5)+' 4G':''}`:`${rows.length} 2G cell(s)`;
+   let cnt=k==='modem5g'?`${n5} 5G${rows.length>n5?', '+(rows.length-n5)+' 4G':''}`:`${rows.length} ${k==='modem'?'4G':'2G'} cell(s)`;
    rh+=`<div class=rtab><div class=rh><b>${tb.label} — cells (${who})</b><small class=grey>${cnt}${run?' · running':' · stopped'}</small></div>`;
-   if(!rows.length)rh+=`<small class=grey>${tb.note||(k==='modem5g'?'no cells yet - a sweep takes about 30 s to 2 min':'no 2G cells yet')}</small></div>`;
+   if(!rows.length)rh+=`<small class=grey>${tb.note||(k==='modem5g'?'no cells yet - a sweep takes about 30 s to 2 min':(k==='modem'?'no 4G cells yet - a scan takes about 30-60 s':'no 2G cells yet'))}</small></div>`;
    else rh+=`<div class=tbox><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`</tr></thead><tbody>`+
      rows.map(r=>`<tr>`+r.map((v,i)=>i===ti?`<td>${v==='NR'?'<b>5G</b>':'4G'}`:`<td>${cell(v)}`).join('')+`</tr>`).join('')+`</tbody></table></div></div>`}
  // Wi-Fi keeps its per-access-point list too (the attempts table is per channel, not per AP)

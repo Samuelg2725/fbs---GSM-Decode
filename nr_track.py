@@ -107,7 +107,7 @@ def quick_visit(args, car, brg_files):
     for pci in sorted(car.cells):
         bs = D._nr_ssb_bursts(y1, y2, pci, car.scs, freq_hz, args.spacing, lam, args._cal.get(car.arfcn, 0.0))
         brg = None
-        if bs and len(x_list) > 1:
+        if bs and len(x_list) > 1 and not args.no_bearing:
             h = car.hist.setdefault(pci, deque(maxlen=max(1, args.average)))
             h.append((sum(b["cross"] for b in bs), sum(b["p1"] for b in bs), sum(b["p2"] for b in bs)))
             sc = sum(x[0] for x in h)
@@ -132,7 +132,7 @@ def quick_visit(args, car, brg_files):
 
 
 def open_df_files(args):
-    if not (args.dual and args.df_csv):
+    if not (args.dual and args.df_csv) or args.no_bearing:
         return None, None
     path = os.path.expanduser(args.df_csv)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -254,6 +254,7 @@ def main():
     ap.add_argument("--cal-file", default=None, help="per-frequency zero offsets saved by the dashboard")
     ap.add_argument("--average", type=int, default=5, help="bearing averaged over the last N visits (default 5)")
     ap.add_argument("--df-csv", default="~/field/df.csv", help="bearings file ('' = none)")
+    ap.add_argument("--no-bearing", action="store_true", help="no bearing even with --dual (decode only)")
     ap.add_argument("--low-if-mhz", type=float, default=0.6, help="radio tuned this far above (default 0.6)")
     ap.add_argument("--pss-min", type=float, default=18.0, help="search threshold (as nr_decode)")
     ap.add_argument("--sib1-secs", type=float, default=0.19, help="longer recording for a missed SIB1, s")
@@ -286,11 +287,12 @@ def main():
             len(cars), " ".join(str(c.arfcn) for c in cars)))
     else:
         C.heading("5G tracking   NR-ARFCN %d   %.2f MHz   band %s" % (cars[0].arfcn, cars[0].mhz, cars[0].band))
+    want_brg = args.dual and not args.no_bearing
     C.info("full decode on the first visit and every %d, quick PCI check in between%s" % (
-        args.full_every, (", bearing with both antennas (spacing %.0f mm)" % (args.spacing * 1000)) if args.dual else ""))
+        args.full_every, (", bearing with both antennas (spacing %.0f mm)" % (args.spacing * 1000)) if want_brg else ""))
     for c in cars:
         half = D.C_LIGHT / (c.mhz * 1e6) / 2
-        if args.dual and args.spacing > half * 1.02:
+        if want_brg and args.spacing > half * 1.02:
             C.warn("antenna spacing %.0f mm is more than half a wavelength at %.0f MHz (%.0f mm) - bearings will be "
                    "ambiguous" % (args.spacing * 1000, c.mhz, half * 1000))
     N.helper()
