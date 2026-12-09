@@ -433,7 +433,10 @@ class Supervisor(object):
                         str((opts or {}).get("average") or 5), "--timing", "--cal-file", self.cal_path()], None
             if f["tech"] == "GSM" and f.get("id") is not None:
                 # one-BTS DF: only this BSIC's own SCH + FCCH bursts feed the bearing
+                # continuous: the radio never stops; the cell is found once then followed burst by burst
+                # (falls back to record-decode-repeat by itself if the stream cannot start)
                 return [sys.executable, "df_blade.py", "--arfcn", str(f["chan"]), "--bsic", str(f["id"]),
+                        "--stream", "--buffer", "2",
                         "--spacing", str(self.spacing), "--secs", "0.25", "--average",
                         str((opts or {}).get("average") or 5), "--timing", "--cal-file", self.cal_path()], None
             return [sys.executable, "df_blade.py", "--arfcn" if f["tech"] == "GSM" else "--nr-arfcn", str(f["chan"]),
@@ -785,7 +788,8 @@ def build_state(sup):
         df = {"target": dict(f, freq=True, gated=gated),
               "bearing": DB.latest_freq_bearing(os.path.join(field, "df.csv"), freq_label(f), since=sup.t0),
               "bursts": _wifi_bursts(os.path.join(field, "df_bursts.csv"), "%s:%s:%s" % (
-                  "nr" if f["tech"] == "NR" else "gsm", f["chan"], f["id"]), sup.t0) if gated else []}
+                  "nr" if f["tech"] == "NR" else "gsm", f["chan"], f["id"]), sup.t0) if gated else [],
+              "stream": _stream_stats(sup) if sup.running("df") else None}
     elif tgt and tgt.get("earfcn") is not None and tgt.get("pci") is not None:
         b = DB.latest_bearing(os.path.join(field, "df.csv"), tgt["earfcn"], tgt["pci"])
         df = {"target": tgt, "bearing": b,
@@ -865,6 +869,8 @@ def _scanned_std(field, mac):
 def _stream_stats(sup):
     """The newest 'stream:' line of the continuous Wi-Fi DF (df_blade --stream), as named figures."""
     for line in reversed(DB.tail(os.path.join(sup.logdir, "df.log"), 300)):
+        if line.startswith("=== ") and " start: " in line:
+            break                                    # only this run's lines (the log is appended run after run)
         m = _RE_STREAM.search(line)
         if m:
             g = m.groups()
@@ -2035,7 +2041,7 @@ function burstFeed(bs,sm,cellmode){
  if(!bs.length)return h+'<small class=grey>no bursts yet</small>';
  let t0=tsec(bs[bs.length-1].t),t1=tsec(bs[0].t),span=t1-t0,rate=span>0?(bs.length/span).toFixed(1):'-';
  h+=`<div class=row style="margin-bottom:4px"><small>${bs.length} bursts shown over ${span>0?span.toFixed(1):'0'} s (${rate}/s)</small>`+
-    `<small class=grey>grey rows = gaps with nothing from ${who}${sm&&sm.analysed_pct<100?' ('+(cellmode?'record-then-process':'continuous mode')+' analyses '+sm.analysed_pct+'% of air time, so most gaps are skipped air, not silence)':''}${cellmode?' · one '+(cellmode==='nr'?'sync block':cellmode==='gsm'?'546 µs burst':'71 µs burst')+' is weak on its own, so single-burst bearings scatter; the big bearing above averages them':''}</small>`+
+    `<small class=grey>grey rows = gaps with nothing from ${who}${sm&&sm.analysed_pct<100?' ('+(sm.workers!=null?'continuous mode':'record-then-process')+' analyses '+sm.analysed_pct+'% of air time, so most gaps are skipped air, not silence)':''}${cellmode?' · one '+(cellmode==='nr'?'sync block':cellmode==='gsm'?'546 µs burst':'71 µs burst')+' is weak on its own, so single-burst bearings scatter; the big bearing above averages them':''}</small>`+
     `<a class=dl href="/api/df_bursts" download>download all bursts (df_bursts.csv)</a>`+
     `<label class=opt><input type=checkbox ${FEEDHOLD?'checked':''} onchange="FEEDHOLD=this.checked">pause feed</label></div>`;
  if(cellmode)h+=syncGroups(bs);
@@ -2129,7 +2135,7 @@ function renderLatency(s){let el=document.getElementById('latency');if(!el)retur
    rows.push({label:tb.label,run:run,dms:dms,sig:sig,sigcol:si>=0?tb.cols[si]:''})}
  let h='';
  let sm=s&&s.df&&s.df.stream;
- if(sm)h+=`<div class=stat><span><b>Wi-Fi direction find (continuous)</b> <small class=grey>${sm.block_ms} ms block decoded in ${sm.decode_ms} ms x ${sm.workers} workers · analysed ${sm.analysed_pct}% of air time · behind ${sm.behind_ms} ms</small></span><span>burst on air → bearing <b>${sm.delay_ms} ms</b></span></div>`;
+ if(sm)h+=`<div class=stat><span><b>Direction find (continuous)</b> <small class=grey>${sm.block_ms} ms block decoded in ${sm.decode_ms} ms x ${sm.workers} workers · analysed ${sm.analysed_pct}% of air time · behind ${sm.behind_ms} ms</small></span><span>burst on air → bearing <b>${sm.delay_ms} ms</b></span></div>`;
  if(d&&d.total_last!=null)h+=`<div class=stat><span><b>Direction find</b> <small class=grey>capture ${d.capture_last} ms + process ${d.bearing_last} ms</small></span><span><b>${d.total_last} ms</b>/reading · raw IQ ${d.held_mb} MB <small class=grey>@ ${d.msps} Msps</small></span></div>`;
  for(const r of rows)h+=`<div class=stat><span>${r.label} ${r.run?'<span class=green>· running</span>':'<span class=grey>· stopped</span>'}</span><span>${r.dms!==''?'decode <b>'+r.dms+' ms</b>':'<span class=grey>—</span>'}${(r.sig!==''&&r.sig!=null)?' · '+r.sig+' <small class=grey>'+r.sigcol+'</small>':''}</span></div>`;
  el.innerHTML=h||'<small class=grey>start a scan or Direction find to see live capture / process / decode latency here</small>'}
@@ -2190,13 +2196,13 @@ function load(s){if(!s||!s.sys){return}
    {let c=d.cal;dh+=`<div class=row style="margin-top:4px"><small>zero offset ${c&&c.cal_phase!=null?`<b>${c.cal_phase>=0?'+':''}${c.cal_phase.toFixed(3)} rad</b> <span class=grey>set ${String(c.utc||'').slice(11,16)} UTC from ${c.bursts} bursts (read ${c.was_deg}° before)</span>`:'<span class=yellow>not set for this frequency</span>'}</small>`+
      `<button onclick="dfzero('zero')" title="Point the front of the car straight at this target, let DF run ~10 s, then press">zero here (pointing straight at it)</button>`+
      (c&&c.cal_phase!=null?`<button onclick="dfzero('clear')">clear offset</button>`:'')+`</div>`}
-   if(t.wifi){let sm=d.stream,bs=d.bursts||[];
+   if(t.wifi||(t.freq&&d.stream)){let sm=d.stream,bs=d.bursts||[];
      if(sm)dh+=`<div class=row style="margin-top:6px"><span><b>continuous</b> ${sm.msps} Msps x 2 · buffer ${sm.buffer_s} s</span>`+
        `<span>analysed <b class="${sm.analysed_pct>=90?'green':sm.analysed_pct>=40?'yellow':'red'}">${sm.analysed_pct}%</b> of air time</span>`+
        `<span>behind radio <b>${sm.behind_ms} ms</b></span><span>block ${sm.block_ms} ms decoded in ${sm.decode_ms} ms x ${sm.workers}</span>`+
        `<span>burst on air → bearing <b>${sm.delay_ms} ms</b></span><span>gaps ${sm.gaps} · skipped ${sm.skipped_s} s</span></div>`;
      else if(t.stream)dh+=`<div class=grey style="margin-top:6px">continuous mode: stream figures appear here once it runs (if the stream cannot start it falls back to record-decode-repeat - see Live output)</div>`;
-     dh+=burstFeed(bs,sm)}
+     dh+=burstFeed(bs,sm,t.freq?(t.tech==='GSM'?'gsm':'nr'):(t.wifi?undefined:true))}
    else if(d.bursts&&d.bursts.length){let tdf=s.timings&&s.timings.df;
      dh+=burstFeed(d.bursts,tdf&&tdf.total_last?{analysed_pct:Math.min(100,Math.round(100*tdf.chunk_ms/tdf.total_last))}:null,t.freq?(t.tech==='GSM'?'gsm':'nr'):true)}
    if(!b)dh+=`<div class=grey>${t.wifi?'waiting for frames from this MAC (start Direction find; is it on this channel and active?)':'waiting for a bearing (start Direction find)'}</div>`}

@@ -1396,7 +1396,7 @@ def _gsm_instances(bursts):
                 b["inst"] = k + 1
 
 
-def _write_gsm_bursts(fh, arfcn, bsic, bursts, t_first):
+def _write_gsm_bursts(fh, arfcn, bsic, bursts, t_first, mode="capture"):
     if fh is None or t_first is None:
         return
     now = time.time()
@@ -1405,9 +1405,9 @@ def _write_gsm_bursts(fh, arfcn, bsic, bursts, t_first):
         t_b = t_first + b["t"] / GSM_FS
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t_b)) + ".%06d" % int((t_b % 1) * 1e6)
         tag = "" if b.get("inst", 1) == 1 else " sync#%d" % b["inst"]
-        lines.append("%s,gsm:%d:%d,GSM,%d,%s,%s%s,,%.0f,546,%.1f,%.2f,%.2f,%.4f,%.0f,capture\n" % (
+        lines.append("%s,gsm:%d:%d,GSM,%d,%s,%s%s,,%.0f,546,%.1f,%.2f,%.2f,%.4f,%.0f,%s\n" % (
             stamp, arfcn, bsic, arfcn, b["kind"], b["kind"], tag, (t_b % 1) * 1e6, b["snr"], b["bearing"],
-            b["coh"], b["dphi"], (now - t_b) * 1e3))
+            b["coh"], b["dphi"], (now - t_b) * 1e3, mode))
     fh.write("".join(lines))
     fh.flush()
 
@@ -1528,6 +1528,346 @@ def run_gsm_gated(args):
     return 0
 
 
+def _gsm_one_burst(a, b, kind, spacing, lam, cal_phase):
+    """Bearing of one SCH/FCCH burst (a, b = the two antennas' samples of that burst) -> dict or None (an FCCH
+    window that does not hold the tone)."""
+    if kind == "FCCH":
+        tone = np.exp(2j * np.pi * (GSM_RS / 4) * np.arange(len(a)) / GSM_FS)
+        ab = a + b
+        den = np.linalg.norm(ab) * np.sqrt(len(a)) + 1e-30
+        if max(abs(np.vdot(tone, ab)), abs(np.vdot(np.conj(tone), ab))) / den < 0.6:
+            return None
+    cross = complex(np.vdot(a, b))
+    p1, p2 = float(np.vdot(a, a).real), float(np.vdot(b, b).real)
+    dphi = math.atan2(cross.imag, cross.real) - cal_phase
+    dphi = (dphi + math.pi) % (2 * math.pi) - math.pi
+    br = math.degrees(math.asin(max(-1.0, min(1.0, dphi * lam / (2 * math.pi * spacing)))))
+    return {"kind": kind, "bearing": br, "dphi": dphi, "cross": cross, "p1": p1, "p2": p2,
+            "coh": abs(cross) / ((p1 * p2) ** 0.5 + 1e-30)}
+
+
+class _GsmTracker(object):
+    """Follows ONE BTS's sync bursts through a continuous stream once it has been found. A cell's SCH comes on
+    frames 1, 11, 21, 31, 41 of every 51-frame multiframe (gaps of 10, 10, 10, 10, 11 frames) with its FCCH one
+    frame before each, so after one SCH is found every later one is known to the sample: only those ~1.1 ms
+    windows are read (about 2% of the air), each SCH is decoded again (~1 ms) to check it is still this BSIC,
+    and both bursts give a bearing."""
+
+    M = 24 * GSM_SPS                                 # search +-24 symbols around the predicted position
+    PAD = 64 * GSM_SPS                               # extra samples each side for the channel filter
+
+    def __init__(self, bsic, cfo, dc, spacing, lam, cal_phase):
+        self.bsic, self.cfo, self.dc = bsic, cfo, dc
+        self.spacing, self.lam, self.cal_phase = spacing, lam, cal_phase
+        self.last = None                             # absolute index of the last SCH found
+        self.phase = None                            # which of the 5 SCHs of the multiframe it was (0..4)
+        self.misses = 0
+        self.tpl = _gsm_ets_template()
+
+    def start(self, sch_abs_list):
+        """Seed from the acquisition: the SCH positions (absolute) of this cell, in time order."""
+        self.last = sch_abs_list[-1]
+        self.phase = None
+        for p, q in zip(sch_abs_list[:-1], sch_abs_list[1:]):
+            gap = int(round((q - p) / GSM_FRAME))
+            if gap == 11:                            # the SCH after the 11-frame gap is the first of the multiframe
+                k = 0
+                for r in sch_abs_list[sch_abs_list.index(q) + 1:]:
+                    k += 1
+                self.phase = k % 5
+        self.misses = 0
+
+    def next_gaps(self):
+        if self.phase is None:
+            return (10, 11)
+        return (11,) if self.phase == 4 else (10,)
+
+    def need_until(self):
+        """The ring must hold samples up to here before the next SCH can be looked at."""
+        return self.last + 11 * GSM_FRAME + 148 * GSM_SPS + self.M + self.PAD
+
+    def _window(self, ring, a, b):
+        raw = ring.read(a, b)
+        if raw is None:
+            return None
+        x1 = (raw[:, 0].astype(np.float64) + 1j * raw[:, 1]) / 2048.0 - self.dc[0]
+        x2 = (raw[:, 2].astype(np.float64) + 1j * raw[:, 3]) / 2048.0 - self.dc[1]
+        rot = np.exp(-2j * np.pi * self.cfo * (np.arange(b - a)) / GSM_FS)
+        return [_channel_only(x, GSM_FS, 110e3) * rot for x in (x1, x2)]
+
+    def step(self, ring):
+        """Look at the next predicted SCH (and its FCCH). -> (status, bursts with absolute "t"), status one of
+        'ok' (decoded as this BSIC), 'timing' (training sequence found where it must be but the BSIC did not
+        decode - kept: the timing alone says it is this cell), 'other' (another BSIC is there now), 'miss',
+        'lost' (fell out of the buffer)."""
+        for gap in self.next_gaps():
+            p = self.last + gap * GSM_FRAME                       # predicted SCH start
+            a = p - GSM_FRAME - self.PAD                          # from the FCCH one frame before
+            b = p + 148 * GSM_SPS + self.M + self.PAD
+            xs = self._window(ring, a, b)
+            if xs is None:
+                return "lost", []
+            s0 = p - a                                            # predicted SCH start inside the window
+            lo, hi = s0 + 42 * GSM_SPS - self.M, s0 + 42 * GSM_SPS + self.M
+            nt = len(self.tpl)
+            best, bi = -1.0, None
+            e_t = float(np.vdot(self.tpl, self.tpl).real)
+            for i in range(lo, hi + 1):
+                c = 0.0
+                e = 0.0
+                for x in xs:
+                    seg = x[i:i + nt]
+                    c += abs(np.vdot(self.tpl, seg)) ** 2
+                    e += float(np.vdot(seg, seg).real)
+                rho = c / (e * e_t + 1e-30)
+                if rho > best:
+                    best, bi = rho, i
+            if best < GSM_SCH_THR * 0.8:
+                continue
+            s = bi - 42 * GSM_SPS
+            got = None
+            for x in (xs[0] + xs[1], xs[0], xs[1]):
+                got = _gsm_decode_sch(x, s)
+                if got is not None:
+                    break
+            if got is not None and got != self.bsic and _rev6(got) != self.bsic:
+                return "other", []
+            status = "ok" if got is not None else "timing"
+            if status == "timing" and best < GSM_SCH_THR:
+                continue
+            out = []
+            for kind, st in (("SCH", s), ("FCCH", s - GSM_FRAME)):
+                if st < 0:
+                    continue
+                r = _gsm_one_burst(xs[0][st:st + 148 * GSM_SPS], xs[1][st:st + 148 * GSM_SPS], kind,
+                                   self.spacing, self.lam, self.cal_phase)
+                if r:
+                    r["t"] = a + st
+                    r["snr"] = 10 * math.log10(max(best / max(1e-3, 1 - best), 1e-3))
+                    r["inst"] = 1
+                    r["how"] = status
+                    out.append(r)
+            self.last = a + s
+            if self.phase is not None:
+                self.phase = (self.phase + 1) % 5
+            elif gap == 11:
+                self.phase = 0
+            self.misses = 0
+            return status, out
+        # nothing where it should be: step on by the most likely gap and keep following for a while
+        self.last += self.next_gaps()[0] * GSM_FRAME
+        if self.phase is not None:
+            self.phase = (self.phase + 1) % 5
+        self.misses += 1
+        return "miss", []
+
+
+def run_gsm_stream(args, stream=None, max_s=None):
+    """Continuous BSIC-gated 2G DF. The radio never stops: it streams both antennas into a rolling buffer
+    (--buffer s). The cell is found once in the newest 0.3 s (the full search, ~0.5 s of CPU), then FOLLOWED:
+    every later SCH (and the FCCH before it) is at a known sample, so only those windows are read, decoded and
+    turned into a bearing - every sync burst of the cell, not 1 in 3. It searches again when the cell is lost
+    (5 misses in a row), when another BSIC shows up where it should be, and every --reacquire s anyway (that
+    full search is what spots a second transmitter with the same BSIC at another timing).
+    Returns None if the stream cannot start (the caller falls back to record-decode-repeat)."""
+    import iq_stream as Q
+    from collections import deque
+    freq_mhz = gsm_arfcn_to_mhz(args.arfcn)
+    freq_hz = freq_mhz * 1e6
+    lam = C_LIGHT / freq_hz
+    bsic = args.bsic
+    if stream is None:
+        _apply_cal(args, "gsm:%d" % args.arfcn)
+    label = "GSM ARFCN %d BSIC %d" % (args.arfcn, bsic)
+    own = stream is None
+    if own:
+        try:
+            stream = Q.open_stream(freq_hz, GSM_FS, args.gain, args.gain, buffer_s=args.buffer)
+        except Exception as e:                       # noqa: BLE001
+            C.warn("continuous stream could not start: %s" % e)
+            return None
+    ring, rate = stream.ring, GSM_FS
+    C.info("BSIC-gated 2G DF (continuous): bearing to %s (%.1f MHz) from every one of its SCH + FCCH bursts. "
+           "Ctrl-C to stop." % (label, freq_mhz))
+    C.info("  streaming %.2f Msps x 2 antennas into a %.1f s buffer; found once, then followed burst by burst"
+           % (rate / 1e6, stream.buffer_s))
+    csv = None
+    if args.csv:
+        path = os.path.expanduser(args.csv)
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        new = not os.path.exists(path)
+        csv = open(path, "a")
+        if new:
+            csv.write("utc,target,mhz,bearing_deg,confidence,dphi_rad\n")
+    bursts_fh = _cell_bursts_writer(args)
+    hist = deque(maxlen=max(1, args.average))
+    report_s = 0.5
+    reacq_s = float(getattr(args, "reacquire", 10.0) or 10.0)
+    acq_n = int(0.3 * rate)
+    stats = {"t0": time.time(), "readings": 0, "acquired": 0, "notseen": 0, "clone": 0,
+             "conf": [], "jitter": [], "last_beat": time.time()}
+    trk = None
+    last_acq = 0.0
+    start_head = ring.head
+    pending = []                                     # bursts since the last report
+    delays, proc_ms = deque(maxlen=200), deque(maxlen=200)
+    slots_seen, skipped = 0, 0
+    counts = {"ok": 0, "timing": 0, "miss": 0, "other": 0, "lost": 0}
+    acq_ms = 0.0
+    t_report = t_stat = time.time()
+    t_end = None if max_s is None else time.time() + max_s
+    total_bursts = 0
+    all_bursts = [] if max_s is not None else None
+    try:
+        while t_end is None or time.time() < t_end:
+            if stream.error:
+                C.warn("stream stopped: %s" % stream.error)
+                break
+            busy = False
+            if trk is None or time.time() - last_acq >= reacq_s:
+                if ring.head - start_head < acq_n:
+                    time.sleep(0.01)
+                    continue
+                a = ring.head - acq_n
+                raw = ring.read(a, a + acq_n)
+                if raw is None:
+                    continue
+                t_a = time.perf_counter()
+                x1 = (raw[:, 0].astype(np.float64) + 1j * raw[:, 1]) / 2048.0
+                x2 = (raw[:, 2].astype(np.float64) + 1j * raw[:, 3]) / 2048.0
+                dc = (np.mean(x1), np.mean(x2))
+                bs, others = _gsm_bursts(x1, x2, bsic, args.spacing, lam, args.cal_phase)
+                acq_ms = (time.perf_counter() - t_a) * 1e3
+                last_acq = time.time()
+                busy = True
+                main = [b for b in bs if b.get("inst", 1) == 1]
+                if any(b.get("inst", 1) > 1 for b in bs):
+                    stats["clone"] += 1
+                    C.warn("  BSIC %d heard at TWO different frame timings on ARFCN %d - two transmitters claiming "
+                           "to be this cell (possible fake BTS)" % (bsic, args.arfcn))
+                sch = sorted(a + b["t"] for b in main if b["kind"] == "SCH")
+                if not sch:
+                    stats["notseen"] += 1
+                    trk = None
+                    seen = ", ".join("BSIC %d" % k for k in sorted(others)) or "no sync burst decoded"
+                    C.status("  %s  %s: not seen (on this ARFCN: %s; freq error %+.0f Hz from FCCH, searched +-6 kHz)"
+                             % (C.now_stamp(), label, seen, _GSM_TPL.get("cfo", 0.0)))
+                    continue
+                if trk is None:
+                    C.clear_status()
+                    C.info("  %s  found %s: %d SCH in %.0f ms of air, freq error %+.0f Hz - following it"
+                           % (C.now_stamp(), label, len(sch), acq_n / rate * 1e3, _GSM_TPL.get("cfo", 0.0)))
+                stats["acquired"] += 1
+                d = (sch[-1] - trk.last) % GSM_FRAME if trk is not None else None
+                if trk is None or min(d, GSM_FRAME - d) > 8 * GSM_SPS:
+                    trk = _GsmTracker(bsic, _GSM_TPL.get("cfo", 0.0), dc, args.spacing, lam, args.cal_phase)
+                    trk.start(sch)
+                    for b in bs:                     # the acquisition's own bursts count too
+                        b = dict(b, t=a + b["t"], how="search")
+                        if b.get("inst", 1) == 1:
+                            pending.append(b)
+                else:
+                    trk.cfo, trk.dc = _GSM_TPL.get("cfo", trk.cfo), dc
+            if trk is not None and ring.head >= trk.need_until():
+                t_p = time.perf_counter()
+                st, out = trk.step(ring)
+                proc_ms.append((time.perf_counter() - t_p) * 1e3)
+                busy = True
+                counts[st] = counts.get(st, 0) + 1
+                if st == "lost":
+                    skipped += 1
+                    trk = None                       # fell behind the buffer: search again on the newest air
+                    continue
+                slots_seen += 1
+                if st in ("other",) or trk.misses >= 5:
+                    stats["notseen"] += 1
+                    C.status("  %s  %s: lost (%s) - searching again" % (C.now_stamp(), label,
+                                                                       "another BSIC is there now" if st == "other"
+                                                                       else "5 sync bursts missed"))
+                    trk = None
+                    continue
+                now = time.time()
+                for b in out:
+                    delays.append((now - stream.time_of(b["t"])) * 1e3)
+                pending.extend(out)
+            now = time.time()
+            if now - t_report >= report_s and pending:
+                t_report = now
+                main = pending
+                pending = []
+                total_bursts += len(main)
+                if all_bursts is not None:
+                    all_bursts.extend(main)
+                stats["readings"] += 1
+                hist.append((sum(b["cross"] for b in main), sum(b["p1"] for b in main), sum(b["p2"] for b in main)))
+                sc = sum(h[0] for h in hist)
+                s1 = sum(h[1] for h in hist)
+                s2 = sum(h[2] for h in hist)
+                mags = sum(abs(h[0]) for h in hist) + 1e-30
+                dphi = math.atan2(sc.imag, sc.real) - args.cal_phase
+                dphi = (dphi + math.pi) % (2 * math.pi) - math.pi
+                br = math.degrees(math.asin(max(-1.0, min(1.0, dphi * lam / (2 * math.pi * args.spacing)))))
+                coh = abs(sc) / ((s1 * s2) ** 0.5 + 1e-30)
+                jit = math.degrees((max(0.0, -2.0 * math.log(max(abs(sc) / mags, 1e-6)))) ** 0.5)
+                col = "green" if coh > 0.6 else ("yellow" if coh > 0.3 else "grey")
+                nsch = sum(1 for b in main if b["kind"] == "SCH")
+                C.clear_status()
+                print("  %s  %s  bearing %s %s  confidence %.2f  [%d SCH + %d FCCH bursts, freq error %+.0f Hz]%s"
+                      % (C.now_stamp(), label, C.c("%+5.1f deg" % br, col + "+bold"), _dial(br), coh, nsch,
+                         len(main) - nsch, trk.cfo if trk else _GSM_TPL.get("cfo", 0.0),
+                         ("  avg %d, jitter +-%.0f deg" % (len(hist), jit)) if len(hist) > 1 else ""), flush=True)
+                if csv:
+                    csv.write("%s,%s,%.3f,%.2f,%.3f,%.4f\n" % (C.utc_iso(), label, freq_mhz, br, coh, dphi))
+                    csv.flush()
+                stats["conf"].append(coh)
+                if len(hist) > 1:
+                    stats["jitter"].append(jit)
+                if bursts_fh is not None:
+                    try:
+                        base = min(b["t"] for b in main)
+                        _write_gsm_bursts(bursts_fh, args.arfcn, bsic,
+                                          [dict(b, t=b["t"] - base) for b in main], stream.time_of(base),
+                                          mode="stream")
+                    except Exception as e:           # noqa: BLE001
+                        C.warn("  could not write the per-burst rows: %s" % e)
+            if now - t_stat >= 1.0:
+                t_stat = now
+                total = max(1, ring.head - start_head)
+                expect = total / (51.0 * GSM_FRAME) * 5          # the cell's SCH slots that went by
+                behind = ring.head - (trk.need_until() if trk else ring.head)
+                dl = sorted(delays) or [float("nan")]
+                pm = sorted(proc_ms) or [float("nan")]
+                C.info("  stream: %.2f Msps  buffer %.1f s  behind %.0f ms  analysed %.0f%% of air time  "
+                       "skipped %.1f s  gaps %d (%.0f ms)  block %.0f ms decoded in %.1f ms x 1 workers  "
+                       "bursts %d  delay med %.0f ms  sync ok %d / by timing %d / missed %d  search %.0f ms"
+                       % (rate / 1e6, stream.buffer_s, max(0, behind) / rate * 1e3,
+                          min(100.0, 100.0 * slots_seen / max(1.0, expect)), skipped * 10 * GSM_FRAME / rate,
+                          stream.overruns, stream.gap_samples / rate * 1e3, 10 * GSM_FRAME / rate * 1e3,
+                          pm[len(pm) // 2], total_bursts, dl[len(dl) // 2], counts["ok"], counts["timing"],
+                          counts["miss"], acq_ms))
+            if time.time() - stats["last_beat"] >= 60:
+                stats["last_beat"] = time.time()
+                _print_stats(stats, heartbeat=True)
+            if not busy:
+                time.sleep(0.003)
+    except KeyboardInterrupt:
+        C.clear_status()
+        print("")
+    finally:
+        _print_stats(stats)
+        if own:
+            C.ignore_ctrl_c()
+            stream.close()
+        if bursts_fh is not None:
+            bursts_fh.close()
+        if csv:
+            csv.close()
+    if all_bursts is not None:
+        return {"bursts": all_bursts, "counts": counts, "slots": slots_seen,
+                "expect": (ring.head - start_head) / (51.0 * GSM_FRAME) * 5, "clone": stats["clone"]}
+    return 0
+
+
 def gsm_gated_selftest():
     """Two BTSs on one ARFCN (BSIC 52 and BSIC 18) at different bearings and timings, noisy, with a frequency
     error: the gate must decode both BSICs, use only BSIC 52's SCH + FCCH bursts and give its bearing."""
@@ -1619,6 +1959,61 @@ def gsm_gated_selftest():
           "bearing %+.1f deg (true +20)  %s" % (len(bs3), _GSM_TPL.get("cfo", 0), _GSM_TPL.get("cfo_src"), br3,
                                                  "ok" if ok3 else "FAIL"))
     print("\n2G BSIC-gated self-test %s" % ("passed" if ok else "FAILED"))
+    return 0 if ok else 1
+
+
+def gsm_stream_selftest(seconds=5.0):
+    """Continuous 2G DF without a radio: 4 multiframes of simulated air (BSIC 52 at +30 deg and BSIC 18 at -45 deg
+    on the same ARFCN, noise, 800 Hz radio error) played in real time through the rolling buffer. The tracker must
+    find BSIC 52 once, then follow nearly every one of its SCH/FCCH bursts, at the right bearing, never BSIC 18's."""
+    import types
+    import iq_stream as Q
+    rng = np.random.default_rng(21)
+    freq = 935.2e6
+    lam = C_LIGHT / freq
+    sp = 0.15
+    n = 4 * 51 * GSM_FRAME
+    x1 = (rng.standard_normal(n) + 1j * rng.standard_normal(n)) * 0.02
+    x2 = (rng.standard_normal(n) + 1j * rng.standard_normal(n)) * 0.02
+    truth = {52: 30.0, 18: -45.0}
+    t = np.arange(n)
+    for bsic, off, amp in ((52, 700, 0.12), (18, 700 + 3 * 625, 0.10)):
+        dphi = 2 * math.pi * sp * math.sin(math.radians(truth[bsic])) / lam
+        for mf in range(4):
+            for f0 in (0, 10, 20, 30, 40):
+                for kind, fr in (("F", f0), ("S", f0 + 1)):
+                    pos = off + (mf * 51 + fr) * GSM_FRAME
+                    bits = [0] * 148 if kind == "F" else gsm_sch_bits(bsic, rfn=mf)
+                    w = gsm_mod(bits)[8:8 + 148 * GSM_SPS] * amp * np.exp(2j * np.pi * rng.random())
+                    if pos + len(w) < n:
+                        x1[pos:pos + len(w)] += w
+                        x2[pos:pos + len(w)] += w * np.exp(1j * dphi)
+    rot = np.exp(2j * np.pi * 800 * t / GSM_FS)
+    raw = Q.from_iq(x1 * rot * 0.5, x2 * rot * 0.5)
+    st = Q.ArrayStream(raw, GSM_FS, buffer_s=2.0).start()
+    args = types.SimpleNamespace(arfcn=13, bsic=52, spacing=sp, cal_phase=0.0, gain=30, buffer=2.0, csv="",
+                                 average=4, reacquire=2.0)
+    _GSM_TPL.pop("cfo_good", None)
+    _GSM_TPL["misses"] = 0
+    try:
+        r = run_gsm_stream(args, stream=st, max_s=seconds)
+    finally:
+        st.close()
+    bs = r["bursts"]
+    nsch = sum(1 for b in bs if b["kind"] == "SCH")
+    sc = sum(b["cross"] for b in bs) if bs else 0
+    br = math.degrees(math.asin(max(-1, min(1, math.atan2(sc.imag, sc.real) * lam / (2 * math.pi * sp))))) \
+        if bs else float("nan")
+    per = [b["bearing"] for b in bs]
+    worst = max(abs(x - 30) for x in per) if per else float("nan")
+    cover = r["slots"] / max(1.0, r["expect"])
+    ok = nsch >= 0.8 * 21.3 * (seconds - 1) and abs(br - 30) < 3 and worst < 10 and r["clone"] == 0 \
+        and r["counts"]["other"] == 0
+    print("  2G stream: %d SCH + %d FCCH bursts in %.0f s (cell sends ~21 SCH/s), bearing %+.1f deg (true +30), "
+          "worst single burst %.1f deg off, sync slots looked at %.0f%%, decoded %d / by timing %d / missed %d  %s"
+          % (nsch, len(bs) - nsch, seconds, br, worst, 100 * cover, r["counts"]["ok"], r["counts"]["timing"],
+             r["counts"]["miss"], "ok" if ok else "FAIL"))
+    print("\n2G continuous self-test %s" % ("passed" if ok else "FAILED"))
     return 0 if ok else 1
 
 
@@ -2478,7 +2873,8 @@ def main():
     ap.add_argument("--iq-max-gb", dest="iq_max_gb", type=float, default=20.0,
                     help="keep the IQ folder under this many GB, deleting the oldest df_/dfwifi_ recordings (default 20)")
     ap.add_argument("--stream", action="store_true",
-                    help="MAC-gated Wi-Fi DF: listen continuously (rolling buffer) instead of record-decode-repeat; "
+                    help="MAC-gated Wi-Fi DF and BSIC-gated 2G DF: listen continuously (rolling buffer) instead of "
+                         "record-decode-repeat; "
                          "--secs is then the block analysed at a time. Falls back to capture mode if it cannot start")
     ap.add_argument("--ofdm-only", dest="ofdm_only", action="store_true",
                     help="2.4 GHz Wi-Fi DF: the target sends no 802.11b frames (its standards have no 'b') - record "
@@ -2486,6 +2882,9 @@ def main():
     ap.add_argument("--workers", type=int, default=3,
                     help="with --stream: decode this many blocks in parallel processes (default 3; the mini PC has 4 "
                          "cores, one is left for the radio stream and the dashboard)")
+    ap.add_argument("--reacquire", type=float, default=10.0,
+                    help="2G --stream: do the full search again every this many seconds while following the cell "
+                         "(spots a second transmitter with the same BSIC; default 10)")
     ap.add_argument("--buffer", type=float, default=2.0,
                     help="with --stream: seconds of raw IQ kept in the rolling buffer (default 2); anything older "
                          "that was not analysed in time is dropped and counted")
@@ -2506,6 +2905,8 @@ def main():
         rc = nr_gated_selftest() or rc
         print("")
         rc = gsm_gated_selftest() or rc
+        print("")
+        rc = gsm_stream_selftest() or rc
         print("")
         return crs_bearing_selftest() or rc
     C.stop_on_first_ctrl_c()
@@ -2540,6 +2941,11 @@ def main():
     if args.nr_arfcn is not None and args.pci is not None:
         return run_nr_gated(args)
     if args.arfcn is not None and args.bsic is not None:
+        if getattr(args, "stream", False):
+            r = run_gsm_stream(args)
+            if r is not None:
+                return r
+            C.warn("falling back to record-decode-repeat")
         return run_gsm_gated(args)
     return run(args)
 
