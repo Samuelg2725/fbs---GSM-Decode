@@ -252,6 +252,96 @@ class ArrayStream(_StreamBase):
                 time.sleep(ahead)
 
 
+class StreamRadio(object):
+    """Drop-in for lte_decode.LibRadio (same .raw() / .close()) backed by a NONSTOP stream: the radio never stops
+    between "recordings", every .raw() call just hands back samples already in the rolling buffer.
+
+      - short reads (a quick "which cells are here" look) are CONTIGUOUS: each starts where the last one ended,
+        so nothing on air is skipped as long as processing keeps up (if it falls behind by more than the
+        buffer, the newest samples are taken and the skipped air is counted);
+      - long reads (>= 0.5 s, e.g. 1 s to decode SIB1) return the NEWEST samples straight away - that second of
+        air is already in the buffer, there is no extra wait for it;
+      - a gain change is applied to the running stream and only samples received after it (+5 ms) are used.
+    .covered() / .elapsed() say how much of the air time was handed out."""
+
+    SETTLE_S = 0.005
+
+    def __init__(self, dual=True, buffer_s=2.5, opener=None):
+        self.dual = dual
+        self.buffer_s = buffer_s
+        self.opener = opener or (lambda f, r, g1, g2, b: open_stream(f, r, g1, g2, buffer_s=b))
+        self.st = None
+        self.key = None
+        self.gain = None
+        self.min_start = 0
+        self.last_end = None
+        self.cov = 0
+        self.start_head = 0
+        self.skipped = 0
+
+    def _open(self, freq_hz, rate, gain, gain2):
+        if self.st is not None:
+            self.st.close()
+        self.st = self.opener(freq_hz, rate, gain, gain2, self.buffer_s)
+        self.key, self.gain = (freq_hz, rate), (gain, gain2)
+        self.min_start = self.st.ring.head
+        self.start_head = self.st.ring.head
+        self.last_end = None
+
+    def raw(self, freq_hz, rate, secs, gain, gain2=None):
+        import lte_decode as L
+        gain2 = gain if gain2 is None else gain2
+        try:
+            if self.st is None or self.key != (freq_hz, rate):
+                self._open(freq_hz, rate, gain, gain2)
+            elif self.gain != (gain, gain2):
+                self.st.set_gain(gain, gain2)
+                self.gain = (gain, gain2)
+                self.min_start = self.st.ring.head + int(rate * self.SETTLE_S)
+                self.last_end = None
+            ring = self.st.ring
+            n = int(rate * (secs + 0.01))
+            n = min(n, ring.n - int(rate * 0.05))
+            head = ring.head
+            if secs >= 0.5 or self.last_end is None:
+                end = max(head, self.min_start + n)
+            else:
+                end = max(self.last_end + n, self.min_start + n)
+                if end - n < head - ring.n + int(rate * 0.25):       # fell (nearly) a whole buffer behind
+                    self.skipped += max(0, head - n - self.last_end)
+                    end = head
+            t_stop = time.time() + secs + 5.0
+            while ring.head < end:
+                if self.st.error:
+                    raise RuntimeError(self.st.error)
+                if time.time() > t_stop:
+                    raise RuntimeError("the stream stopped delivering samples")
+                time.sleep(0.002)
+            a = end - n
+            buf = ring.read(a, end)
+            if buf is None:
+                raise RuntimeError("samples were overwritten before they were read")
+            prev = self.last_end if self.last_end is not None else a
+            self.cov += max(0, end - max(a, prev))
+            self.last_end = max(self.last_end or 0, end)
+            L.CAPTURE_T[0] = self.st.time_of(a)
+            return buf if self.dual else buf[:, :2].copy()
+        except RuntimeError as e:
+            C.warn("  stream read failed: %s" % e)
+            return None
+
+    def covered(self):
+        """Fraction of the air time since the stream (re)started that was handed out at least once."""
+        if self.st is None:
+            return 0.0
+        return min(1.0, self.cov / float(max(1, self.st.ring.head - self.start_head)))
+
+    def close(self):
+        if self.st is not None:
+            self.st.close()
+            self.st = None
+
+
 def open_stream(freq_hz, rate, gain, gain2=None, buffer_s=2.0):
     """Start the BladeRF stream (raises RuntimeError if it cannot)."""
     return BladeStream(freq_hz, rate, gain, gain2, buffer_s).start()

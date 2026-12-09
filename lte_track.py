@@ -297,6 +297,56 @@ def search(args, rate, x1, x2, expect=()):
     return hits
 
 
+def _quick_one(x_in, rate, known):
+    """Quick check that the cells already known are still on air: each PCI's own PSS correlated only at its
+    known frequency offset (1 correlation per PSS group instead of ~40 across offsets), then its SSS confirmed.
+    -> hits like the full search's, for the known PCIs that are there."""
+    import lte_sync as S
+    from lte_pci_search import resample_to_lte
+    import scipy.fft as sf
+    x = np.asarray(resample_to_lte(np.asarray(x_in), rate), dtype=np.complex128)
+    length = int(x.size)
+    scale = float(np.sqrt(np.mean(np.abs(x) ** 2) + 1e-12))
+    spectrum = sf.fft(x, sf.next_fast_len(length + S.FFT_SIZE - 1), workers=C.WORKERS)
+    hits = []
+    groups = {}
+    for pci, off in known.items():
+        groups.setdefault((pci % 3, round(off)), set()).add(pci)
+    for (nid2, off), want in groups.items():
+        base = S.pss_time(nid2)
+        base = base / np.linalg.norm(base)
+        work = np.array(S._correlate_mag(spectrum, S._shifted(base, off), length), copy=True)
+        for _attempt in range(4):
+            usable = S._usable_peak(work)
+            if usable is None:
+                break
+            at, peak = usable
+            ratio = peak / scale
+            if ratio < S.PSS_MIN_RATIO * 0.8:
+                break
+            nid1, score, pss_seq = S._confirm_sss(x, work, at, off, nid2)
+            S._blank_comb(work, at)
+            pci = 3 * nid1 + nid2
+            if score >= S.SSS_MIN_SCORE and pss_seq >= S.SSS_MIN_SCORE and pci in want:
+                want.discard(pci)
+                hits.append({"pci": pci, "pss_ratio": ratio, "sss_score": score, "offset_hz": float(off),
+                             "tdd": S.LAST_TDD[0], "quick": True})
+            if not want:
+                break
+    return hits
+
+
+def quick_check(args, rate, x1, x2, known):
+    """quick_one on RX1, then RX2 for any known PCI RX1 did not show."""
+    n = int(rate * args.search_secs)
+    hits = _quick_one(x1[:n], rate, known)
+    have = {h["pci"] for h in hits}
+    if x2 is not None and set(known) - have:
+        for h in _quick_one(x2[:n], rate, {p: o for p, o in known.items() if p not in have}):
+            hits.append(dict(h, rx2_only=True))
+    return hits
+
+
 def recording(args, rate, secs):
     keep, args.secs = args.secs, secs
     try:
@@ -403,7 +453,16 @@ def track(args):
             t_rec = time.time() - t0
             C.status("  cycle %d: searching for cells..." % cycles)
             t1 = time.time()
-            hits = search(args, rate, x1, x2, [c.pci for c in cells.values() if not c.sector_only and not c.missing])
+            known = {c.pci: c.offset for c in cells.values() if not c.sector_only and not c.missing}
+            quick = (not full and known and args.full_search_every > 1
+                     and cycles - args._last_full_search < args.full_search_every)
+            hits = quick_check(args, rate, x1, x2, known) if quick else []
+            if not quick or set(known) - {int(h["pci"]) for h in hits}:
+                # first cycles, a decode/save cycle, every --full-search-every cycles (new PCIs), or a known
+                # cell the quick check did not see: the full search over all PCIs and frequency offsets
+                hits = search(args, rate, x1, x2, list(known))
+                args._last_full_search = cycles
+                quick = False
             t_search = time.time() - t1
             if not full and ({int(h["pci"]) for h in hits} - set(cells)):
                 # a new PCI: record the full length so it can be decoded and saved
@@ -559,7 +618,10 @@ def track(args):
                                                 "red" if peak >= 0.99 else "grey"),
                 "  ".join(parts) if parts else C.c("no LTE cell heard", "red"),
                 C.c("   IQ saved" if iq_file else "", "grey"),
-                C.c("   (record %.1fs, search %.1fs%s)" % (t_rec, t_search, ", full" if full else ""), "grey")
+                C.c("   (record %.1fs, %s %.1fs%s%s)" % (
+                    t_rec, "quick check" if quick else "search", t_search, ", full" if full else "",
+                    (", air covered %.0f%%" % (100 * L.RADIO[0].covered()))
+                    if hasattr(L.RADIO[0], "covered") else ""), "grey")
                 ), flush=True)
             for pci, (cell, _o, strength, how) in heard.items():
                 log.add(args, cycles, cell, "search" if strength else "sector check", strength, iq_file)
@@ -633,8 +695,14 @@ def main():
     ap.add_argument("--no-siblings", action="store_true", help="do not try the other sectors of each mast")
     ap.add_argument("--lost-after", type=int, default=3, help="report a PCI as not heard after N cycles")
     ap.add_argument("--table-every", type=int, default=20, help="print the table every N cycles (0 = only at the end)")
-    ap.add_argument("--radio", choices=("lib", "cli"), default="lib",
-                    help="lib (default): keep the radio open between recordings (libbladeRF); cli: start "
+    ap.add_argument("--full-search-every", type=int, default=10,
+                    help="once cells are known, check just them at their own timing/frequency (fast) and do the "
+                         "full search for new PCIs only every N cycles (default 10; 1 = full search every cycle)")
+    ap.add_argument("--buffer", type=float, default=2.5,
+                    help="--radio stream: seconds of air kept in the rolling buffer (default 2.5)")
+    ap.add_argument("--radio", choices=("stream", "lib", "cli"), default="stream",
+                    help="stream (default): the radio streams nonstop and each cycle reads the newest air from a rolling "
+                         "buffer; lib: keep the radio open, record cycle by cycle (libbladeRF); cli: start "
                          "bladeRF-cli for every recording (slower; used automatically if lib fails)")
     ap.add_argument("--low-if-mhz", type=float, default=0.6, help="tune this far above the carrier (default 0.6)")
     ap.add_argument("--search-secs", type=float, default=0.08, help="recording length used for the search, s")
@@ -650,6 +718,7 @@ def main():
     ap.add_argument("--no-color", action="store_true", help="plain text output")
     args = ap.parse_args()
     args._sector_tried = {}
+    args._last_full_search = -999
     if args.no_color:
         C.set_colour(False)
     if not L.pdsch_ue().is_file():
@@ -667,6 +736,18 @@ def main():
         args.freq_mhz_now = args.freq_mhz
         args.earfcn_now, band = L.mhz_to_earfcn(args.freq_mhz)
     C.heading("LTE tracking   EARFCN %s   %.1f MHz   band %s" % (args.earfcn_now, args.freq_mhz_now, band or "?"))
+    if args.radio == "stream":
+        import iq_stream
+        try:
+            sr = iq_stream.StreamRadio(args.dual, buffer_s=args.buffer)
+            sr._open((args.freq_mhz_now + args.low_if_mhz) * 1e6, 15.36e6, args.gain, args.gain)
+            L.RADIO[0] = sr
+            args.dual_stream = True
+            C.info("radio streaming nonstop into a %.1f s buffer: every cycle reads the newest air from it, no "
+                   "stop-start between recordings" % args.buffer)
+        except Exception as e:                               # noqa: BLE001
+            C.warn("could not start the nonstop stream (%s) - recording cycle by cycle instead" % e)
+            args.radio = "lib"
     if args.radio == "lib":
         try:
             L.RADIO[0] = L.LibRadio(args.dual)
