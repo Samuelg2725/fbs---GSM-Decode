@@ -431,6 +431,11 @@ class Supervisor(object):
                 return [sys.executable, "df_blade.py", "--nr-arfcn", str(f["chan"]), "--pci", str(f["id"]),
                         "--spacing", str(self.spacing), "--secs", "0.2", "--average",
                         str((opts or {}).get("average") or 5), "--timing", "--cal-file", self.cal_path()], None
+            if f["tech"] == "GSM" and f.get("id") is not None:
+                # one-BTS DF: only this BSIC's own SCH + FCCH bursts feed the bearing
+                return [sys.executable, "df_blade.py", "--arfcn", str(f["chan"]), "--bsic", str(f["id"]),
+                        "--spacing", str(self.spacing), "--secs", "0.25", "--average",
+                        str((opts or {}).get("average") or 5), "--timing", "--cal-file", self.cal_path()], None
             return [sys.executable, "df_blade.py", "--arfcn" if f["tech"] == "GSM" else "--nr-arfcn", str(f["chan"]),
                     "--spacing", str(self.spacing), "--secs", "0.2", "--cal-file", self.cal_path()], None
         if name == "df":
@@ -551,8 +556,9 @@ class Supervisor(object):
             return "wifi:%s:%s" % (w["band"], w["channel"]), w["mac"]
         if self.df_mode == "freq" and self.freq_target:
             f = self.freq_target
-            if f["tech"] == "NR" and f.get("id") is not None:
-                return "nr:%s" % f["chan"], "nr:%s:%s" % (f["chan"], f["id"])
+            if f.get("id") is not None:
+                t = "nr" if f["tech"] == "NR" else "gsm"
+                return "%s:%s" % (t, f["chan"]), "%s:%s:%s" % (t, f["chan"], f["id"])
             return ("gsm:%s" if f["tech"] == "GSM" else "nr:%s") % f["chan"], freq_label(f)
         try:
             import df_target
@@ -582,7 +588,7 @@ class Supervisor(object):
             tab.pop(key, None)
             msg = "zero offset cleared for %s" % key
         else:
-            if self.df_mode == "freq" and not bkey.startswith("nr:"):
+            if self.df_mode == "freq" and bkey.count(":") < 2:
                 rows = _freq_rows(os.path.join(self.field, "df.csv"), bkey, self.t0)
             else:
                 rows = _wifi_bursts(os.path.join(self.field, "df_bursts.csv"), bkey, self.t0, n=2000)
@@ -775,11 +781,11 @@ def build_state(sup):
               "stream": _stream_stats(sup) if sup.running("df") else None}
     elif sup.df_mode == "freq" and sup.freq_target:
         f = sup.freq_target
-        gated = f["tech"] == "NR" and f.get("id") is not None
+        gated = f.get("id") is not None
         df = {"target": dict(f, freq=True, gated=gated),
               "bearing": DB.latest_freq_bearing(os.path.join(field, "df.csv"), freq_label(f), since=sup.t0),
-              "bursts": _wifi_bursts(os.path.join(field, "df_bursts.csv"), "nr:%s:%s" % (f["chan"], f["id"]),
-                                     sup.t0) if gated else []}
+              "bursts": _wifi_bursts(os.path.join(field, "df_bursts.csv"), "%s:%s:%s" % (
+                  "nr" if f["tech"] == "NR" else "gsm", f["chan"], f["id"]), sup.t0) if gated else []}
     elif tgt and tgt.get("earfcn") is not None and tgt.get("pci") is not None:
         b = DB.latest_bearing(os.path.join(field, "df.csv"), tgt["earfcn"], tgt["pci"])
         df = {"target": tgt, "bearing": b,
@@ -1961,7 +1967,7 @@ h2.toggle{cursor:pointer;user-select:none}h2.toggle #termcar{color:#8b949e;font-
    <div id=cellnote style="margin-bottom:6px"></div>
    <div id=cellbody>
      <table><thead><tr><th>Tech<th title="EARFCN (4G) / ARFCN (2G) / NR-ARFCN (5G)">Channel<th title="PCI (4G/5G) / BSIC (2G)">PCI / BSIC<th>Operator<th>Cell ID<th title="RSRP (4G/5G) / RSSI (2G), dBm">Signal<th>RSRQ<th>Modem seen<th>SDR<th>SDR seen<th></tr></thead><tbody id=cells></tbody></table>
-     <small>2G cells come from <b>Modem 2G scan</b>, 4G from <b>Modem scan</b>, 5G from <b>Modem 5G scan</b> - run any of them and their cells join this list. SDR = decoded by the SDR <b>in this session</b> (4G). <b>4G and 5G DF are one-tower</b> (only that PCI's own sync signals); <b>2G DF is frequency-only for now</b>: the bearing is to the strongest signal on that 200 kHz channel, not gated to the one BSIC yet.</small></div>
+     <small>2G cells come from <b>Modem 2G scan</b>, 4G from <b>Modem scan</b>, 5G from <b>Modem 5G scan</b> - run any of them and their cells join this list. SDR = decoded by the SDR <b>in this session</b> (4G). <b>DF is one-tower for 2G, 4G and 5G</b>: only that cell's own sync signals feed the bearing (BSIC-checked SCH bursts for 2G, the PCI's sync for 4G/5G), so another tower on the same channel is ignored.</small></div>
    <h3 style="margin:14px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase;letter-spacing:.03em">Timing &amp; IQ (while direction finding)</h3>
    <div id=dftim class=grid3></div>
    <small>Per-reading timing, IQ held, and bearing stability — measured on this mini PC, live while Direction find runs. Decode times for each scan are in the Results tables below.</small></div>
@@ -2024,18 +2030,18 @@ function dfcell(e,p,op,cid,tech){let sp=parseFloat(document.getElementById('sp')
 let FEEDHOLD=false;
 function tsec(t){let p=String(t).split(':');return p.length===3?(+p[0])*3600+(+p[1])*60+parseFloat(p[2]):NaN}
 function burstFeed(bs,sm,cellmode){
- let who=cellmode?'this PCI':'this MAC';
- let h=`<h3 style="margin:10px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase">${cellmode==='nr'?'Every 5G sync block from this PCI (SS/PBCH, one per beam, burst set every ~20 ms)':cellmode?'Every sync burst from this PCI (PSS every 5 ms, ~71 µs each; sync#2 = same PCI from a second tower)':'Every burst from this MAC'} (newest first)</h3>`;
+ let who=cellmode==='gsm'?'this BSIC':cellmode?'this PCI':'this MAC';
+ let h=`<h3 style="margin:10px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase">${cellmode==='gsm'?'Every 2G sync burst from this BSIC (SCH + the FCCH one frame before it, 5 pairs every 235 ms; sync#2 = same BSIC from a second transmitter)':cellmode==='nr'?'Every 5G sync block from this PCI (SS/PBCH, one per beam, burst set every ~20 ms)':cellmode?'Every sync burst from this PCI (PSS every 5 ms, ~71 µs each; sync#2 = same PCI from a second tower)':'Every burst from this MAC'} (newest first)</h3>`;
  if(!bs.length)return h+'<small class=grey>no bursts yet</small>';
  let t0=tsec(bs[bs.length-1].t),t1=tsec(bs[0].t),span=t1-t0,rate=span>0?(bs.length/span).toFixed(1):'-';
  h+=`<div class=row style="margin-bottom:4px"><small>${bs.length} bursts shown over ${span>0?span.toFixed(1):'0'} s (${rate}/s)</small>`+
-    `<small class=grey>grey rows = gaps with nothing from ${who}${sm&&sm.analysed_pct<100?' ('+(cellmode?'record-then-process':'continuous mode')+' analyses '+sm.analysed_pct+'% of air time, so most gaps are skipped air, not silence)':''}${cellmode?' · one '+(cellmode==='nr'?'sync block':'71 µs burst')+' is weak on its own, so single-burst bearings scatter; the big bearing above averages them':''}</small>`+
+    `<small class=grey>grey rows = gaps with nothing from ${who}${sm&&sm.analysed_pct<100?' ('+(cellmode?'record-then-process':'continuous mode')+' analyses '+sm.analysed_pct+'% of air time, so most gaps are skipped air, not silence)':''}${cellmode?' · one '+(cellmode==='nr'?'sync block':cellmode==='gsm'?'546 µs burst':'71 µs burst')+' is weak on its own, so single-burst bearings scatter; the big bearing above averages them':''}</small>`+
     `<a class=dl href="/api/df_bursts" download>download all bursts (df_bursts.csv)</a>`+
     `<label class=opt><input type=checkbox ${FEEDHOLD?'checked':''} onchange="FEEDHOLD=this.checked">pause feed</label></div>`;
  if(cellmode)h+=syncGroups(bs);
  let rows='';
  for(let i=0;i<bs.length;i++){let r=bs[i];
-   if(i>0){let g=tsec(bs[i-1].t)-tsec(r.t);if(g>(cellmode==='nr'?0.03:cellmode?0.05:0.3))rows+=`<tr><td colspan=9 class=grey style="text-align:center;font-size:11px">··· ${g.toFixed(2)} s with nothing from ${who} ···</td></tr>`}
+   if(i>0){let g=tsec(bs[i-1].t)-tsec(r.t);if(g>(cellmode==='gsm'?0.06:cellmode==='nr'?0.03:cellmode?0.05:0.3))rows+=`<tr><td colspan=9 class=grey style="text-align:center;font-size:11px">··· ${g.toFixed(2)} s with nothing from ${who} ···</td></tr>`}
    rows+=`<tr><td>${r.t}<td>${r.kind}<td>${r.frame}<td>${r.mbps}<td>${r.dur_us}<td>${cell(r.snr)}<td>${r.bearing!==''?r.bearing+'°':'-'}<td>${cell(r.coh)}<td>${r.delay_ms}</tr>`}
  return h+`<div id=feedbox style="max-height:420px;overflow:auto"><table><thead><tr><th>on air (UTC)<th>type<th>frame<th>Mbps<th>length µs<th>SNR<th>bearing<th>coh<th>delay ms</tr></thead><tbody>${rows}</tbody></table></div>`}
 function dfzero(a){if(a==='zero'&&!confirm('Is the front of the car pointing straight at this target right now? The last ~10 s of bursts will be taken as 0°.'))return;
@@ -2046,13 +2052,13 @@ function med(a){if(!a.length)return null;a=a.slice().sort((x,y)=>x-y);let m=a.le
 function syncGroups(bs){let g={};
  for(const r of bs){let k=String(r.frame||'sync');(g[k]=g[k]||{snr:[],br:[]});
    if(r.snr!=='')g[k].snr.push(parseFloat(r.snr));if(r.bearing!=='')g[k].br.push(parseFloat(r.bearing))}
- let ks=Object.keys(g).filter(k=>/strong|weak|beam/.test(k));if(!ks.length)return '';
- let beams=ks.some(k=>/beam/.test(k));
+ let ks=Object.keys(g).filter(k=>/strong|weak|beam|SCH|FCCH/.test(k));if(!ks.length)return '';
+ let beams=ks.some(k=>/beam/.test(k)),gsm=ks.some(k=>/SCH|FCCH/.test(k));
  ks.sort((a,b)=>(med(g[b].snr)||0)-(med(g[a].snr)||0));
  let mx=med(g[ks[0]].snr),rows=ks.map(k=>{let s=med(g[k].snr),b=med(g[k].br),top=k===ks[0];
-   return `<tr${top?' style="color:#3fb950;font-weight:600"':''}><td>${k}${top?(beams?' ★ strongest':' ★ stronger'):''}<td>${g[k].br.length}<td>${s==null?'-':s.toFixed(1)}<td>${b==null?'-':b.toFixed(1)+'°'}</tr>`}).join('');
+   return `<tr${top?' style="color:#3fb950;font-weight:600"':''}><td>${k}${top?(beams?' ★ strongest':gsm?' ★ strongest':' ★ stronger'):''}<td>${g[k].br.length}<td>${s==null?'-':s.toFixed(1)}<td>${b==null?'-':b.toFixed(1)+'°'}</tr>`}).join('');
  let spread='';if(ks.length>=2){let b0=med(g[ks[0]].br),b1=med(g[ks[1]].br);if(b0!=null&&b1!=null)spread=Math.abs(b0-b1).toFixed(0)}
- return `<div style="margin:4px 0 8px"><small class=grey>${beams?`This gNB sends its sync block on ${ks.length} beam${ks.length>1?'s':''}, one after another. Each beam's own bearing (median over the blocks below) - they all come from the same mast, so they should agree; a beam that disagrees is mostly a reflection. The strongest beam is the one pointing at you.`:`This tower's bursts alternate every 5 ms between two groups (likely two of its antennas). Each group's own bearing (median over the bursts below)${spread?' - they differ by '+spread+'°':''}. The stronger one is usually the more direct path, but check it against the real tower position when testing.`}</small>`+
+ return `<div style="margin:4px 0 8px"><small class=grey>${gsm?`The BTS sends a frequency-correction burst (FCCH) then a sync burst (SCH) one frame later, from the same antenna - their bearings should agree. ${ks.some(k=>/#2/.test(k))?'<b class=red>sync#2 = the same BSIC at a different frame timing: a second transmitter claiming to be this cell (possible fake BTS)</b>':''}`:beams?`This gNB sends its sync block on ${ks.length} beam${ks.length>1?'s':''}, one after another. Each beam's own bearing (median over the blocks below) - they all come from the same mast, so they should agree; a beam that disagrees is mostly a reflection. The strongest beam is the one pointing at you.`:`This tower's bursts alternate every 5 ms between two groups (likely two of its antennas). Each group's own bearing (median over the bursts below)${spread?' - they differ by '+spread+'°':''}. The stronger one is usually the more direct path, but check it against the real tower position when testing.`}</small>`+
    `<table style="max-width:520px"><thead><tr><th>group<th>bursts<th>SNR<th>bearing</tr></thead><tbody>${rows}</tbody></table></div>`}
 function dfwifi(ch,band,mac,ssid,std){if(!mac||!ch){alert('give the Wi-Fi MAC and its channel');return}
   band=String(band||'');band=band.startsWith('2')?'2.4':band.startsWith('6')?'6':band?'5':(parseInt(ch)<=14?'2.4':'5');
@@ -2176,7 +2182,7 @@ function load(s){if(!s||!s.sys){return}
  if(d&&d.target){let t=d.target,b=d.bearing;
    dh=t.wifi?`<div class=row><b>Wi-Fi ${t.mac}</b> ${t.ssid||''} channel ${t.channel} (${t.band} GHz) <small class=grey>MAC-gated: only this device's frames${t.ofdm_only?' · OFDM only (this AP has 802.11b off: 20 Msps, faster)':''}</small></div>`+
        (t.spacing_ok?'':`<div class=yellow>spacing is wider than half a wavelength (${t.half_wave_mm} mm here) - bearings will be ambiguous; move the antennas closer and set spacing</div>`)
-     :t.freq?`<div class=row><b>${t.tech==='GSM'?'2G ARFCN '+t.chan+' BSIC '+t.id:'5G NR-ARFCN '+t.chan+' PCI '+t.id}</b> ${t.operator||''} ${t.cell_id!=null?'Cell ID '+t.cell_id:''} ${t.gated?'<small class=grey>PCI-gated: only sync blocks from this gNB (PSS+SSS+PBCH), every beam</small>':`<small class=yellow>frequency-only: strongest signal on this channel${t.tech==='GSM'?' (200 kHz)':''}, not gated to this ${t.tech==='GSM'?'BSIC':'PCI'} yet</small>`}</div>`
+     :t.freq?`<div class=row><b>${t.tech==='GSM'?'2G ARFCN '+t.chan+' BSIC '+t.id:'5G NR-ARFCN '+t.chan+' PCI '+t.id}</b> ${t.operator||''} ${t.cell_id!=null?'Cell ID '+t.cell_id:''} ${t.gated?(t.tech==='GSM'?'<small class=grey>BSIC-gated: only this BTS (its SCH sync bursts, BSIC decoded and checked, plus the FCCH before each)</small>':'<small class=grey>PCI-gated: only sync blocks from this gNB (PSS+SSS+PBCH), every beam</small>'):`<small class=yellow>frequency-only: strongest signal on this channel${t.tech==='GSM'?' (200 kHz)':''}, not gated to this ${t.tech==='GSM'?'BSIC':'PCI'} yet</small>`}</div>`
      :`<div class=row><b>EARFCN ${t.earfcn} PCI ${t.pci}</b> ${t.operator||''} ${t.cell_id!=null?'Cell ID '+t.cell_id:''}</div>`;
    if(b){let col=b.conf>0.6?'green':b.conf>0.3?'yellow':'grey';
      dh+=`<div class=row><span class="big ${col}">${b.bearing.toFixed(1)}°</span><span class=dial>${dial(b.bearing)}</span><span>confidence <b class="${col}">${b.conf.toFixed(2)}</b></span></div>`;
@@ -2192,7 +2198,7 @@ function load(s){if(!s||!s.sys){return}
      else if(t.stream)dh+=`<div class=grey style="margin-top:6px">continuous mode: stream figures appear here once it runs (if the stream cannot start it falls back to record-decode-repeat - see Live output)</div>`;
      dh+=burstFeed(bs,sm)}
    else if(d.bursts&&d.bursts.length){let tdf=s.timings&&s.timings.df;
-     dh+=burstFeed(d.bursts,tdf&&tdf.total_last?{analysed_pct:Math.min(100,Math.round(100*tdf.chunk_ms/tdf.total_last))}:null,t.freq?'nr':true)}
+     dh+=burstFeed(d.bursts,tdf&&tdf.total_last?{analysed_pct:Math.min(100,Math.round(100*tdf.chunk_ms/tdf.total_last))}:null,t.freq?(t.tech==='GSM'?'gsm':'nr'):true)}
    if(!b)dh+=`<div class=grey>${t.wifi?'waiting for frames from this MAC (start Direction find; is it on this channel and active?)':'waiting for a bearing (start Direction find)'}</div>`}
  {let fb=document.getElementById('feedbox'),st=fb?fb.scrollTop:0;
   if(!(FEEDHOLD&&fb))document.getElementById('df').innerHTML=dh;
@@ -2204,7 +2210,7 @@ function load(s){if(!s||!s.sys){return}
    let cid=r.cell_id!=null&&r.cell_id!==''?r.cell_id:null;
    c+=`<tr class="${t?'tgt':''}"><td><b>${TN[tech]||tech}</b>${r.band?' <small class=grey>'+(/^\\d/.test(r.band)?'n':'')+r.band+'</small>':''}<td>${r.chan}<td>${r.id}<td>${r.operator||''}<td>${cid!=null?cid:'-'}<td>${r.rsrp!=null?r.rsrp:'-'}<td>${r.rsrq||'-'}<td>${r.modem_seen||'-'}`+
       `<td class="${r.decoded?'green':'grey'}">${tech!=='LTE'?'':r.decoded?'decoded':'-'}<td>${r.sdr_seen||'-'}`+
-      `<td><button class=df title="${tech==='GSM'?'frequency-only DF on this 200 kHz channel':'one-tower DF (PCI-gated)'}" onclick="dfcell(${r.chan},${r.id},'${(r.operator||'').replace(/'/g,'')}',${cid!=null?JSON.stringify(String(cid)).replace(/"/g,"'"):'null'},'${tech}')">DF</button></tr>`}
+      `<td><button class=df title="${tech==='GSM'?'one-tower DF (BSIC-gated)':'one-tower DF (PCI-gated)'}" onclick="dfcell(${r.chan},${r.id},'${(r.operator||'').replace(/'/g,'')}',${cid!=null?JSON.stringify(String(cid)).replace(/"/g,"'"):'null'},'${tech}')">DF</button></tr>`}
  document.getElementById('cells').innerHTML=c||'<tr><td colspan=11 class=grey>no cells yet - start a modem scan (2G, 4G or 5G)</td></tr>';
  // when there is nothing live to point at, collapse this card to a single line instead of a big empty/stale table
  let slim=!s.cells.length&&!s.modem_on;

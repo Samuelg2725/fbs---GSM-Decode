@@ -1089,6 +1089,388 @@ def nr_gated_selftest():
     return 0 if ok else 1
 
 
+# ------------------------------------------------------- BSIC-gated 2G GSM DF (bearing to ONE BTS) ------
+GSM_SPS = 4
+GSM_RS = 1625000.0 / 6                           # 270.833 ksym/s
+GSM_FS = GSM_RS * GSM_SPS                        # 1.0833 Msps: exactly 4 samples a symbol
+GSM_FRAME = 1250 * GSM_SPS                       # one TDMA frame (8 timeslots x 156.25 symbols) in samples
+# SCH extended training sequence (TS 45.002 5.2.5): the same 64 bits in every GSM cell's sync burst
+GSM_ETS = np.array([1, 0, 1, 1, 1, 0, 0, 1, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1,
+                    0, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 1, 1])
+GSM_SCH_THR = 0.55                               # training-sequence match (0..1) needed to try a burst
+
+
+def gsm_mod(bits, sps=GSM_SPS, bt=0.3):
+    """GMSK modulator (TS 45.004, with its differential encoding): bits -> complex baseband. Symbol k occupies
+    samples [8 + sps*k, 8 + sps*(k+1)) of the output. Used for the training-sequence template and the self-test."""
+    b = np.asarray(bits, int)
+    dh = b ^ np.concatenate([[1], b[:-1]])
+    a = 1 - 2 * dh
+    nrz = np.repeat(a, sps).astype(float)
+    t = np.arange(-2 * sps, 2 * sps + 1) / float(sps)
+    sig = math.sqrt(math.log(2)) / (2 * math.pi * bt)
+    g = np.exp(-t ** 2 / (2 * sig ** 2))
+    g /= g.sum()
+    f = np.convolve(nrz, g)
+    return np.exp(1j * np.cumsum(f) * (math.pi / 2) / sps)
+
+
+def _gsm_crc10(u):
+    """SCH parity (TS 45.003 4.7): g(D) = D^10+D^8+D^6+D^5+D^4+D^2+1, remainder inverted -> 10 bits."""
+    reg = list(u) + [0] * 10
+    gp = [1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1]           # D^10 .. D^0
+    for i in range(len(u)):
+        if reg[i]:
+            for j in range(11):
+                reg[i + j] ^= gp[j]
+    return [1 - r for r in reg[-10:]]
+
+
+def _gsm_conv(u):
+    """Rate-1/2 K=5 code: G0 = 1+D^3+D^4, G1 = 1+D+D^3+D^4."""
+    s = [0, 0, 0, 0]
+    out = []
+    for b in u:
+        out += [b ^ s[2] ^ s[3], b ^ s[0] ^ s[2] ^ s[3]]
+        s = [b] + s[:3]
+    return out
+
+
+def _gsm_viterbi(soft):
+    """Soft Viterbi for the code above. soft: +1 ~ bit 0, -1 ~ bit 1, len 78 -> 39 decoded bits (25 + 10 + 4 tail)."""
+    n = len(soft) // 2
+    INF = 1e18
+    metric = [0.0] + [INF] * 15
+    paths = [[] for _ in range(16)]
+    for k in range(n):
+        r0, r1 = soft[2 * k], soft[2 * k + 1]
+        nm = [INF] * 16
+        np_ = [None] * 16
+        for st in range(16):
+            if metric[st] >= INF:
+                continue
+            s = [(st >> i) & 1 for i in range(4)]
+            for b in (0, 1):
+                c0 = b ^ s[2] ^ s[3]
+                c1 = b ^ s[0] ^ s[2] ^ s[3]
+                m = metric[st] - (r0 * (1 - 2 * c0) + r1 * (1 - 2 * c1))
+                ns = (b | (s[0] << 1) | (s[1] << 2) | (s[2] << 3))
+                if m < nm[ns]:
+                    nm[ns] = m
+                    np_[ns] = paths[st] + [b]
+        metric, paths = nm, [p if p is not None else [] for p in np_]
+    return paths[0] if metric[0] < INF else paths[int(np.argmin(metric))]
+
+
+def gsm_sch_bits(bsic, rfn=0):
+    """The 148 bits of an SCH burst for this BSIC (self-test): tail, 39 coded, ETS, 39 coded, tail."""
+    u = [(bsic >> k) & 1 for k in range(6)]
+    u = [0, 0] + u + [(rfn >> k) & 1 for k in range(17)]
+    u = u[:25]
+    c = _gsm_conv(u + _gsm_crc10(u) + [0, 0, 0, 0])
+    return [0, 0, 0] + c[:39] + list(GSM_ETS) + c[39:] + [0, 0, 0]
+
+
+def _rev6(v):
+    return int("{:06b}".format(v)[::-1], 2)
+
+
+_GSM_TPL = {}
+
+
+def _gsm_ets_template():
+    if "ets" not in _GSM_TPL:
+        w = gsm_mod(GSM_ETS)
+        _GSM_TPL["ets"] = w[8:8 + 64 * GSM_SPS]
+    return _GSM_TPL["ets"]
+
+
+def _gsm_decode_sch(x, s):
+    """Coherent GMSK detection of the SCH burst starting at sample s (Laurent: symbol k ~ h j^k b_k, the channel h
+    fitted on the training sequence) -> (bsic, ok) or None."""
+    best = None
+    b_ets = 1 - 2 * GSM_ETS
+    for c in range(-3, 4):
+        for rot in (1j, -1j):
+            idx = s + GSM_SPS * np.arange(148) + 2 + c + 8 - 8
+            if idx[0] < 0 or idx[-1] >= len(x):
+                continue
+            r = x[idx] * rot ** (-np.arange(148))
+            h = np.vdot(b_ets, r[42:106]) / 64.0
+            fit = abs(h)
+            if best is None or fit > best[0]:
+                best = (fit, r, h)
+    if best is None or best[0] == 0:
+        return None
+    _, r, h = best
+    soft = np.real(r * np.conj(h)) / (abs(h) ** 2)
+    if np.mean(np.sign(soft[42:106]) == np.sign(1 - 2 * GSM_ETS)) < 0.8:
+        return None
+    coded = np.concatenate([soft[3:42], soft[106:145]])
+    u = _gsm_viterbi(list(np.clip(coded, -2, 2)))
+    data, par = u[:25], u[25:35]
+    crc = _gsm_crc10(data)
+    if par != crc and par != crc[::-1]:
+        return None
+    return sum(data[k + 2] << k for k in range(6))
+
+
+def _gsm_bursts(x1, x2, bsic, spacing, lam, cal_phase, thr=GSM_SCH_THR):
+    """Every SCH burst (and the FCCH burst one frame before it) of THIS BSIC in a two-antenna capture, with its own
+    bearing. Bursts of other BSICs (another BTS on the same ARFCN) are listed in `others` and never used."""
+    tpl = _gsm_ets_template()
+    nt = len(tpl)
+    xs = [_channel_only(x, GSM_FS, 110e3) for x in (x1, x2)]
+    n = len(xs[0])
+    T = np.conj(np.fft.fft(tpl, n))
+    corr = np.zeros(n)
+    energy = np.zeros(n)
+    for x in xs:
+        corr += np.abs(np.fft.ifft(np.fft.fft(x) * T)) ** 2
+        e = np.abs(x) ** 2
+        cs = np.concatenate([[0], np.cumsum(np.concatenate([e, e[:nt]]))])
+        energy += cs[nt:nt + n] - cs[:n]
+    rho = corr / (energy * float(np.vdot(tpl, tpl).real) + 1e-30)
+    cand = np.nonzero(rho > thr)[0]
+    order = cand[np.argsort(rho[cand])[::-1]]
+    peaks = []
+    for i in order:
+        if all(abs(int(i) - j) > 100 * GSM_SPS for j in peaks):     # bursts are >= one timeslot (156 sym) apart
+            peaks.append(int(i))
+    out, others = [], {}
+    for p in sorted(peaks):
+        s = p - 42 * GSM_SPS                          # burst start: the training sequence is bits 42..105
+        if s < 0 or s + 148 * GSM_SPS > n:
+            continue
+        got = None
+        for x in (xs[0] + xs[1], xs[0], xs[1]):
+            got = _gsm_decode_sch(x, s)
+            if got is not None:
+                break
+        if got is None:
+            continue
+        if got != bsic and _rev6(got) != bsic:
+            others[got] = others.get(got, 0) + 1
+            continue
+        for kind, st in (("SCH", s), ("FCCH", s - GSM_FRAME)):
+            if st < 0:
+                continue
+            a, b = xs[0][st:st + 148 * GSM_SPS], xs[1][st:st + 148 * GSM_SPS]
+            if kind == "FCCH":
+                # the frequency-correction burst is a pure tone 67.7 kHz above the carrier: check it is there
+                # (either sign: a radio with I/Q swapped sees it below the carrier)
+                tone = np.exp(2j * np.pi * (GSM_RS / 4) * np.arange(len(a)) / GSM_FS)
+                ab = a + b
+                den = np.linalg.norm(ab) * np.sqrt(len(a)) + 1e-30
+                if max(abs(np.vdot(tone, ab)), abs(np.vdot(np.conj(tone), ab))) / den < 0.6:
+                    continue
+            cross = complex(np.vdot(a, b))
+            p1, p2 = float(np.vdot(a, a).real), float(np.vdot(b, b).real)
+            dphi = math.atan2(cross.imag, cross.real) - cal_phase
+            dphi = (dphi + math.pi) % (2 * math.pi) - math.pi
+            br = math.degrees(math.asin(max(-1.0, min(1.0, dphi * lam / (2 * math.pi * spacing)))))
+            out.append({"t": st, "kind": kind, "bearing": br, "dphi": dphi, "cross": cross, "p1": p1, "p2": p2,
+                        "coh": abs(cross) / ((p1 * p2) ** 0.5 + 1e-30),
+                        "snr": 10 * math.log10(max(rho[p] / max(1e-3, 1 - rho[p]), 1e-3))})
+    out.sort(key=lambda d: d["t"])
+    _gsm_instances(out)
+    return out, others
+
+
+def _gsm_instances(bursts):
+    """Same BSIC at two different frame timings = two transmitters claiming to be this cell (a possible fake BTS).
+    The strongest timing is the cell; another one is named sync#2."""
+    sch = [b for b in bursts if b["kind"] == "SCH"]
+    if not sch:
+        return
+    groups = []
+    for b in sch:
+        ph = b["t"] % GSM_FRAME
+        for g in groups:
+            if min(abs(ph - g[0]), GSM_FRAME - abs(ph - g[0])) < 3 * GSM_SPS:
+                g[1].append(b)
+                break
+        else:
+            groups.append([ph, [b]])
+    groups.sort(key=lambda g: -sum(x["p1"] + x["p2"] for x in g[1]))
+    for k, g in enumerate(groups):
+        for b in bursts:
+            ph = b["t"] % GSM_FRAME
+            if min(abs(ph - g[0]), GSM_FRAME - abs(ph - g[0])) < 3 * GSM_SPS:
+                b["inst"] = k + 1
+
+
+def _write_gsm_bursts(fh, arfcn, bsic, bursts, t_first):
+    if fh is None or t_first is None:
+        return
+    now = time.time()
+    lines = []
+    for b in bursts:
+        t_b = t_first + b["t"] / GSM_FS
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t_b)) + ".%06d" % int((t_b % 1) * 1e6)
+        tag = "" if b.get("inst", 1) == 1 else " sync#%d" % b["inst"]
+        lines.append("%s,gsm:%d:%d,GSM,%d,%s,%s%s,,%.0f,546,%.1f,%.2f,%.2f,%.4f,%.0f,capture\n" % (
+            stamp, arfcn, bsic, arfcn, b["kind"], b["kind"], tag, (t_b % 1) * 1e6, b["snr"], b["bearing"],
+            b["coh"], b["dphi"], (now - t_b) * 1e3))
+    fh.write("".join(lines))
+    fh.flush()
+
+
+def run_gsm_gated(args):
+    """BSIC-gated 2G DF: a bearing to ONE BTS (by BSIC) on its BCCH ARFCN, from its own sync (SCH) and frequency
+    correction (FCCH) bursts only - and two BTSs with the same BSIC at different timings flagged."""
+    freq_mhz = gsm_arfcn_to_mhz(args.arfcn)
+    freq_hz = freq_mhz * 1e6
+    lam = C_LIGHT / freq_hz
+    bsic = args.bsic
+    _apply_cal(args, "gsm:%d" % args.arfcn)
+    if args.spacing > lam / 2 * 1.02:
+        C.warn("antenna spacing %.0f mm is more than half a wavelength (%.0f mm) at %.0f MHz - bearings will be "
+               "ambiguous. Move the antennas closer." % (args.spacing * 1000, lam / 2 * 1000, freq_mhz))
+    label = "GSM ARFCN %d BSIC %d" % (args.arfcn, bsic)
+    C.info("BSIC-gated 2G DF: bearing to %s (%.1f MHz) from its own SCH + FCCH bursts only. Ctrl-C to stop."
+           % (label, freq_mhz))
+    try:
+        L.RADIO[0] = L.LibRadio(True)
+    except Exception as e:                           # noqa: BLE001
+        C.warn("keeping the radio open failed (%s) - using bladeRF-cli (slower)" % e)
+        L.RADIO[0] = None
+    csv = None
+    if args.csv:
+        path = os.path.expanduser(args.csv)
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        new = not os.path.exists(path)
+        csv = open(path, "a")
+        if new:
+            csv.write("utc,target,mhz,bearing_deg,confidence,dphi_rad\n")
+    bursts_fh = _cell_bursts_writer(args)
+    from collections import deque
+    hist = deque(maxlen=max(1, args.average))
+    secs = max(args.secs, 0.25)                      # SCH comes 5 times a 235 ms multiframe: catch at least 4
+    timing = getattr(args, "timing", False)
+    stats = {"t0": time.time(), "readings": 0, "acquired": 0, "notseen": 0, "clone": 0,
+             "conf": [], "jitter": [], "last_beat": time.time()}
+    try:
+        while True:
+            t_cap = time.perf_counter()
+            raw = L.capture_raw(freq_hz, GSM_FS, secs, args.gain, True, args.gain)
+            t_cap = time.perf_counter() - t_cap
+            t_first = L.CAPTURE_T[0]
+            if raw is None:
+                time.sleep(0.2)
+                continue
+            x1 = L._to_iq(raw, 0).astype(np.complex128)
+            x2 = L._to_iq(raw, 2).astype(np.complex128)
+            stats["readings"] += 1
+            t_bear = time.perf_counter()
+            bs, others = _gsm_bursts(x1, x2, bsic, args.spacing, lam, args.cal_phase)
+            C.clear_status()
+            main = [b for b in bs if b.get("inst", 1) == 1]
+            if not main:
+                stats["notseen"] += 1
+                hist.clear()
+                seen = ", ".join("BSIC %d" % k for k in sorted(others)) or "no sync burst decoded"
+                C.status("  %s  %s: not seen (on this ARFCN: %s)" % (C.now_stamp(), label, seen))
+            else:
+                stats["acquired"] = max(stats["acquired"], 1)
+                hist.append((sum(b["cross"] for b in main), sum(b["p1"] for b in main), sum(b["p2"] for b in main)))
+                sc = sum(h[0] for h in hist)
+                s1 = sum(h[1] for h in hist)
+                s2 = sum(h[2] for h in hist)
+                mags = sum(abs(h[0]) for h in hist) + 1e-30
+                dphi = math.atan2(sc.imag, sc.real) - args.cal_phase
+                dphi = (dphi + math.pi) % (2 * math.pi) - math.pi
+                br = math.degrees(math.asin(max(-1.0, min(1.0, dphi * lam / (2 * math.pi * args.spacing)))))
+                coh = abs(sc) / ((s1 * s2) ** 0.5 + 1e-30)
+                jit = math.degrees((max(0.0, -2.0 * math.log(max(abs(sc) / mags, 1e-6)))) ** 0.5)
+                col = "green" if coh > 0.6 else ("yellow" if coh > 0.3 else "grey")
+                nsch = sum(1 for b in main if b["kind"] == "SCH")
+                print("  %s  %s  bearing %s %s  confidence %.2f  [%d SCH + %d FCCH bursts]%s"
+                      % (C.now_stamp(), label, C.c("%+5.1f deg" % br, col + "+bold"), _dial(br), coh, nsch,
+                         len(main) - nsch, ("  avg %d, jitter +-%.0f deg" % (len(hist), jit)) if len(hist) > 1
+                         else ""), flush=True)
+                if csv:
+                    csv.write("%s,%s,%.3f,%.2f,%.3f,%.4f\n" % (C.utc_iso(), label, freq_mhz, br, coh, dphi))
+                    csv.flush()
+                if any(b.get("inst", 1) > 1 for b in bs):
+                    stats["clone"] += 1
+                    C.warn("  BSIC %d heard at TWO different frame timings on ARFCN %d - two transmitters claiming "
+                           "to be this cell (possible fake BTS)" % (bsic, args.arfcn))
+                stats["conf"].append(coh)
+                if len(hist) > 1:
+                    stats["jitter"].append(jit)
+            try:
+                _write_gsm_bursts(bursts_fh, args.arfcn, bsic, bs, t_first)
+            except Exception as e:                   # noqa: BLE001
+                C.warn("  could not write the per-burst rows: %s" % e)
+            if timing:
+                t_bear = time.perf_counter() - t_bear
+                C.info("  timing: capture %.0f ms + acquire 0 ms + bearing %.0f ms = %.0f ms/reading "
+                       "(chunk %.0f ms at %.2f Msps)" % (t_cap * 1e3, t_bear * 1e3, (t_cap + t_bear) * 1e3,
+                                                        secs * 1e3, GSM_FS / 1e6))
+            if time.time() - stats["last_beat"] >= 60:
+                stats["last_beat"] = time.time()
+                _print_stats(stats, heartbeat=True)
+    except KeyboardInterrupt:
+        C.clear_status()
+        print("")
+        _print_stats(stats)
+    finally:
+        C.ignore_ctrl_c()
+        if bursts_fh is not None:
+            bursts_fh.close()
+        if L.RADIO[0] is not None:
+            try:
+                L.RADIO[0].close()
+            except Exception:
+                pass
+            L.RADIO[0] = None
+        if csv:
+            csv.close()
+    return 0
+
+
+def gsm_gated_selftest():
+    """Two BTSs on one ARFCN (BSIC 52 and BSIC 18) at different bearings and timings, noisy, with a frequency
+    error: the gate must decode both BSICs, use only BSIC 52's SCH + FCCH bursts and give its bearing."""
+    rng = np.random.default_rng(3)
+    freq = 935.2e6
+    lam = C_LIGHT / freq
+    sp = 0.15
+    n = int(GSM_FS * 0.25)
+    x1 = (rng.standard_normal(n) + 1j * rng.standard_normal(n)) * 0.15
+    x2 = (rng.standard_normal(n) + 1j * rng.standard_normal(n)) * 0.15
+    truth = {52: 30.0, 18: -45.0}
+    for bsic, off, amp in ((52, 700, 1.0), (18, 700 + 3 * 625, 0.9)):
+        dphi = 2 * math.pi * sp * math.sin(math.radians(truth[bsic])) / lam
+        fn = 0
+        while True:
+            # 51-multiframe: FCCH in frames 0,10,20,30,40 and SCH in the frame after each
+            for f0 in (0, 10, 20, 30, 40):
+                for kind, fr in (("F", f0), ("S", f0 + 1)):
+                    pos = off + (fn + fr) * GSM_FRAME
+                    bits = [0] * 148 if kind == "F" else gsm_sch_bits(bsic, rfn=fn // 51)
+                    w = gsm_mod(bits)[8:8 + 148 * GSM_SPS] * amp * np.exp(2j * np.pi * rng.random())
+                    if pos + len(w) < n:
+                        cfo = np.exp(2j * np.pi * 800 * (pos + np.arange(len(w))) / GSM_FS)
+                        x1[pos:pos + len(w)] += w * cfo
+                        x2[pos:pos + len(w)] += w * cfo * np.exp(1j * dphi)
+            fn += 51
+            if off + fn * GSM_FRAME > n:
+                break
+    bs, others = _gsm_bursts(x1, x2, 52, sp, lam, 0.0)
+    sc = sum(b["cross"] for b in bs) if bs else 0
+    br = math.degrees(math.asin(max(-1, min(1, math.atan2(sc.imag, sc.real) * lam / (2 * math.pi * sp))))) \
+        if bs else float("nan")
+    nsch = sum(1 for b in bs if b["kind"] == "SCH")
+    nf = len(bs) - nsch
+    ok = nsch >= 4 and nf >= 3 and abs(br - truth[52]) < 3 and 18 in others
+    print("  ARFCN 13: BSIC 52 -> %d SCH + %d FCCH bursts, bearing %+.1f deg (true %+.0f); other BSICs on the "
+          "channel ignored: %s  %s" % (nsch, nf, br, truth[52], dict(others), "ok" if ok else "FAIL"))
+    print("\n2G BSIC-gated self-test %s" % ("passed" if ok else "FAILED"))
+    return 0 if ok else 1
+
+
 def cell_gated_selftest():
     """Two towers on the SAME EARFCN and SAME PCI (a clone) at different timings and bearings. The gate must
     report two instances at the two angles - the fake-cell giveaway."""
@@ -1896,6 +2278,8 @@ def main():
     ap.add_argument("--gscn", type=int, default=None, help="5G NR cell by GSCN (alternative to --nr-arfcn)")
     ap.add_argument("--pci", type=int, default=None, help="with --earfcn: gate the bearing to ONLY this LTE cell "
                     "(by PCI), separating towers that share the frequency and flagging a cloned PCI")
+    ap.add_argument("--bsic", type=int, default=None, help="with --arfcn: gate the bearing to ONLY this 2G cell "
+                    "(its own SCH/FCCH sync bursts, BSIC checked)")
     ap.add_argument("--mac", default=None, help="Wi-Fi device MAC. With --channel: gate the bearing to ONLY this "
                     "device's bursts. With --mhz: just a label on the bearing")
     ap.add_argument("--channel", type=int, default=None, help="Wi-Fi channel for MAC-gated DF (needs --mac)")
@@ -1970,6 +2354,8 @@ def main():
         print("")
         rc = nr_gated_selftest() or rc
         print("")
+        rc = gsm_gated_selftest() or rc
+        print("")
         return crs_bearing_selftest() or rc
     C.stop_on_first_ctrl_c()
     args._fp = None
@@ -2002,6 +2388,8 @@ def main():
         return run_cell_gated(args)
     if args.nr_arfcn is not None and args.pci is not None:
         return run_nr_gated(args)
+    if args.arfcn is not None and args.bsic is not None:
+        return run_gsm_gated(args)
     return run(args)
 
 
