@@ -715,12 +715,12 @@ def merged_cells(field, since=None):
                      "cell_id": m["cell_id"], "rsrp": m["level"], "rsrq": m["rsrq"],
                      "decoded": bool(row), "modem_seen": m.get("seen", ""),
                      "sdr_seen": su[11:19] if len(su) >= 19 and su[10] == "T" else ""})
-    # 2G scan loops ~12 s, the 5G sweep ~40 s (UK bands) - keep a few passes' worth of each
+    # 2G scan loops ~12 s; a 5G sweep takes 37-120 s - keep a few passes' worth of each
     for g in DB.modem_gsm_cells(os.path.join(field, "modem_cells.csv"), fresh_s=45):
         rows.append({"tech": "GSM", "chan": g["arfcn"], "id": g["bsic"], "operator": DB.operator_of(g["plmn"]),
                      "cell_id": g["cell_id"], "rsrp": g["level"], "rsrq": "", "decoded": False,
                      "modem_seen": g["seen"], "sdr_seen": ""})
-    for n in DB.modem_nr_cells(os.path.join(field, "modem5g_cells.csv"), fresh_s=150):
+    for n in DB.modem_nr_cells(os.path.join(field, "modem5g_cells.csv"), fresh_s=300):
         rows.append({"tech": "NR", "chan": n["arfcn"], "id": n["pci"], "operator": n["operator"],
                      "band": n["band"], "cell_id": n["cell_id"], "rsrp": n["rsrp"], "rsrq": n["rsrq"],
                      "decoded": False, "modem_seen": n["seen"], "sdr_seen": ""})

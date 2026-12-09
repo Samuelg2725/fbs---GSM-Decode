@@ -108,12 +108,48 @@ def parse(text):
     return sorted(cells.values(), key=lambda c: (c["rat"] != "NR", -(c["rsrp"] if c["rsrp"] is not None else -999)))
 
 
-def find_port(given):
-    """The Quectel's AT port: the first serial port whose ATI says Quectel (or RG255)."""
+def usb_vendor(port):
+    """USB vendor ID (e.g. '2c7c' = Quectel) of a serial port, from sysfs; None if unknown."""
+    try:
+        d = os.path.realpath("/sys/class/tty/%s/device" % os.path.basename(port))
+    except OSError:
+        return None
+    for _ in range(6):
+        f = os.path.join(d, "idVendor")
+        if os.path.exists(f):
+            try:
+                return open(f).read().strip().lower()
+            except OSError:
+                return None
+        d = os.path.dirname(d)
+    return None
+
+
+def find_port(given, wait_s=180):
+    """The Quectel's AT port. A modem still finishing a sweep from a scan that was just stopped answers nothing
+    for up to ~2 min, so if a Quectel is plugged in (USB vendor 2c7c) but silent, keep asking until it answers."""
+    t0 = time.time()
+    while True:
+        p = _find_port_once(given)
+        if p:
+            C.clear_status()
+            return p
+        ports = sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*"))
+        if not any(usb_vendor(q) == "2c7c" for q in ports) or time.time() - t0 > wait_s:
+            C.clear_status()
+            return None
+        C.status("  Quectel is plugged in but busy (probably finishing the last sweep) - waiting %.0f s..."
+                 % (time.time() - t0))
+        time.sleep(3)
+
+
+def _find_port_once(given):
     if given:
         claim(given)
         return given
-    for p in sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*"), key=lambda p: (len(p), p)):
+    ports = sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*"), key=lambda p: (len(p), p))
+    quectel = [p for p in ports if usb_vendor(p) == "2c7c"]
+    for p in (quectel or ports):                     # only the Quectel's own ports when sysfs can tell us
         if not claim(p):
             continue                                 # a modem another scan is using: do not talk to it
         found = False
@@ -258,7 +294,17 @@ def main():
                 command(fd, "ATE0", 2)
                 t0 = time.time()
                 C.status("  pass %d: modem sweeping (usually 30 s - 2 min)..." % npass)
-                text = command(fd, cmd, args.timeout)
+                try:
+                    text = command(fd, cmd, args.timeout)
+                except KeyboardInterrupt:
+                    # stopped mid-sweep: a character sent to a running Quectel command aborts it, so the modem
+                    # is free straight away for the next start instead of sweeping on for up to 2 minutes
+                    try:
+                        os.write(fd, b"AT\r")
+                        command(fd, "AT", 1.5)
+                    except Exception:            # noqa: BLE001
+                        pass
+                    raise
                 secs = time.time() - t0
             finally:
                 os.close(fd)
