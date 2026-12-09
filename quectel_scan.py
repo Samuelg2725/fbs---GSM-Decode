@@ -125,28 +125,67 @@ def usb_vendor(port):
     return None
 
 
-def find_port(given, wait_s=180):
+def usb_reset_quectel():
+    """Unplug-and-replug the Quectel in software: de-authorise then re-authorise its USB device (vendor 2c7c) in
+    sysfs. Needs root (the dashboard runs as root). Returns how many devices were reset."""
+    n = 0
+    for d in glob.glob("/sys/bus/usb/devices/*"):
+        try:
+            if open(os.path.join(d, "idVendor")).read().strip().lower() != "2c7c":
+                continue
+            auth = os.path.join(d, "authorized")
+            with open(auth, "w") as f:
+                f.write("0")
+            time.sleep(2)
+            with open(auth, "w") as f:
+                f.write("1")
+            n += 1
+        except OSError as e:
+            C.warn("could not reset the Quectel's USB (%s) - run as root, or unplug and replug it" % e)
+    return n
+
+
+def find_port(given, wait_s=180, reset_after_s=100):
     """The Quectel's AT port. A modem still finishing a sweep from a scan that was just stopped answers nothing
-    for up to ~2 min, so if a Quectel is plugged in (USB vendor 2c7c) but silent, keep asking until it answers."""
+    for up to ~2 min, so if a Quectel is plugged in (USB vendor 2c7c) but silent, keep asking until it answers.
+    If it is still silent after `reset_after_s` it has hung: reset its USB once (like unplugging it) and wait for
+    it to come back."""
     t0 = time.time()
+    reset_at = None
     while True:
         p = _find_port_once(given)
         if p:
             C.clear_status()
+            if reset_at:
+                C.info("the Quectel answered again after a USB reset")
             return p
         ports = sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*"))
-        if not any(usb_vendor(q) == "2c7c" for q in ports) or time.time() - t0 > wait_s:
+        qports = [q for q in ports if usb_vendor(q) == "2c7c"]
+        coming_back = reset_at is not None and time.time() - reset_at < 60
+        if (not qports and not coming_back) or time.time() - t0 > wait_s + (90 if reset_at else 0):
             C.clear_status()
+            if reset_at:
+                C.warn("the Quectel did not come back after a USB reset - unplug and replug it (or power-cycle "
+                       "the EBD070)")
             return None
-        users = port_users([q for q in ports if usb_vendor(q) == "2c7c"])
+        users = port_users(qports)
         if users:
             C.clear_status()
             C.warn("the Quectel is in use by another program: %s\n  stop it first (e.g. sudo kill %s), then start "
                    "this again" % ("; ".join("%s (pid %s) on %s" % u for u in users),
                                    " ".join(sorted({str(u[1]) for u in users}))))
             return None
-        C.status("  Quectel is plugged in but busy (probably finishing the last sweep) - waiting %.0f s..."
-                 % (time.time() - t0))
+        if reset_at is None and qports and time.time() - t0 > reset_after_s:
+            C.clear_status()
+            C.warn("the Quectel has not answered for %.0f s - it looks hung, resetting its USB (like unplugging it)"
+                   % (time.time() - t0))
+            if usb_reset_quectel():
+                reset_at = time.time()
+                time.sleep(5)
+                continue
+            reset_at = time.time()            # could not reset: do not try again, just wait out the rest
+        C.status("  Quectel is plugged in but busy (probably finishing the last sweep) - waiting %.0f s%s..."
+                 % (time.time() - t0, " (after a USB reset)" if reset_at else ""))
         time.sleep(3)
 
 

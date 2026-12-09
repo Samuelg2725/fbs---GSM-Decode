@@ -1283,61 +1283,91 @@ def _gsm_bursts(x1, x2, bsic, spacing, lam, cal_phase, thr=GSM_SCH_THR):
     # on a weak cell it drags the bearing towards 0 deg: remove each antenna's mean first
     xs = [_channel_only(x - np.mean(x), GSM_FS, 110e3) for x in (x1, x2)]
     n = len(xs[0])
-    cfo = _gsm_cfo(xs[0] + xs[1])
-    if cfo:
-        rot = np.exp(-2j * np.pi * cfo * np.arange(n) / GSM_FS)   # same rotation on both: the bearing is unchanged
-        xs = [x * rot for x in xs]
-    _GSM_TPL["cfo"] = cfo
-    T = np.conj(np.fft.fft(tpl, n))
-    corr = np.zeros(n)
-    energy = np.zeros(n)
-    for x in xs:
-        corr += np.abs(np.fft.ifft(np.fft.fft(x) * T)) ** 2
-        e = np.abs(x) ** 2
-        cs = np.concatenate([[0], np.cumsum(np.concatenate([e, e[:nt]]))])
-        energy += cs[nt:nt + n] - cs[:n]
-    rho = corr / (energy * float(np.vdot(tpl, tpl).real) + 1e-30)
-    cand = np.nonzero(rho > thr)[0]
-    order = cand[np.argsort(rho[cand])[::-1]]
-    peaks = []
-    for i in order:
-        if all(abs(int(i) - j) > 100 * GSM_SPS for j in peaks):     # bursts are >= one timeslot (156 sym) apart
-            peaks.append(int(i))
-    out, others = [], {}
-    for p in sorted(peaks):
-        s = p - 42 * GSM_SPS                          # burst start: the training sequence is bits 42..105
-        if s < 0 or s + 148 * GSM_SPS > n:
-            continue
-        got = None
-        for x in (xs[0] + xs[1], xs[0], xs[1]):
-            got = _gsm_decode_sch(x, s)
-            if got is not None:
-                break
-        if got is None:
-            continue
-        if got != bsic and _rev6(got) != bsic:
-            others[got] = others.get(got, 0) + 1
-            continue
-        for kind, st in (("SCH", s), ("FCCH", s - GSM_FRAME)):
-            if st < 0:
+    xs0 = xs
+    fcch_cfo = _gsm_cfo(xs[0] + xs[1])
+
+    def search(cfo):
+        xs = xs0
+        if cfo:
+            rot = np.exp(-2j * np.pi * cfo * np.arange(n) / GSM_FS)   # same rotation on both: the bearing is unchanged
+            xs = [x * rot for x in xs]
+        T = np.conj(np.fft.fft(tpl, n))
+        corr = np.zeros(n)
+        energy = np.zeros(n)
+        for x in xs:
+            corr += np.abs(np.fft.ifft(np.fft.fft(x) * T)) ** 2
+            e = np.abs(x) ** 2
+            cs = np.concatenate([[0], np.cumsum(np.concatenate([e, e[:nt]]))])
+            energy += cs[nt:nt + n] - cs[:n]
+        rho = corr / (energy * float(np.vdot(tpl, tpl).real) + 1e-30)
+        cand = np.nonzero(rho > thr)[0]
+        order = cand[np.argsort(rho[cand])[::-1]]
+        peaks = []
+        for i in order:
+            if all(abs(int(i) - j) > 100 * GSM_SPS for j in peaks):     # bursts are >= one timeslot (156 sym) apart
+                peaks.append(int(i))
+        out, others = [], {}
+        for p in sorted(peaks):
+            s = p - 42 * GSM_SPS                          # burst start: the training sequence is bits 42..105
+            if s < 0 or s + 148 * GSM_SPS > n:
                 continue
-            a, b = xs[0][st:st + 148 * GSM_SPS], xs[1][st:st + 148 * GSM_SPS]
-            if kind == "FCCH":
-                # the frequency-correction burst is a pure tone 67.7 kHz above the carrier: check it is there
-                # (either sign: a radio with I/Q swapped sees it below the carrier)
-                tone = np.exp(2j * np.pi * (GSM_RS / 4) * np.arange(len(a)) / GSM_FS)
-                ab = a + b
-                den = np.linalg.norm(ab) * np.sqrt(len(a)) + 1e-30
-                if max(abs(np.vdot(tone, ab)), abs(np.vdot(np.conj(tone), ab))) / den < 0.6:
+            got = None
+            for x in (xs[0] + xs[1], xs[0], xs[1]):
+                got = _gsm_decode_sch(x, s)
+                if got is not None:
+                    break
+            if got is None:
+                continue
+            if got != bsic and _rev6(got) != bsic:
+                others[got] = others.get(got, 0) + 1
+                continue
+            for kind, st in (("SCH", s), ("FCCH", s - GSM_FRAME)):
+                if st < 0:
                     continue
-            cross = complex(np.vdot(a, b))
-            p1, p2 = float(np.vdot(a, a).real), float(np.vdot(b, b).real)
-            dphi = math.atan2(cross.imag, cross.real) - cal_phase
-            dphi = (dphi + math.pi) % (2 * math.pi) - math.pi
-            br = math.degrees(math.asin(max(-1.0, min(1.0, dphi * lam / (2 * math.pi * spacing)))))
-            out.append({"t": st, "kind": kind, "bearing": br, "dphi": dphi, "cross": cross, "p1": p1, "p2": p2,
-                        "coh": abs(cross) / ((p1 * p2) ** 0.5 + 1e-30),
-                        "snr": 10 * math.log10(max(rho[p] / max(1e-3, 1 - rho[p]), 1e-3))})
+                a, b = xs[0][st:st + 148 * GSM_SPS], xs[1][st:st + 148 * GSM_SPS]
+                if kind == "FCCH":
+                    # the frequency-correction burst is a pure tone 67.7 kHz above the carrier: check it is there
+                    # (either sign: a radio with I/Q swapped sees it below the carrier)
+                    tone = np.exp(2j * np.pi * (GSM_RS / 4) * np.arange(len(a)) / GSM_FS)
+                    ab = a + b
+                    den = np.linalg.norm(ab) * np.sqrt(len(a)) + 1e-30
+                    if max(abs(np.vdot(tone, ab)), abs(np.vdot(np.conj(tone), ab))) / den < 0.6:
+                        continue
+                cross = complex(np.vdot(a, b))
+                p1, p2 = float(np.vdot(a, a).real), float(np.vdot(b, b).real)
+                dphi = math.atan2(cross.imag, cross.real) - cal_phase
+                dphi = (dphi + math.pi) % (2 * math.pi) - math.pi
+                br = math.degrees(math.asin(max(-1.0, min(1.0, dphi * lam / (2 * math.pi * spacing)))))
+                out.append({"t": st, "kind": kind, "bearing": br, "dphi": dphi, "cross": cross, "p1": p1, "p2": p2,
+                            "coh": abs(cross) / ((p1 * p2) ** 0.5 + 1e-30),
+                            "snr": 10 * math.log10(max(rho[p] / max(1e-3, 1 - rho[p]), 1e-3))})
+        return out, others
+
+    # first try the frequency error measured from the FCCH tones; if no burst of THIS cell decodes (weak cell whose
+    # FCCH was not picked up, or a bigger clock error), search the frequency error in 1 kHz steps out to +-6 kHz
+    # (a 1-2 ppm radio clock is 2-4 kHz off at 1800 MHz) and keep the first offset that decodes this BSIC
+    # the radio's clock error hardly drifts, so the offset that worked last time is tried next, and the full
+    # search (about 4 s) only runs on the first reading and then every 4th miss in a row
+    good = _GSM_TPL.get("cfo_good")
+    tries = [fcch_cfo] + ([good] if good is not None and abs(good - fcch_cfo) > 300 else [])
+    misses = _GSM_TPL.get("misses", 0)
+    if good is None or misses % 4 == 3:
+        grid = {round(c + k * 1000.0) for c in (fcch_cfo, 0.0) for k in range(-6, 7)}
+        tries += sorted((f for f in grid if abs(f) <= 7000 and all(abs(f - t) > 300 for t in tries)),
+                        key=lambda f: abs(f - fcch_cfo))
+    seen = {}
+    for i, cfo in enumerate(tries):
+        out, others = search(cfo)
+        for k, v in others.items():
+            seen[k] = max(seen.get(k, 0), v)
+        if out:
+            break
+    _GSM_TPL["cfo"] = cfo if out else fcch_cfo
+    _GSM_TPL["misses"] = 0 if out else misses + 1
+    if out:
+        _GSM_TPL["cfo_good"] = cfo
+    _GSM_TPL["cfo_src"] = ("FCCH" if i == 0 else "search") if out else "FCCH"
+    others = seen
     out.sort(key=lambda d: d["t"])
     _gsm_instances(out)
     return out, others
@@ -1436,7 +1466,7 @@ def run_gsm_gated(args):
                 stats["notseen"] += 1
                 hist.clear()
                 seen = ", ".join("BSIC %d" % k for k in sorted(others)) or "no sync burst decoded"
-                C.status("  %s  %s: not seen (on this ARFCN: %s; freq error %+.0f Hz)"
+                C.status("  %s  %s: not seen (on this ARFCN: %s; freq error %+.0f Hz from FCCH, searched +-6 kHz)"
                          % (C.now_stamp(), label, seen, _GSM_TPL.get("cfo", 0.0)))
             else:
                 stats["acquired"] = max(stats["acquired"], 1)
@@ -1452,9 +1482,10 @@ def run_gsm_gated(args):
                 jit = math.degrees((max(0.0, -2.0 * math.log(max(abs(sc) / mags, 1e-6)))) ** 0.5)
                 col = "green" if coh > 0.6 else ("yellow" if coh > 0.3 else "grey")
                 nsch = sum(1 for b in main if b["kind"] == "SCH")
-                print("  %s  %s  bearing %s %s  confidence %.2f  [%d SCH + %d FCCH bursts, freq error %+.0f Hz]%s"
+                print("  %s  %s  bearing %s %s  confidence %.2f  [%d SCH + %d FCCH bursts, freq error %+.0f Hz%s]%s"
                       % (C.now_stamp(), label, C.c("%+5.1f deg" % br, col + "+bold"), _dial(br), coh, nsch,
                          len(main) - nsch, _GSM_TPL.get("cfo", 0.0),
+                         " by search" if _GSM_TPL.get("cfo_src") == "search" else "",
                          ("  avg %d, jitter +-%.0f deg" % (len(hist), jit)) if len(hist) > 1 else ""), flush=True)
                 if csv:
                     csv.write("%s,%s,%.3f,%.2f,%.3f,%.4f\n" % (C.utc_iso(), label, freq_mhz, br, coh, dphi))
@@ -1561,6 +1592,32 @@ def gsm_gated_selftest():
     ok = ok and ok2
     print("  ARFCN 648 (1800 MHz), radio 3.5 kHz off + LO leak: %d bursts, freq error measured %+.0f Hz, bearing "
           "%+.1f deg (true -35)  %s" % (len(bs2), _GSM_TPL.get("cfo", 0), br2, "ok" if ok2 else "FAIL"))
+    # weak 1800 MHz cell whose FCCH is not usable (only its SCH bursts get through) and a 4.2 kHz radio error:
+    # the frequency error must be found by searching, not from the FCCH
+    rng = np.random.default_rng(12)
+    z1 = (rng.standard_normal(n) + 1j * rng.standard_normal(n)) * 0.3
+    z2 = (rng.standard_normal(n) + 1j * rng.standard_normal(n)) * 0.3
+    dphi3 = 2 * math.pi * sp2 * math.sin(math.radians(20)) / lam2
+    for fn in (0, 51, 102):
+        for f0 in (0, 10, 20, 30, 40):
+            pos = 900 + (fn + f0 + 1) * GSM_FRAME
+            w = gsm_mod(gsm_sch_bits(13, rfn=fn // 51))[8:8 + 148 * GSM_SPS] * 0.5
+            if pos + len(w) < n:
+                z1[pos:pos + len(w)] += w
+                z2[pos:pos + len(w)] += w * np.exp(1j * dphi3)
+    rot = np.exp(2j * np.pi * 4200 * np.arange(n) / GSM_FS)
+    z1, z2 = z1 * rot + 0.4, z2 * rot + 0.4
+    _GSM_TPL.pop("cfo_good", None)
+    _GSM_TPL["misses"] = 0
+    bs3, _o = _gsm_bursts(z1, z2, 13, sp2, lam2, 0.0)
+    sc3 = sum(b["cross"] for b in bs3) if bs3 else 0
+    br3 = math.degrees(math.asin(max(-1, min(1, math.atan2(sc3.imag, sc3.real) * lam2 / (2 * math.pi * sp2))))) \
+        if bs3 else float("nan")
+    ok3 = len(bs3) >= 4 and abs(br3 - 20) < 4 and abs(_GSM_TPL.get("cfo", 0) - 4200) < 700
+    ok = ok and ok3
+    print("  ARFCN 650 (1800 MHz), no FCCH + radio 4.2 kHz off: %d bursts, freq error found %+.0f Hz (%s), "
+          "bearing %+.1f deg (true +20)  %s" % (len(bs3), _GSM_TPL.get("cfo", 0), _GSM_TPL.get("cfo_src"), br3,
+                                                 "ok" if ok3 else "FAIL"))
     print("\n2G BSIC-gated self-test %s" % ("passed" if ok else "FAILED"))
     return 0 if ok else 1
 
