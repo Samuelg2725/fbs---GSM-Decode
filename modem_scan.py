@@ -158,6 +158,23 @@ def release(port):
         fh.close()
 
 
+def usb_vendor(port):
+    """USB vendor ID of a serial port from sysfs ('2c7c' = Quectel, '1d12' = CALYX), None if unknown."""
+    try:
+        d = os.path.realpath("/sys/class/tty/%s/device" % os.path.basename(port))
+    except OSError:
+        return None
+    for _ in range(6):
+        f = os.path.join(d, "idVendor")
+        if os.path.exists(f):
+            try:
+                return open(f).read().strip().lower()
+            except OSError:
+                return None
+        d = os.path.dirname(d)
+    return None
+
+
 def _probe_ports(imei=None):
     """The AT port of a CALYX (ALA440 - the modem whose AT^NETSCAN this scan uses), or None. With several modems
     on the USB (a second CALYX, the Quectel 5G one) only an ALA440 is taken - the Quectel answers AT too but has
@@ -166,6 +183,8 @@ def _probe_ports(imei=None):
     ports = sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*"),
                    key=lambda p: (len(p), p))         # ttyUSB2 before ttyUSB10
     for p in ports:
+        if usb_vendor(p) == "2c7c":
+            continue                                 # the Quectel 5G modem: never touch it (the 5G scan owns it)
         if not claim(p):
             continue                                 # another scan is using this modem: leave it alone
         found = False

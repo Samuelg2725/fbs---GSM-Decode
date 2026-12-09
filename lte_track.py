@@ -388,12 +388,12 @@ class Bearings(object):
             path = os.path.expanduser(args.df_csv)
             os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
             new = not os.path.exists(path)
-            self.csv = open(path, "a")
+            self.csv = open(path, "a", buffering=1)
             if new:
                 self.csv.write("utc,target,mhz,bearing_deg,confidence,dphi_rad\n")
             bpath = os.path.join(os.path.dirname(path) or ".", "df_bursts.csv")
             new = not os.path.exists(bpath)
-            self.bfh = open(bpath, "a")
+            self.bfh = open(bpath, "a", buffering=1)
             if new:
                 self.bfh.write(D.WifiDF.BURST_HDR)
         if args.spacing > self.lam / 2 * 1.02:
@@ -532,277 +532,313 @@ def apply_result(cell, r):
     cell.status = r["status"]
 
 
+def _carrier_state(args, earfcn, mhz):
+    """Everything that belongs to one carrier while the radio hops between several."""
+    return {"earfcn": earfcn, "mhz": mhz, "cells": {}, "cycles": 0, "rate": 15.36e6, "regain": False,
+            "gain_now": args.gain, "gain_now2": args.gain, "_last_full_search": -999, "_sector_tried": {},
+            "brg": None, "brg_failed": False}
+
+
+def _swap_in(args, st):
+    args.earfcn_now, args.freq_mhz_now, args._earfcn_now = st["earfcn"], st["mhz"], st["earfcn"] or 0
+    for k in ("gain_now", "gain_now2", "_last_full_search", "_sector_tried"):
+        setattr(args, k, st[k])
+
+
+def _swap_out(args, st):
+    for k in ("gain_now", "gain_now2", "_last_full_search", "_sector_tried"):
+        st[k] = getattr(args, k)
+
+
 def track(args):
     rate = 15.36e6
     args.gain_now = args.gain
     args.gain_now2 = args.gain
-    cells, cycles, t_all = {}, 0, time.time()
+    t_all = time.time()
+    states = [_carrier_state(args, e, m) for e, m in args.carriers]
+    multi = len(states) > 1
+    hop, total = 0, 0
     writer = IQWriter(args.iq_dir, args.iq_max_gb) if args.save_iq != "none" else None
     log = CycleLog(args.log)
     fails = 0
-    regain = False
-    brg = None
-    if args.dual and not args.no_bearing:
-        try:
-            brg = Bearings(args)
-            C.info("live bearing for every cell it follows (antenna spacing %.0f mm)" % (args.spacing * 1000))
-        except Exception as e:                       # noqa: BLE001
-            C.warn("live bearings off: %s" % e)
-    C.info("Tracking EARFCN %s (%.1f MHz), %s, %.1f s recordings. IQ: %s. Ctrl-C to stop." % (
-        args.earfcn_now, args.freq_mhz_now, "both antennas" if args.dual else "RX1",
+    want_brg = args.dual and not args.no_bearing
+    if want_brg:
+        C.info("live bearing for every cell it follows (antenna spacing %.0f mm)" % (args.spacing * 1000))
+    C.info("Tracking EARFCN %s, %s, %.1f s recordings. IQ: %s. Ctrl-C to stop." % (
+        " + ".join("%s (%.1f MHz)" % c for c in args.carriers), "both antennas" if args.dual else "RX1",
         args.secs, {"new": "saved when a new PCI appears, in " + args.iq_dir, "all": "every recording saved, in " +
                     args.iq_dir, "none": "not saved"}[args.save_iq]))
     try:
-        while args.cycles == 0 or cycles < args.cycles:
-            if L.PCAP[0] is not None:
-                L.PCAP[0].flush()                # last cycle's messages, in on-air order
-            cycles += 1
-            t0 = time.time()
-            full = cycles == 1 or args.save_iq == "all" or work_due(args, cells, cycles)
-            C.status("  cycle %d: recording..." % cycles)
-            t_capture = time.time()
-            x1, x2 = recording(args, rate, args.secs if full else args.watch_secs)
-            t_first = L.CAPTURE_T[0]
-            start_abs = getattr(L.RADIO[0], "last_a", None)
-            if start_abs is not None:
-                start_abs += int(rate * 0.01)        # capture_raw drops the first 10 ms (tuning transient)
-            if cycles == 1 or regain:
-                regain = False
-                L.SHOW_LEVELS[0] = True
-                x1, x2 = L.auto_gain(args, args.freq_mhz_now, rate, x1, x2)
-                L.SHOW_LEVELS[0] = False
-            if x1 is None:
-                cycles -= 1
-                fails += 1
-                if fails >= 2 and L.RADIO[0] is not None:
-                    C.warn("  the open radio keeps failing - switching to bladeRF-cli (slower) for the rest")
-                    L.RADIO[0].close()
-                    L.RADIO[0] = None
-                    fails = 0
-                elif fails >= 5:
-                    C.warn("Stopping: the BladeRF could not be used 5 times in a row. Check that it is plugged in "
-                           "and that no other program is using it (bladeRF-cli -p lists it; "
-                           "ps aux | grep -i -e blade -e gsm -e lte shows other users).")
-                    break
-                time.sleep(1.0)
-                continue
-            fails = 0
-            peak = L.LAST_PEAK[0]
-            raw = L.LAST_RAW[0]
-            t_rec = time.time() - t0
-            C.status("  cycle %d: searching for cells..." % cycles)
-            t1 = time.time()
-            known = {c.pci: c.offset for c in cells.values() if not c.sector_only and not c.missing}
-            quick = (not full and known and args.full_search_every > 1
-                     and cycles - args._last_full_search < args.full_search_every)
-            hits = quick_check(args, rate, x1, x2, known) if quick else []
-            if not quick or set(known) - {int(h["pci"]) for h in hits}:
-                # first cycles, a decode/save cycle, every --full-search-every cycles (new PCIs), or a known
-                # cell the quick check did not see: the full search over all PCIs and frequency offsets
-                hits = search(args, rate, x1, x2, list(known))
-                args._last_full_search = cycles
-                quick = False
-            t_search = time.time() - t1
-            if not full and ({int(h["pci"]) for h in hits} - set(cells)):
-                # a new PCI: record the full length so it can be decoded and saved
-                C.status("  cycle %d: new PCI - recording %.1f s to decode it..." % (cycles, args.secs))
-                t_capture = time.time()
-                y1, y2 = recording(args, rate, args.secs)
-                if y1 is not None:
-                    x1, x2, full = y1, y2, True
-                    raw, peak = L.LAST_RAW[0], max(peak, L.LAST_PEAK[0])
-            now = time.time()
-            heard = {}                                          # pci -> (cell, offset, strength, how)
-            new_pcis = []
-            for h in hits:
-                pci = int(h["pci"])
-                cell = cells.get(pci)
-                if cell is None:
-                    cell = cells[pci] = Cell(pci, cycles)
-                    new_pcis.append(pci)
-                if cell.sector_only:                            # now strong enough to be found on its own
-                    cell.sector_only = False
-                    cell.first_cycle = cycles
-                cell.how = cell.how if cell.how and not cell.how.startswith("sector") else (
-                    "weak-cell search" if h.get("weak") else ("RX2 only" if h.get("rx2_only") else "cell search"))
-                cell.detected += 1
-                cell.strengths.append(float(h["pss_ratio"]))
-                cell.last = now
-                if cell.lost_reported:
-                    C.clear_status()
-                    print("%s  %s" % (C.c(C.now_stamp(), "grey"), C.c("PCI %d (%s) heard again" % (
-                        pci, cell.label), "cyan")), flush=True)
-                cell.missing, cell.lost_reported = 0, False
-                cell.offset = float(h.get("offset_hz", 0.0))
-                heard[pci] = (cell, cell.offset, float(h["pss_ratio"]), cell.how)
-            for cell in cells.values():
-                if cell.pci not in heard and not cell.sector_only:
-                    cell.missing += 1
-                    if cell.missing == args.lost_after and not cell.lost_reported:
-                        cell.lost_reported = True
-                        C.clear_status()
-                        print("%s  %s" % (C.c(C.now_stamp(), "grey"), C.c("PCI %d (%s) not heard for %d cycles" % (
-                            cell.pci, cell.label, args.lost_after), "yellow")), flush=True)
-            for pci in new_pcis:
-                C.clear_status()
-                print("%s  %s" % (C.c(C.now_stamp(), "grey"), C.c("NEW PCI %d (strength %.0f, %s)" % (
-                    pci, heard[pci][2], heard[pci][3]), "cyan+bold")), flush=True)
-
-            # identify PCIs not decoded yet (first time at once, then every --retry-every cycles)
-            aligned = {}
-            want_rate = rate
-            # a PCI the search missed this time but heard in the last few cycles is tried too (with its
-            # last known frequency offset): the short search window misses weak cells that are still there
-            todo = [(pci, v[0], v[1], v[2]) for pci, v in heard.items()]
-            todo += [(c.pci, c, c.offset, None) for c in cells.values() if c.pci not in heard and not c.ident
-                     and not c.sector_only and c.missing <= args.lost_after]
-            for pci, cell, offset, strength in sorted(todo, key=lambda t: -(t[3] or 0)):
-                if cell.ident or not full or not retry_due(args, cell, cycles):
-                    continue
-                C.status("  cycle %d: decoding PCI %d with srsRAN..." % (cycles, pci))
-                cell.last_try = cycles
-                r = L.decode_cell(signal_for(args, rate, x1, x2, pci, offset), rate,
-                                  {"pci": pci, "pss_ratio": strength, "offset_hz": offset, "width": cell.width,
-                                   "ports": cell.ports}, args, args.freq_mhz_now)
-                apply_result(cell, r)
-                if r.get("aligned") is not None:
-                    aligned[pci] = r["aligned"]
-                if cell.ident and pci not in heard:              # decoded although the search missed it
-                    cell.last = time.time()
-                    heard[pci] = (cell, offset, None, cell.how)
-                C.clear_status()
-                print(result_line(cell, ", try %d" % cell.tries if cell.tries > 1 else ""), flush=True)
-                if cell.width:
-                    want_rate = L.carrier_rate(cell.width)
-
-            # the other sectors of each decoded mast (same frame timing) - new masts at once, then every
-            # --sector-every cycles to confirm they are still there
-            if full and not args.no_siblings:
-                groups = {}
-                for pci, (cell, offset, _s, _h) in heard.items():
-                    if cell.ident:
-                        groups.setdefault(pci // 3, (pci, offset))
-                for g, (parent, offset) in sorted(groups.items()):
-                    for sib in (3 * g, 3 * g + 1, 3 * g + 2):
-                        if sib in heard:
-                            continue
-                        cell = cells.get(sib)
-                        if cell is not None and not cell.sector_only:
-                            continue                            # found by the search before: not a sector try
-                        if cell is not None and cycles - cell.last_try < args.sector_every:
-                            continue
-                        if cell is None and sib in args._sector_tried and \
-                                cycles - args._sector_tried[sib] < args.sector_every:
-                            continue
-                        args._sector_tried[sib] = cycles
-                        if parent not in aligned:
-                            C.status("  cycle %d: timing of PCI %d..." % (cycles, parent))
-                            aligned[parent] = L.align_wide(signal_for(args, rate, x1, x2, parent, offset), rate,
-                                                           parent, offset)
-                        if aligned[parent] is None:
-                            continue
-                        C.status("  cycle %d: trying PCI %d (sector of PCI %d's mast)..." % (cycles, sib, parent))
-                        r = L.decode_cell(None, rate, {"pci": sib, "width": cells[parent].width, "ports": cells[parent].ports}, args, args.freq_mhz_now, aligned=aligned[parent])
-                        if cell is None and not r["ident"]:
-                            continue
-                        if cell is None:
-                            cell = cells[sib] = Cell(sib, cycles)
-                            cell.sector_only = True
-                            cell.how = "sector of PCI %d's mast" % parent
-                        cell.last_try = cycles
-                        cell.checks += 1
-                        was = cell.ident
-                        if r["ident"]:
-                            apply_result(cell, r)
-                            cell.confirmed += 1
-                            cell.last = time.time()
-                            heard[sib] = (cell, offset, None, cell.how)
-                            aligned[sib] = aligned[parent]
-                            if not was:
-                                C.clear_status()
-                                print("%s  %s" % (C.c(C.now_stamp(), "grey"), C.c(
-                                    "NEW PCI %d (sector of PCI %d's mast)" % (sib, parent), "cyan+bold")),
-                                      flush=True)
-                                print(result_line(cell), flush=True)
-                                new_pcis.append(sib)
-
-            # save the raw IQ
-            iq_file = None
-            if writer and raw is not None and full and (args.save_iq == "all" or new_pcis):
-                in_file = []
-                for pci, (cell, offset, strength, _how) in heard.items():
-                    a = aligned.get(pci)
-                    if a is None:
-                        a = L.align_wide(signal_for(args, rate, x1, x2, pci, offset), rate, pci, offset)
-                    if a is None:
-                        continue
-                    in_file.append((cell, {"start": len(x1) - len(a), "offset": offset, "strength": strength}))
-                    cell.files += 1
-                name = "lte_%s_%s_c%04d" % (args.earfcn_now, time.strftime("%Y%m%dT%H%M%SZ",
-                                                                           time.gmtime(t_capture)), cycles)
-                iq_file = writer.save(name, raw, sigmf_meta(args, rate, t_capture, in_file))
-
-            # one line per cycle
-            parts = []
-            for pci in sorted(heard, key=lambda p: (heard[p][2] is None, -(heard[p][2] or 0))):
-                cell, _o, strength, _h = heard[pci]
-                txt = "PCI %d %s" % (pci, cell.label if cell.ident else "?")
-                txt += " [%.0f]" % strength if strength else " [sector]"
-                parts.append(C.c(txt, colour_of(cell)))
-            level = "%.0f dBFS%s" % (L.LAST_LEVEL[0], " CLIPPING" if peak >= 0.99 else "")
-            C.clear_status()
-            print("%s  %s  %s  %s%s" % (
-                C.c(C.now_stamp(), "grey"), C.c("#%-4d %4.1fs  gain %2g %s" % (cycles, time.time() - t0,
-                                                                              args.gain_now, level),
-                                                "red" if peak >= 0.99 else "grey"),
-                "  ".join(parts) if parts else C.c("no LTE cell heard", "red"),
-                C.c("   IQ saved" if iq_file else "", "grey"),
-                C.c("   (record %.1fs, %s %.1fs%s%s)" % (
-                    t_rec, "quick check" if quick else "search", t_search, ", full" if full else "",
-                    (", air covered %.0f%%" % (100 * L.RADIO[0].covered()))
-                    if hasattr(L.RADIO[0], "covered") else ""), "grey")
-                ), flush=True)
-            if brg is not None and x2 is not None:
-                t_b = time.time()
-                for pci in sorted(heard, key=lambda p: (heard[p][2] is None, -(heard[p][2] or 0))):
-                    cell, off, strength, _h = heard[pci]
-                    if strength is None:
-                        continue                         # a sector found only by its mast's timing: no PSS of its own
+        while args.cycles == 0 or total < args.cycles:
+            st = states[hop % len(states)]
+            hop += 1
+            _swap_in(args, st)
+            cells, cycles, rate, regain, brg = st["cells"], st["cycles"], st["rate"], st["regain"], None
+            if want_brg:
+                if st["brg"] is None and not st["brg_failed"]:
                     try:
-                        r = brg.cell(rate, x1, x2, cell, off, start_abs)
-                    except Exception as e:               # noqa: BLE001
-                        C.warn("  PCI %d bearing failed: %s" % (pci, e))
-                        r = None
-                    if r:
-                        brg.report(cell, r, t_first)
-                if args.timing:
-                    C.info("  bearings %.0f ms" % ((time.time() - t_b) * 1e3))
-            for pci, (cell, _o, strength, how) in heard.items():
-                log.add(args, cycles, cell, "search" if strength else "sector check", strength, iq_file)
-
-            # keep the gain right as conditions change; switch to a wider recording for a wider cell
-            if not args.no_auto_gain:
-                chans = [("", "gain_now", peak)] if not args.dual else [
-                    ("RX1 ", "gain_now", L.LAST_PEAKS[0]), ("RX2 ", "gain_now2", L.LAST_PEAKS[1])]
-                for name, attr, pk in chans:
-                    g = getattr(args, attr, args.gain_now)
-                    if pk >= 0.99 and g > 0:
-                        setattr(args, attr, max(0.0, g - 6))
-                        C.info("  %sclipping - gain lowered to %g dB" % (name, getattr(args, attr)))
-                    elif 0 < pk < 0.12 and g < 60:
-                        setattr(args, attr, min(60.0, g + 6))
-                        C.info("  %ssignal low - gain raised to %g dB" % (name, getattr(args, attr)))
-            if want_rate != rate:
-                rate = want_rate
-                C.info("  the carrier is %s MHz wide - recording %.2f Msps from now on%s" % (
-                    L.BW_MHZ.get(max(c.width or 0 for c in cells.values()), "?"), rate / 1e6,
-                    " (only this carrier, so the gain can rise for weak cells)" if rate < 15.36e6 else ""))
-                regain = True
+                        st["brg"] = Bearings(args)
+                    except Exception as e:           # noqa: BLE001
+                        st["brg_failed"] = True
+                        C.warn("live bearings off for EARFCN %s: %s" % (args.earfcn_now, e))
+                brg = st["brg"]
+            try:
+                if L.PCAP[0] is not None:
+                    L.PCAP[0].flush()                # last cycle's messages, in on-air order
+                cycles += 1
+                total += 1
+                t0 = time.time()
+                full = cycles == 1 or args.save_iq == "all" or work_due(args, cells, cycles)
+                C.status("  cycle %d: recording..." % cycles)
+                t_capture = time.time()
+                x1, x2 = recording(args, rate, args.secs if full else args.watch_secs)
+                t_first = L.CAPTURE_T[0]
+                start_abs = getattr(L.RADIO[0], "last_a", None)
+                if start_abs is not None:
+                    start_abs += int(rate * 0.01)        # capture_raw drops the first 10 ms (tuning transient)
+                if cycles == 1 or regain:
+                    regain = False
+                    L.SHOW_LEVELS[0] = True
+                    x1, x2 = L.auto_gain(args, args.freq_mhz_now, rate, x1, x2)
+                    L.SHOW_LEVELS[0] = False
+                if x1 is None:
+                    cycles -= 1
+                    total -= 1
+                    fails += 1
+                    if fails >= 2 and L.RADIO[0] is not None:
+                        C.warn("  the open radio keeps failing - switching to bladeRF-cli (slower) for the rest")
+                        L.RADIO[0].close()
+                        L.RADIO[0] = None
+                        fails = 0
+                    elif fails >= 5:
+                        C.warn("Stopping: the BladeRF could not be used 5 times in a row. Check that it is plugged in "
+                               "and that no other program is using it (bladeRF-cli -p lists it; "
+                               "ps aux | grep -i -e blade -e gsm -e lte shows other users).")
+                        break
+                    time.sleep(1.0)
+                    continue
+                fails = 0
+                peak = L.LAST_PEAK[0]
+                raw = L.LAST_RAW[0]
+                t_rec = time.time() - t0
+                C.status("  cycle %d: searching for cells..." % cycles)
+                t1 = time.time()
+                known = {c.pci: c.offset for c in cells.values() if not c.sector_only and not c.missing}
+                quick = (not full and known and args.full_search_every > 1
+                         and cycles - args._last_full_search < args.full_search_every)
+                hits = quick_check(args, rate, x1, x2, known) if quick else []
+                if not quick or set(known) - {int(h["pci"]) for h in hits}:
+                    # first cycles, a decode/save cycle, every --full-search-every cycles (new PCIs), or a known
+                    # cell the quick check did not see: the full search over all PCIs and frequency offsets
+                    hits = search(args, rate, x1, x2, list(known))
+                    args._last_full_search = cycles
+                    quick = False
+                t_search = time.time() - t1
+                if not full and ({int(h["pci"]) for h in hits} - set(cells)):
+                    # a new PCI: record the full length so it can be decoded and saved
+                    C.status("  cycle %d: new PCI - recording %.1f s to decode it..." % (cycles, args.secs))
+                    t_capture = time.time()
+                    y1, y2 = recording(args, rate, args.secs)
+                    if y1 is not None:
+                        x1, x2, full = y1, y2, True
+                        raw, peak = L.LAST_RAW[0], max(peak, L.LAST_PEAK[0])
+                now = time.time()
+                heard = {}                                          # pci -> (cell, offset, strength, how)
+                new_pcis = []
+                for h in hits:
+                    pci = int(h["pci"])
+                    cell = cells.get(pci)
+                    if cell is None:
+                        cell = cells[pci] = Cell(pci, cycles)
+                        new_pcis.append(pci)
+                    if cell.sector_only:                            # now strong enough to be found on its own
+                        cell.sector_only = False
+                        cell.first_cycle = cycles
+                    cell.how = cell.how if cell.how and not cell.how.startswith("sector") else (
+                        "weak-cell search" if h.get("weak") else ("RX2 only" if h.get("rx2_only") else "cell search"))
+                    cell.detected += 1
+                    cell.strengths.append(float(h["pss_ratio"]))
+                    cell.last = now
+                    if cell.lost_reported:
+                        C.clear_status()
+                        print("%s  %s" % (C.c(C.now_stamp(), "grey"), C.c("PCI %d (%s) heard again" % (
+                            pci, cell.label), "cyan")), flush=True)
+                    cell.missing, cell.lost_reported = 0, False
+                    cell.offset = float(h.get("offset_hz", 0.0))
+                    heard[pci] = (cell, cell.offset, float(h["pss_ratio"]), cell.how)
                 for cell in cells.values():
-                    if not cell.ident:
-                        cell.tries, cell.last_try = 0, -999
-            if args.table_every and cycles % args.table_every == 0:
-                show_table(cells, cycles, t_all)
+                    if cell.pci not in heard and not cell.sector_only:
+                        cell.missing += 1
+                        if cell.missing == args.lost_after and not cell.lost_reported:
+                            cell.lost_reported = True
+                            C.clear_status()
+                            print("%s  %s" % (C.c(C.now_stamp(), "grey"), C.c("PCI %d (%s) not heard for %d cycles" % (
+                                cell.pci, cell.label, args.lost_after), "yellow")), flush=True)
+                for pci in new_pcis:
+                    C.clear_status()
+                    print("%s  %s" % (C.c(C.now_stamp(), "grey"), C.c("NEW PCI %d (strength %.0f, %s)" % (
+                        pci, heard[pci][2], heard[pci][3]), "cyan+bold")), flush=True)
+
+                # identify PCIs not decoded yet (first time at once, then every --retry-every cycles)
+                aligned = {}
+                want_rate = rate
+                # a PCI the search missed this time but heard in the last few cycles is tried too (with its
+                # last known frequency offset): the short search window misses weak cells that are still there
+                todo = [(pci, v[0], v[1], v[2]) for pci, v in heard.items()]
+                todo += [(c.pci, c, c.offset, None) for c in cells.values() if c.pci not in heard and not c.ident
+                         and not c.sector_only and c.missing <= args.lost_after]
+                for pci, cell, offset, strength in sorted(todo, key=lambda t: -(t[3] or 0)):
+                    if cell.ident or not full or not retry_due(args, cell, cycles):
+                        continue
+                    C.status("  cycle %d: decoding PCI %d with srsRAN..." % (cycles, pci))
+                    cell.last_try = cycles
+                    r = L.decode_cell(signal_for(args, rate, x1, x2, pci, offset), rate,
+                                      {"pci": pci, "pss_ratio": strength, "offset_hz": offset, "width": cell.width,
+                                       "ports": cell.ports}, args, args.freq_mhz_now)
+                    apply_result(cell, r)
+                    if r.get("aligned") is not None:
+                        aligned[pci] = r["aligned"]
+                    if cell.ident and pci not in heard:              # decoded although the search missed it
+                        cell.last = time.time()
+                        heard[pci] = (cell, offset, None, cell.how)
+                    C.clear_status()
+                    print(result_line(cell, ", try %d" % cell.tries if cell.tries > 1 else ""), flush=True)
+                    if cell.width:
+                        want_rate = L.carrier_rate(cell.width)
+
+                # the other sectors of each decoded mast (same frame timing) - new masts at once, then every
+                # --sector-every cycles to confirm they are still there
+                if full and not args.no_siblings:
+                    groups = {}
+                    for pci, (cell, offset, _s, _h) in heard.items():
+                        if cell.ident:
+                            groups.setdefault(pci // 3, (pci, offset))
+                    for g, (parent, offset) in sorted(groups.items()):
+                        for sib in (3 * g, 3 * g + 1, 3 * g + 2):
+                            if sib in heard:
+                                continue
+                            cell = cells.get(sib)
+                            if cell is not None and not cell.sector_only:
+                                continue                            # found by the search before: not a sector try
+                            if cell is not None and cycles - cell.last_try < args.sector_every:
+                                continue
+                            if cell is None and sib in args._sector_tried and \
+                                    cycles - args._sector_tried[sib] < args.sector_every:
+                                continue
+                            args._sector_tried[sib] = cycles
+                            if parent not in aligned:
+                                C.status("  cycle %d: timing of PCI %d..." % (cycles, parent))
+                                aligned[parent] = L.align_wide(signal_for(args, rate, x1, x2, parent, offset), rate,
+                                                               parent, offset)
+                            if aligned[parent] is None:
+                                continue
+                            C.status("  cycle %d: trying PCI %d (sector of PCI %d's mast)..." % (cycles, sib, parent))
+                            r = L.decode_cell(None, rate, {"pci": sib, "width": cells[parent].width, "ports": cells[parent].ports}, args, args.freq_mhz_now, aligned=aligned[parent])
+                            if cell is None and not r["ident"]:
+                                continue
+                            if cell is None:
+                                cell = cells[sib] = Cell(sib, cycles)
+                                cell.sector_only = True
+                                cell.how = "sector of PCI %d's mast" % parent
+                            cell.last_try = cycles
+                            cell.checks += 1
+                            was = cell.ident
+                            if r["ident"]:
+                                apply_result(cell, r)
+                                cell.confirmed += 1
+                                cell.last = time.time()
+                                heard[sib] = (cell, offset, None, cell.how)
+                                aligned[sib] = aligned[parent]
+                                if not was:
+                                    C.clear_status()
+                                    print("%s  %s" % (C.c(C.now_stamp(), "grey"), C.c(
+                                        "NEW PCI %d (sector of PCI %d's mast)" % (sib, parent), "cyan+bold")),
+                                          flush=True)
+                                    print(result_line(cell), flush=True)
+                                    new_pcis.append(sib)
+
+                # save the raw IQ
+                iq_file = None
+                if writer and raw is not None and full and (args.save_iq == "all" or new_pcis):
+                    in_file = []
+                    for pci, (cell, offset, strength, _how) in heard.items():
+                        a = aligned.get(pci)
+                        if a is None:
+                            a = L.align_wide(signal_for(args, rate, x1, x2, pci, offset), rate, pci, offset)
+                        if a is None:
+                            continue
+                        in_file.append((cell, {"start": len(x1) - len(a), "offset": offset, "strength": strength}))
+                        cell.files += 1
+                    name = "lte_%s_%s_c%04d" % (args.earfcn_now, time.strftime("%Y%m%dT%H%M%SZ",
+                                                                               time.gmtime(t_capture)), cycles)
+                    iq_file = writer.save(name, raw, sigmf_meta(args, rate, t_capture, in_file))
+
+                # one line per cycle
+                parts = []
+                for pci in sorted(heard, key=lambda p: (heard[p][2] is None, -(heard[p][2] or 0))):
+                    cell, _o, strength, _h = heard[pci]
+                    txt = "PCI %d %s" % (pci, cell.label if cell.ident else "?")
+                    txt += " [%.0f]" % strength if strength else " [sector]"
+                    parts.append(C.c(txt, colour_of(cell)))
+                level = "%.0f dBFS%s" % (L.LAST_LEVEL[0], " CLIPPING" if peak >= 0.99 else "")
+                C.clear_status()
+                print("%s  %s  %s  %s%s" % (
+                    C.c(C.now_stamp(), "grey"), C.c("%s#%-4d %4.1fs  gain %2g %s" % (
+                    "E%s " % args.earfcn_now if multi else "", cycles, time.time() - t0, args.gain_now, level),
+                                                    "red" if peak >= 0.99 else "grey"),
+                    "  ".join(parts) if parts else C.c("no LTE cell heard", "red"),
+                    C.c("   IQ saved" if iq_file else "", "grey"),
+                    C.c("   (record %.1fs, %s %.1fs%s%s)" % (
+                        t_rec, "quick check" if quick else "search", t_search, ", full" if full else "",
+                        (", air covered %.0f%%" % (100 * L.RADIO[0].covered()))
+                        if hasattr(L.RADIO[0], "covered") else ""), "grey")
+                    ), flush=True)
+                if brg is not None and x2 is not None:
+                    t_b = time.time()
+                    for pci in sorted(heard, key=lambda p: (heard[p][2] is None, -(heard[p][2] or 0))):
+                        cell, off, strength, _h = heard[pci]
+                        if strength is None:
+                            continue                         # a sector found only by its mast's timing: no PSS of its own
+                        try:
+                            r = brg.cell(rate, x1, x2, cell, off, start_abs)
+                        except Exception as e:               # noqa: BLE001
+                            C.warn("  PCI %d bearing failed: %s" % (pci, e))
+                            r = None
+                        if r:
+                            brg.report(cell, r, t_first)
+                    if args.timing:
+                        C.info("  bearings %.0f ms" % ((time.time() - t_b) * 1e3))
+                for pci, (cell, _o, strength, how) in heard.items():
+                    log.add(args, cycles, cell, "search" if strength else "sector check", strength, iq_file)
+
+                # keep the gain right as conditions change; switch to a wider recording for a wider cell
+                if not args.no_auto_gain:
+                    chans = [("", "gain_now", peak)] if not args.dual else [
+                        ("RX1 ", "gain_now", L.LAST_PEAKS[0]), ("RX2 ", "gain_now2", L.LAST_PEAKS[1])]
+                    for name, attr, pk in chans:
+                        g = getattr(args, attr, args.gain_now)
+                        if pk >= 0.99 and g > 0:
+                            setattr(args, attr, max(0.0, g - 6))
+                            C.info("  %sclipping - gain lowered to %g dB" % (name, getattr(args, attr)))
+                        elif 0 < pk < 0.12 and g < 60:
+                            setattr(args, attr, min(60.0, g + 6))
+                            C.info("  %ssignal low - gain raised to %g dB" % (name, getattr(args, attr)))
+                if want_rate != rate and not multi:
+                    rate = want_rate
+                    C.info("  the carrier is %s MHz wide - recording %.2f Msps from now on%s" % (
+                        L.BW_MHZ.get(max(c.width or 0 for c in cells.values()), "?"), rate / 1e6,
+                        " (only this carrier, so the gain can rise for weak cells)" if rate < 15.36e6 else ""))
+                    regain = True
+                    for cell in cells.values():
+                        if not cell.ident:
+                            cell.tries, cell.last_try = 0, -999
+                if args.table_every and cycles % args.table_every == 0:
+                    if multi:
+                        C.info("EARFCN %s (%.1f MHz):" % (args.earfcn_now, args.freq_mhz_now))
+                    show_table(cells, cycles, t_all)
+            finally:
+                st["cycles"], st["rate"], st["regain"] = cycles, rate, regain
+                _swap_out(args, st)
     except KeyboardInterrupt:
         C.clear_status()
         print("")
@@ -810,16 +846,21 @@ def track(args):
         C.ignore_ctrl_c()
         if writer:
             writer.close()
-        if brg is not None:
-            brg.close()
+        for st in states:
+            if st["brg"] is not None:
+                st["brg"].close()
         log.close()
         if L.RADIO[0] is not None:
             L.RADIO[0].close()
-    show_table(cells, cycles, t_all, final=True)
+    for st in states:
+        _swap_in(args, st)
+        if multi:
+            C.heading("EARFCN %s   %.1f MHz" % (args.earfcn_now, args.freq_mhz_now))
+        show_table(st["cells"], st["cycles"], t_all, final=True)
+        if args.csv and st["cells"]:
+            write_summary_csv(args.csv, args, st["cells"], st["cycles"])
     if writer:
         C.info("%d IQ recording(s) saved in %s" % (writer.saved, writer.folder))
-    if args.csv and cells:
-        write_summary_csv(args.csv, args, cells, cycles)
     if args.log:
         C.info("per-cycle log added to %s" % os.path.expanduser(args.log))
 
@@ -828,8 +869,9 @@ def main():
     ap = argparse.ArgumentParser(description="Track every LTE cell on one carrier, saving raw IQ.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     what = ap.add_mutually_exclusive_group(required=True)
-    what.add_argument("--earfcn", type=int, help="carrier channel number (EARFCN)")
-    what.add_argument("--freq-mhz", type=float, help="carrier centre frequency in MHz")
+    what.add_argument("--earfcn", type=int, nargs="+",
+                      help="carrier channel number(s) (EARFCN); several = the radio hops between them each cycle")
+    what.add_argument("--freq-mhz", type=float, nargs="+", help="carrier centre frequency(ies) in MHz")
     ap.add_argument("--dual", action="store_true", help="use both antennas (RX1 + RX2); recordings hold both")
     ap.add_argument("--gain", type=float, default=20.0, help="starting gain in dB (default 20, then automatic)")
     ap.add_argument("--no-auto-gain", action="store_true", help="keep --gain fixed")
@@ -894,16 +936,22 @@ def main():
     lte_fastsync.install()
     L.clean_leftovers()
     C.be_nice()
-    if args.earfcn is not None:
-        args.freq_mhz_now = L.earfcn_to_mhz(args.earfcn)
-        if args.freq_mhz_now is None:
-            sys.exit("EARFCN %d is not an LTE downlink channel" % args.earfcn)
-        args.earfcn_now = args.earfcn
-        band = L.mhz_to_earfcn(args.freq_mhz_now)[1]
+    args.carriers = []
+    for e in (args.earfcn or []):
+        mhz = L.earfcn_to_mhz(e)
+        if mhz is None:
+            sys.exit("EARFCN %d is not an LTE downlink channel" % e)
+        args.carriers.append((e, mhz))
+    for mhz in (args.freq_mhz or []):
+        args.carriers.append((L.mhz_to_earfcn(mhz)[0], mhz))
+    args.carriers = list(dict.fromkeys(args.carriers))
+    args.earfcn_now, args.freq_mhz_now = args.carriers[0]
+    band = L.mhz_to_earfcn(args.freq_mhz_now)[1]
+    if len(args.carriers) > 1:
+        C.heading("LTE tracking   %d carriers: EARFCN %s   (one cycle each in turn)" % (
+            len(args.carriers), " ".join(str(c[0]) for c in args.carriers)))
     else:
-        args.freq_mhz_now = args.freq_mhz
-        args.earfcn_now, band = L.mhz_to_earfcn(args.freq_mhz)
-    C.heading("LTE tracking   EARFCN %s   %.1f MHz   band %s" % (args.earfcn_now, args.freq_mhz_now, band or "?"))
+        C.heading("LTE tracking   EARFCN %s   %.1f MHz   band %s" % (args.earfcn_now, args.freq_mhz_now, band or "?"))
     if args.radio == "stream":
         import iq_stream
         try:

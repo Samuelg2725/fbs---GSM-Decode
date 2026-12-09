@@ -63,10 +63,11 @@ class Watch(object):
         d = self.dev.get(mac)
         if d is None:
             d = self.dev[mac] = {"mac": mac, "vendor": WD.vendor(mac), "tx": 0, "rx": 0, "ap": 0, "client": 0,
-                                 "bssid": set(), "first": None, "last": None, "snr": [], "subtypes": {}}
+                                 "bssid": set(), "first": None, "last": None, "snr": [], "subtypes": {},
+                                 "chans": set()}
         return d
 
-    def add(self, hdr, t, snr=None, mgmt=None):
+    def add(self, hdr, t, snr=None, mgmt=None, chan=None):
         self.frames += 1
         st = hdr["subtype"]
         if mgmt and mgmt.get("bssid"):
@@ -79,6 +80,8 @@ class Watch(object):
             d["first"] = t if d["first"] is None else d["first"]
             d["last"] = t
             d["subtypes"][st] = d["subtypes"].get(st, 0) + 1
+            if chan:
+                d["chans"].add(chan)
             if snr is not None:
                 d["snr"].append(snr)
             if bssid and bssid not in ("ff:ff:ff:ff:ff:ff",):
@@ -171,22 +174,37 @@ def _collect(out, fr, rate_in, rate_native):
     out.append((hdr, fr.get("snr_db"), mgmt, start_s, psdu, fr.get("rate"), fr.get("kind") == "OFDM"))
 
 
+def ssid_bssids(w, ssid):
+    """Access points (BSSIDs) heard announcing this network name (case-insensitive)."""
+    want = (ssid or "").strip().lower()
+    return {b for b, n in w.ssid.items() if (n or "").strip().lower() == want}
+
+
+def keep_device(w, args, d):
+    if args.ssid:
+        aps = ssid_bssids(w, args.ssid)
+        if not (d["mac"] in aps or d["bssid"] & aps):
+            return False
+    return True
+
+
 def show(w, args, header):
-    rows = sorted(w.dev.values(), key=lambda d: -(d["tx"] + d["rx"]))
+    rows = sorted((d for d in w.dev.values() if keep_device(w, args, d)), key=lambda d: -(d["tx"] + d["rx"]))
     if args.bssid:
         rows = [d for d in rows if args.bssid in d["bssid"] or d["mac"] == args.bssid]
     if args.device:
         dv = args.device.lower()
         talks = {k[1] for k in w.link if k[0] == dv} | {k[0] for k in w.link if k[1] == dv}
         rows = [d for d in rows if d["mac"] == dv or d["mac"] in talks]
-    t = C.Table(["MAC", "role", "who", "sent", "recv", "SNR", "on network"],
+    t = C.Table(["MAC", "role", "who", "ch", "sent", "recv", "SNR", "on network"],
                 align={"sent": "right", "recv": "right", "SNR": "right"})
     for d in rows[:40]:
         mac = d["mac"]
         snr = "%.0f" % (sum(d["snr"]) / len(d["snr"])) if d["snr"] else "-"
         nets = ", ".join(sorted(w.ssid.get(b, b) for b in d["bssid"])[:2]) or ("-" if w.role(mac) == "AP" else "")
-        t.add([(mac, "green+bold"), w.role(mac), w.ident(mac)[:26], d["tx"], d["rx"], snr, nets[:24]])
-    t.show("%s - %d devices, %d frames" % (header, len(w.dev), w.frames))
+        ch = " ".join(str(c[1]) for c in sorted(d["chans"])) or "-"
+        t.add([(mac, "green+bold"), w.role(mac), w.ident(mac)[:26], ch, d["tx"], d["rx"], snr, nets[:24]])
+    t.show("%s - %d devices, %d frames" % (header, len(rows), w.frames))
 
 
 def show_keepalives(w, args):
@@ -204,14 +222,17 @@ def show_keepalives(w, args):
                "%.2f s" % r["interval"], "%s (cv %.2f)" % (steady, r["cv"]), r["n"]])
     t.show()
     best = ks[0]
-    freq = WD.ch_freq(args.band, args.channel)
-    half = 299792458.0 / (freq * 1e6) / 2
+    chs = sorted(w.dev[best["tx"]]["chans"]) or [(args.band, args.channel or 1)]
+    band, ch = chs[0]
+    half = 299792458.0 / (WD.ch_freq(band, ch) * 1e6) / 2
     C.info("to direction-find %s, run:" % best["tx"])
     print("    sudo python3 df_blade.py --channel %d --band %s --mac %s --spacing %.3f  # gated to this device"
-          % (args.channel, args.band, best["tx"], round(half, 3)))
+          % (ch, band, best["tx"], round(half, 3)))
 
 
 def df_hint(args):
+    if not args.channel:
+        return
     freq = WD.ch_freq(args.band, args.channel)
     half = 299792458.0 / (freq * 1e6) / 2
     C.info("to direction-find this device (%s on channel %d), run:" % (args.device, args.channel))
@@ -273,50 +294,114 @@ def selftest():
     return 0 if ok else 1
 
 
+def band_of(ch, band_arg):
+    if band_arg == "6":
+        return "6"
+    return "2.4" if ch <= 14 else "5"
+
+
+def find_ssid(args, w, pcap):
+    """Sweep every channel (beacons, ~0.12 s each) until the network name shows up -> its [(band, ch)]."""
+    keep = args.secs
+    args.secs = 0.12
+    sweep = 0
+    try:
+        while True:
+            sweep += 1
+            found = set()
+            todo = [("2.4", c) for c in WD.CH24] + [("5", c) for c in WD.CH5]
+            for i, (band, ch) in enumerate(todo, 1):
+                C.status("  looking for \"%s\": sweep %d, %s GHz channel %d (%d/%d)..." % (
+                    args.ssid, sweep, band, ch, i, len(todo)))
+                read_once(args, w, band, ch, pcap)
+                for b in ssid_bssids(w, args.ssid):
+                    for c in w.dev.get(b, {}).get("chans", ()):
+                        found.add(c)
+            if found:
+                C.clear_status()
+                C.info("\"%s\" found on %s" % (args.ssid, ", ".join("%s GHz ch %d" % c for c in sorted(found))))
+                return sorted(found)
+            C.clear_status()
+            C.warn("\"%s\" not heard on any channel yet (sweep %d) - sweeping again" % (args.ssid, sweep))
+    finally:
+        args.secs = keep
+
+
+def read_once(args, w, band, ch, pcap):
+    """One recording of one channel into the watch -> (frames, new devices, seconds) or None."""
+    freq = WD.ch_freq(band, ch)
+    rate = 22e6 if band == "2.4" else 20e6
+    t_start = time.time()
+    xs, t0 = WD.capture(args, band, freq, rate)
+    if xs is None:
+        return None
+    n0, d0 = w.frames, len(w.dev)
+    for hdr, snr, mgmt, start_s, psdu, rate_mbps, ofdm in decode_all(xs, rate, band):
+        if args.bssid and hdr["bssid"] != args.bssid and hdr["tx"] != args.bssid and hdr["rx"] != args.bssid:
+            continue
+        ts = (t0 or time.time()) + start_s
+        w.add(hdr, ts, snr, mgmt, chan=(band, ch))
+        if pcap is not None:
+            pcap.wifi(psdu, ts=ts, freq_mhz=freq, rate_mbps=rate_mbps or 0, ofdm=ofdm, snr_db=snr,
+                      comment="Wi-Fi %s GHz ch %d | %s -> %s | %s" % (
+                          band, ch, hdr.get("tx", "?"), hdr.get("rx", "?"), pcap_out.utc_text(ts)))
+    if pcap is not None:
+        pcap.flush()
+    return w.frames - n0, len(w.dev) - d0, time.time() - t_start
+
+
 def run(args):
     import lte_decode as L
-    args._gain = {args.band: [args.gain, args.gain]}
-    args.secs = args.secs
-    args.dual = args.dual
-    freq = WD.ch_freq(args.band, args.channel)
-    rate = 22e6 if args.band == "2.4" else 20e6
-    C.heading("Watching %s GHz channel %d (%d MHz)%s. Ctrl-C to stop."
-              % (args.band, args.channel, freq, " - only " + args.bssid if args.bssid else ""))
+    args._gain = {"2.4": [args.gain, args.gain], "5": [args.gain, args.gain], "6": [args.gain, args.gain]}
     try:
         L.RADIO[0] = L.LibRadio(args.dual)
     except Exception as e:                           # noqa: BLE001
         C.warn("keeping the radio open failed (%s) - using bladeRF-cli (slower)" % e)
         L.RADIO[0] = None
     w = Watch()
-    t_last = 0
     pcap = None
     if not args.no_pcap:
         pcap = pcap_out.PcapWriter(args.pcap or pcap_out.default_path("wifi_watch"), linktype=127)
+    what = " - only network \"%s\"" % args.ssid if args.ssid else ""
+    what += " - only " + args.bssid if args.bssid else ""
+    if args.channel:
+        chans = [(band_of(c, args.band), c) for c in args.channel]
+    elif args.ssid:
+        C.heading("Watching network \"%s\" - finding its channel first. Ctrl-C to stop." % args.ssid)
+        chans = None
+    else:
+        chans = [("2.4", c) for c in WD.CH24] + [("5", c) for c in WD.CH5]
+    t_last, reads = 0, 0
     try:
+        if chans is None:
+            chans = find_ssid(args, w, pcap)
+        if len(chans) == 1:
+            band, ch = chans[0]
+            args.band, args.channel = band, ch
+            C.heading("Watching %s GHz channel %d (%d MHz)%s. Ctrl-C to stop." % (band, ch, WD.ch_freq(band, ch), what))
+        else:
+            C.heading("Watching %d channels (%s), hopping every %d read(s)%s. Ctrl-C to stop." % (
+                len(chans), " ".join("%s" % c[1] for c in chans), args.dwell_reads, what))
+        k = 0
         while True:
-            xs, t0 = WD.capture(args, args.band, freq, rate)
-            if xs is None:
+            band, ch = chans[(k // max(1, args.dwell_reads)) % len(chans)]
+            k += 1
+            r = read_once(args, w, band, ch, pcap)
+            if r is None:
                 time.sleep(0.2)
                 continue
-            for hdr, snr, mgmt, start_s, psdu, rate_mbps, ofdm in decode_all(xs, rate, args.band):
-                if args.bssid and hdr["bssid"] != args.bssid and hdr["tx"] != args.bssid and hdr["rx"] != args.bssid:
-                    continue
-                ts = (t0 or time.time()) + start_s
-                w.add(hdr, ts, snr, mgmt)
-                if pcap is not None:
-                    pcap.wifi(psdu, ts=ts, freq_mhz=freq, rate_mbps=rate_mbps or 0, ofdm=ofdm, snr_db=snr,
-                              comment="Wi-Fi %s GHz ch %d | %s -> %s | %s" % (
-                                  args.band, args.channel, hdr.get("tx", "?"), hdr.get("rx", "?"),
-                                  pcap_out.utc_text(ts)))
-            if pcap is not None:
-                pcap.flush()
+            reads += 1
+            nf, nd, took = r
+            shown = sum(1 for d in w.dev.values() if keep_device(w, args, d))
+            C.clear_status()
+            print("%s  read #%d  %s GHz ch %d  %.2fs  %d frames  %d new devices  %d devices%s" % (
+                C.c(C.now_stamp(), "grey"), reads, band, ch, took, nf, nd, shown,
+                (" (of %d heard)" % len(w.dev)) if shown != len(w.dev) else ""), flush=True)
             if time.time() - t_last > args.every:
-                C.clear_status()
-                show(w, args, "channel %d" % args.channel)
+                show(w, args, "channel %s" % " ".join(str(c[1]) for c in chans) if len(chans) < 6 else
+                     "%d channels" % len(chans))
                 write_csv(w)
                 t_last = time.time()
-            else:
-                C.status("  channel %d: %d devices, %d frames..." % (args.channel, len(w.dev), w.frames))
     except KeyboardInterrupt:
         C.clear_status()
         print("")
@@ -330,7 +415,8 @@ def run(args):
             L.RADIO[0] = None
         if pcap is not None:
             pcap.close()
-    show(w, args, "channel %d - final" % args.channel)
+    show(w, args, "channel %s - final" % (args.channel if not isinstance(args.channel, list) else
+                                          " ".join(str(c) for c in args.channel)) if args.channel else "final")
     if args.device:
         df_hint(args)
     show_keepalives(w, args)
@@ -344,8 +430,13 @@ def run(args):
 def main():
     ap = argparse.ArgumentParser(description="Camp on one Wi-Fi channel and watch every device on it.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
-    ap.add_argument("--channel", type=int, help="channel number to camp on")
-    ap.add_argument("--band", choices=("2.4", "5", "6"), default="2.4", help="band of --channel (default 2.4)")
+    ap.add_argument("--channel", type=int, nargs="+",
+                    help="channel(s) to watch (several = hop between them); leave out to watch every channel, or "
+                         "with --ssid the channel(s) that network is on")
+    ap.add_argument("--ssid", default=None, help="only this network (name); without --channel its channel is found")
+    ap.add_argument("--dwell-reads", type=int, default=2, help="reads per channel before hopping (default 2)")
+    ap.add_argument("--band", choices=("2.4", "5", "6"), default=None,
+                    help="band of --channel (default: 1-14 = 2.4 GHz, higher = 5 GHz; give 6 for 6 GHz)")
     ap.add_argument("--bssid", default=None, help="only show devices on this access point (MAC)")
     ap.add_argument("--device", default=None, help="focus on one device (MAC): show only it and who it talks to")
     ap.add_argument("--secs", type=float, default=0.3, help="recording length per read in s (default 0.3)")
@@ -361,8 +452,7 @@ def main():
         C.set_colour(False)
     if args.selftest:
         return selftest()
-    if args.channel is None:
-        sys.exit("give --channel (the channel to camp on), or --selftest")
+    args.band = args.band or "2.4"
     C.stop_on_first_ctrl_c()
     return run(args)
 

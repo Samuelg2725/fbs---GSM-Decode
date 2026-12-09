@@ -214,8 +214,27 @@ def _targets_to_flags(name, targets):
         if all(t in ("2.4", "5", "6") for t in toks):
             return ["--bands"] + toks
         return ["--channels"] + toks
+    if name == "nrtrack":
+        # 5G track: NR-ARFCNs (628032), SSB MHz (3420.48), or NR-ARFCN:PCI (628032:32) to follow a PCI from the start
+        arf, mhz, pcis = [], [], []
+        for t in toks:
+            a, _sep, p = t.partition(":")
+            if p.isdigit():
+                pcis.append(p)
+            if "." in a:
+                mhz.append(a)
+            elif a.isdigit():
+                arf.append(a)
+        return ((["--nr-arfcn"] + arf) if arf else []) + ((["--freq-mhz"] + mhz) if mhz else []) + (
+            (["--pci"] + list(dict.fromkeys(pcis))) if pcis else [])
     if name == "wifi_watch":
-        return ["--channel", toks[0]]                      # one channel only
+        # numbers = channel(s); any other words = the network name (SSID, spaces allowed); both, either or none
+        chans = [t for t in toks if t.isdigit()]
+        words = [t for t in re.split(r"\s+", (targets or "").strip()) if t and not t.strip(",").isdigit()]
+        out = ["--channel"] + chans if chans else []
+        if words:
+            out += ["--ssid", " ".join(words).strip(",")]
+        return out
     if name == "cells":
         return ["--cells"] + toks                          # EARFCN:PCI,PCI tokens, passed through
     if name == "synctgt":
@@ -309,18 +328,24 @@ TOOLS = [
   "target": "channels 1 6 11, or bands 2.4 5  -  blank = all",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
  # ---- camp on ONE target continuously (the base for direction finding) --------------------------------------
- {"k": "lte_track", "desc": "Sits on one 4G channel: re-checks every cell ~5x a second with a bearing for each.", "label": "LTE track carrier", "group": "Track - stay on one target",
+ {"k": "lte_track", "desc": "Stays on one or more 4G EARFCNs: quick check of the known cells each cycle (~0.4 s), full search for new ones every 10, a bearing for each cell with both antennas.", "label": "LTE track carrier", "group": "Track - stay on one target",
   "family": "lte", "base": ["lte_track.py"], "cont": True, "sdr": True, "need_target": True,
-  "target": "one EARFCN e.g. 6400  (required)",
+  "target": "EARFCNs e.g. 6400 6300 - one or more (required)",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"},
            {"k": "saveiq", "label": "save all IQ", "type": "check", "flag": "--save-iq", "value": "all"}]},
- {"k": "gsm_track", "desc": "Sits on one 2G ARFCN and keeps decoding it.", "label": "GSM track cell", "group": "Track - stay on one target",
-  "family": "gsm", "base": ["gsm_arfcn_fast.py"], "cont": True, "sdr": True, "need_target": True,
-  "target": "one ARFCN e.g. 13  (required)", "opts": []},
- {"k": "wifi_watch", "desc": "Sits on one Wi-Fi channel and lists every device talking on it.", "label": "Wi-Fi watch channel", "group": "Track - stay on one target",
-  "family": "wifi_watch", "base": ["wifi_watch.py"], "cont": True, "sdr": True, "need_target": True,
-  "target": "one channel e.g. 7  (required)",
-  "opts": [{"k": "band5", "label": "5 GHz", "type": "check", "flag": "--band", "value": "5"},
+ {"k": "gsm_track", "desc": "Stays on one or more 2G ARFCNs: one = decodes it nonstop; several = visits each in turn, a quick sync check each visit and a full Cell ID decode every 10.", "label": "GSM track cell", "group": "Track - stay on one target",
+  "family": "gsm", "base": ["gsm_arfcn_fast.py", "--track"], "cont": True, "sdr": True, "need_target": True,
+  "target": "ARFCNs e.g. 13 22 975 - one or more (required)",
+  "opts": [{"k": "full_every", "label": "full decode every N", "type": "num", "flag": "--full-every"}]},
+ {"k": "nr_track", "desc": "Stays on one or more 5G SSB frequencies: quick PCI check each cycle (~0.2 s) with beams, SNR and a bearing (both antennas), full decode every 10.", "label": "5G track", "group": "Track - stay on one target",
+  "family": "nrtrack", "base": ["nr_track.py"], "cont": True, "sdr": True, "need_target": True,
+  "target": "NR-ARFCNs e.g. 628032, or 628032:32 to follow PCI 32 straight away (required)",
+  "opts": [{"k": "dual", "label": "both ant (bearing)", "type": "check", "flag": "--dual"},
+           {"k": "full_every", "label": "full every N", "type": "num", "flag": "--full-every"}]},
+ {"k": "wifi_watch", "desc": "Lists every device talking: give channel(s), a network name, both, or neither (= hop every channel). Channels 1-14 are 2.4 GHz, higher are 5 GHz.", "label": "Wi-Fi watch", "group": "Track - stay on one target",
+  "family": "wifi_watch", "base": ["wifi_watch.py"], "cont": True, "sdr": True,
+  "target": "channel(s) e.g. 6 36, and/or network name e.g. HomeNet  -  blank = every channel",
+  "opts": [{"k": "band6", "label": "6 GHz", "type": "check", "flag": "--band", "value": "6"},
            {"k": "bssid", "label": "BSSID", "type": "text", "flag": "--bssid"}]},
  # ---- modem + SDR together ----------------------------------------------------------------------------------
  {"k": "compare", "desc": "Modem and SDR scan the same 4G channels - shows what each one saw.", "label": "Compare 4G (modem+SDR)", "group": "Check - modem and SDR side by side", "family": "earfcn",
@@ -452,7 +477,7 @@ class Supervisor(object):
                     ["--bw-rb", str(opts["bw"])] if (opts or {}).get("bw") else []) + [
                     "--cal-file", self.cal_path()], None
         cmd, err = build_cmd(self, name, targets, opts)
-        if name == "lte_track" and cmd:
+        if name in ("lte_track", "nr_track") and cmd and (name == "lte_track" or "--dual" in cmd):
             # live bearing for every cell it follows (with both antennas): same spacing and zero offsets as DF
             cmd = cmd + ([] if "--dual" in cmd else ["--dual"]) + [
                          "--spacing", str(self.spacing), "--cal-file", self.cal_path(),
@@ -780,6 +805,30 @@ def hw_present():
     return _HW["v"]
 
 
+def target_mhz(t):
+    """Downlink centre frequency (MHz) of a DF target - 2G ARFCN, 5G NR-ARFCN or 4G EARFCN - or None."""
+    try:
+        if t.get("freq"):
+            import df_blade as D
+            return D.gsm_arfcn_to_mhz(int(t["chan"])) if t.get("tech") == "GSM" else D.nr_arfcn_to_mhz(int(t["chan"]))
+        if t.get("earfcn") is not None:
+            import lte_decode as L
+            return L.earfcn_to_mhz(int(t["earfcn"]))
+    except Exception:
+        return None
+    return None
+
+
+def _spacing_check(t, spacing):
+    """Mark whether the antenna spacing is under half a wavelength for this target (else bearings are ambiguous)."""
+    mhz = target_mhz(t)
+    if mhz:
+        half = 299792458.0 / (mhz * 1e6) / 2
+        t["mhz"] = round(mhz, 2)
+        t["half_wave_mm"] = round(half * 1000)
+        t["spacing_ok"] = spacing <= half * 1.02
+
+
 def build_state(sup):
     field = sup.field
     tgt = DB.read_target(sup.df_target_path())
@@ -828,6 +877,8 @@ def build_state(sup):
         df = {"target": tgt, "bearing": b,
               "bursts": _wifi_bursts(os.path.join(field, "df_bursts.csv"),
                                      "lte:%s:%s" % (tgt["earfcn"], tgt["pci"]), sup.t0)}
+    if df is not None and not df["target"].get("wifi"):
+        _spacing_check(df["target"], sup.spacing)
     if df is not None:
         ck, _bk = sup.cal_key()
         df["cal"] = dict(sup.cal_table().get(ck) or {}, key=ck) if ck else None
@@ -1486,67 +1537,149 @@ _RE_TRK_LINE = re.compile(r"^\s*PCI (\d+)\s+(.+?)\s+\[([^\]]+)\]\s*$")   # a not
 _RE_TRK_CYCLE = re.compile(r"#(\d+)\s+([\d.]+)s\s+gain")
 
 
-def _lte_track_attempts(sup):
+_RE_TRK_HEADM = re.compile(r"LTE tracking\s+\d+ carriers: EARFCN ([\d ]+)")
+_RE_TRK_CYC = re.compile(r"^(\d\d:\d\d:\d\d)\S*\s+(?:E(\d+)\s+)?#(\d+)\s+([\d.]+)s\s+gain\s+(\S+)\s+(.*?dBFS(?: CLIPPING)?)\s+(.*?)\s*"
+                         r"(?:\(record ([\d.]+)s, (quick check|search) ([\d.]+)s(, full)?(?:, air covered (\d+)%)?\))?\s*$")
+
+
+def _lte_mhz(earfcn):
+    try:
+        import lte_decode as L
+        m = L.earfcn_to_mhz(int(earfcn))
+        return ("%.1f" % m, str(L.mhz_to_earfcn(m)[1])) if m else ("", "")
+    except Exception:                                       # noqa: BLE001
+        return ("", "")
+
+
+def _lte_track_parse(sup):
+    """Walk this run of LTE track carrier's output once -> (per-cell rows, per-cycle rows, carriers, cycles).
+    With several EARFCNs the radio hops: a cycle line starts with "E<earfcn> #n"; the NEW PCI / result lines
+    printed just before it belong to that cycle's carrier, the bearing lines just after it too."""
     ok, path = _running_or_recent(sup, "lte_track")
     if not ok:
         return None
-    earfcn, mhz, band, cycles = ["", "", "", ""], [""], [""], [0]
-    by = {}
+    single = [None]
+    by, cyc_rows, pending, carriers = {}, [], [], []
+    cur = [None]
+    ncyc = {}
 
-    def row(pci):
-        a = by.get(pci)
+    def row(e, pci):
+        k = (str(e), pci)
+        a = by.get(k)
         if a is None:
-            a = by[pci] = {"earfcn": earfcn[0], "mhz": mhz[0], "band": band[0], "pci": pci, "cat": "none",
-                           "result": "not decoded", "cell_id": "", "operator": "", "enb": "", "sector": "",
-                           "tac": "", "strength": "", "how": "", "bearing": "", "conf": "", "by": ""}
+            mhz, band = _lte_mhz(e)
+            a = by[k] = {"earfcn": str(e), "mhz": mhz, "band": band, "pci": pci, "cat": "none",
+                         "result": "not decoded", "cell_id": "", "operator": "", "enb": "", "sector": "",
+                         "tac": "", "strength": "", "how": "", "bearing": "", "conf": "", "by": "", "seen": 0}
         return a
 
-    for line in _this_run(DB.tail(path, 1500)):
+    def apply(e, ev):
+        kind, m = ev
+        if kind == "new":
+            a = row(e, int(m.group(1)))
+            a["strength"], a["how"] = m.group(2), m.group(3)
+        elif kind == "dec":
+            a = row(e, int(m.group(1)))
+            a["cat"], a["result"] = "ok", "decoded"
+            a["cell_id"], a["enb"], a["sector"], a["tac"] = (m.group(2), m.group(3) or "", m.group(4) or "",
+                                                             m.group(5) or "")
+            a["operator"] = "%s %s-%s" % (m.group(6).strip(), m.group(7), m.group(8))
+        elif kind == "line":
+            a = row(e, int(m.group(1)))
+            if a["cat"] != "ok":
+                cat, _label = _cat_of(m.group(2))
+                a["cat"], a["result"] = cat, m.group(2).strip()
+            a["how"] = a["how"] or m.group(3)
+
+    for line in _this_run(DB.tail(path, 3000)):
         line = _ANSI.sub("", line)
         mh = _RE_TRK_HEAD.search(line)
         if mh:
-            earfcn[0], mhz[0], band[0] = mh.group(1), mh.group(2), mh.group(3)
+            single[0] = mh.group(1)
+            carriers = [mh.group(1)]
             continue
-        mcy = _RE_TRK_CYCLE.search(line)
-        if mcy:
-            cycles[0] = max(cycles[0], int(mcy.group(1)))
-        mnew = _RE_TRK_NEW.search(line)
-        if mnew:
-            a = row(int(mnew.group(1)))
-            a["strength"], a["how"] = mnew.group(2), mnew.group(3)
+        mh = _RE_TRK_HEADM.search(line)
+        if mh:
+            carriers = mh.group(1).split()
             continue
-        mb = _RE_TRK_BRG.search(line)                       # live bearing line (both antennas)
-        if mb:
-            a = row(int(mb.group(1)))
+        mc = _RE_TRK_CYC.search(line)
+        if mc:
+            e = mc.group(2) or single[0] or (carriers[0] if carriers else "?")
+            cur[0] = e
+            for ev in pending:
+                apply(e, ev)
+            pending = []
+            ncyc[e] = max(ncyc.get(e, 0), int(mc.group(3)))
+            heard = re.findall(r"PCI (\d+) (.*?) \[([^\]]+)\]", mc.group(7))
+            for pci, _lab, st in heard:
+                a = row(e, int(pci))
+                a["seen"] += 1
+                if st != "sector":
+                    a["strength"] = st
+            cyc_rows.append({"cat": "ok" if heard else "empty", "t": mc.group(1), "earfcn": e, "cycle": mc.group(3),
+                             "secs": mc.group(4), "gain": mc.group(5), "level": mc.group(6),
+                             "cells": ", ".join("%s [%s]" % (p, st) for p, _l, st in heard) or "none heard",
+                             "mode": (mc.group(9) or "") + (" + decode" if mc.group(11) else ""),
+                             "air": (mc.group(12) + "%") if mc.group(12) else "", "bearings": ""})
+            continue
+        mb = _RE_TRK_BRG.search(line)
+        if mb and cur[0] is not None:
+            a = row(cur[0], int(mb.group(1)))
             a["bearing"], a["conf"], a["by"] = "%s°" % mb.group(2), mb.group(3), mb.group(4)
             if "fake" in mb.group(6):
                 a["bearing"] += " ⚠ 2 directions"
+            if cyc_rows and cyc_rows[-1]["earfcn"] == cur[0]:
+                r = cyc_rows[-1]
+                r["bearings"] = (r["bearings"] + "  " if r["bearings"] else "") + "%s: %s° (%s)" % (
+                    mb.group(1), mb.group(2), mb.group(3))
             continue
-        md = _RE_DECODED.search(line)                       # result_line for a decoded cell
-        if md:
-            a = row(int(md.group(1)))
-            a["cat"], a["result"] = "ok", "decoded"
-            a["cell_id"], a["enb"], a["sector"], a["tac"] = (
-                md.group(2), md.group(3) or "", md.group(4) or "", md.group(5) or "")
-            a["operator"] = "%s %s-%s" % (md.group(6).strip(), md.group(7), md.group(8))
+        m = _RE_TRK_NEW.search(line)
+        if m:
+            pending.append(("new", m))
             continue
-        ml = _RE_TRK_LINE.search(line)                      # result_line for a cell not (yet) decoded
-        if ml and "decoded  Cell ID" not in line:
-            a = row(int(ml.group(1)))
-            if a["cat"] != "ok":
-                cat, label = _cat_of(ml.group(2))
-                a["cat"], a["result"] = cat, ml.group(2).strip()
-            a["how"] = a["how"] or ml.group(3)
-    if not by:
+        m = _RE_DECODED.search(line)
+        if m:
+            pending.append(("dec", m))
+            continue
+        m = _RE_TRK_LINE.search(line)
+        if m and "decoded  Cell ID" not in line:
+            pending.append(("line", m))
+    for ev in pending:                                     # output after the last cycle line
+        apply(cur[0] or single[0] or (carriers[0] if carriers else "?"), ev)
+    return by, cyc_rows, carriers, ncyc
+
+
+def _lte_track_attempts(sup):
+    p = _lte_track_parse(sup)
+    if not p or not p[0]:
         return None
-    atts = [by[p] for p in sorted(by)]
-    label = "%s  (EARFCN %s, %s MHz, %d cycles)" % (TOOLBYK["lte_track"]["label"], earfcn[0] or "?",
-                                                    mhz[0] or "?", cycles[0])
+    by, _cyc, carriers, ncyc = p
+    atts = [by[k] for k in sorted(by, key=lambda k: (int(k[0]) if k[0].isdigit() else 0, k[1]))]
+    for a in atts:
+        a["heard"] = "%d/%d" % (a["seen"], ncyc.get(a["earfcn"], 0)) if ncyc.get(a["earfcn"]) else ""
+    label = "%s  (EARFCN %s, %s cycles)" % (
+        TOOLBYK["lte_track"]["label"], " + ".join(carriers) or "?",
+        " + ".join(str(ncyc.get(c, 0)) for c in carriers) or "0")
     cols = [("EARFCN", "earfcn"), ("MHz", "mhz"), ("Band", "band"), ("PCI", "pci"), ("Result", "result"),
             ("Cell ID", "cell_id"), ("Operator", "operator"), ("eNB", "enb"), ("Sector", "sector"),
-            ("TAC", "tac"), ("Strength", "strength"), ("Bearing", "bearing"), ("Confidence", "conf"),
-            ("Bearing from", "by"), ("Found by", "how")]
-    return _finish(atts, cols, label)
+            ("TAC", "tac"), ("Strength", "strength"), ("Heard", "heard"), ("Bearing", "bearing"),
+            ("Confidence", "conf"), ("Bearing from", "by"), ("Found by", "how")]
+    return _finish(atts[::-1], cols, label)
+
+
+def _lte_track_log(sup):
+    p = _lte_track_parse(sup)
+    if not p or not p[1]:
+        return None
+    cols = [("Time", "t"), ("EARFCN", "earfcn"), ("Cycle", "cycle"), ("Took s", "secs"), ("Gain", "gain"),
+            ("Level", "level"), ("How", "mode"), ("Air covered", "air"), ("Cells heard [strength]", "cells"),
+            ("Bearings (PCI: deg (conf))", "bearings")]
+    return _log_table(p[1], cols, "LTE track carrier - every cycle (newest first)")
+
+
+def _log_table(rows, cols, label, keep=300):
+    out = [{"cat": a.get("cat", "empty"), "vals": [a.get(src, "") for _l, src in cols]} for a in rows[-keep:][::-1]]
+    return {"label": label, "cols": [c[0] for c in cols], "rows": out, "log": True, "total": len(rows)}
 
 
 # ---- GSM track cell (camp on one ARFCN): the cell(s) on it, with the live decode-rate stats ----
@@ -1556,47 +1689,99 @@ _RE_GTRK_CELL = re.compile(r"(?:([\d.]+)s\s+)?ARFCN\s+(\d+)\s+([\d.]+) MHz\s+Cel
 _RE_GTRK_STATS = re.compile(r"(\d+) decoded, (\d+) missed \(([\d.]+)% caught\), longest gap ([\d.]+) s, restarts (\d+)")
 
 
-def _gsm_track_attempts(sup):
+_RE_GTRK_HEADM = re.compile(r"GSM tracking\s+\d+ ARFCNs: ([\d ]+)")
+_RE_GTRK_VISIT = re.compile(r"^(\d\d:\d\d:\d\d)\S*\s+#(\d+) ARFCN (\d+)\s+([\d.]+)s\s+(quick check|full decode): (.*)$")
+
+
+def _gsm_track_parse(sup):
     ok, path = _running_or_recent(sup, "gsm_track")
     if not ok:
         return None
-    arfcn, mhz, stats = ["", ""], [""], [""]
-    by = {}
-    for line in _this_run(DB.tail(path, 1500)):
+    arfcns, mhz, stats = [], {}, [""]
+    by, log = {}, []
+    visits = {}
+    for line in _this_run(DB.tail(path, 3000)):
         line = _ANSI.sub("", line)
         mh = _RE_GTRK_HEAD.search(line)
         if mh:
-            arfcn[0], mhz[0] = mh.group(1), mh.group(2)
+            arfcns, mhz[mh.group(1)] = [mh.group(1)], mh.group(2)
+            continue
+        mh = _RE_GTRK_HEADM.search(line)
+        if mh:
+            arfcns = mh.group(1).split()
             continue
         ms = _RE_GTRK_STATS.search(line)
         if ms:
             stats[0] = "%s decoded, %s missed, %s%% caught, longest gap %ss, %s restart(s)" % (
                 ms.group(1), ms.group(2), ms.group(3), ms.group(4), ms.group(5))
+        mv = _RE_GTRK_VISIT.search(line)
+        if mv:
+            v = visits.setdefault(mv.group(3), {"n": 0, "sync": 0})
+            v["n"] = max(v["n"], int(mv.group(2)))
+            res = mv.group(6).strip()
+            if res != "NO SYNC":
+                v["sync"] += 1
+            log.append({"t": mv.group(1), "arfcn": mv.group(3), "visit": mv.group(2), "secs": mv.group(4),
+                        "how": mv.group(5), "result": res,
+                        "cat": "ok" if res.startswith("Cell ID") else ("part" if res.startswith("synced") else "none")})
+            continue
         mc = _RE_GTRK_CELL.search(line)
         if mc:
             cid = mc.group(4)
-            a = by.get(cid)
+            key = (mc.group(2), cid)
+            mhz[mc.group(2)] = mc.group(3)
+            a = by.get(key)
             if a is None:
-                a = by[cid] = {"arfcn": mc.group(2), "mhz": mc.group(3), "cell_id": cid, "lac": mc.group(5),
+                a = by[key] = {"arfcn": mc.group(2), "mhz": mc.group(3), "cell_id": cid, "lac": mc.group(5),
                                "operator": "%s %s-%s" % (mc.group(6), mc.group(7), mc.group(8)),
                                "power": "", "gap": "", "decodes": 0, "cat": "ok", "result": "decoded"}
             a["decodes"] += 1
             a["power"] = mc.group(9)
             if mc.group(1):
                 a["gap"] = mc.group(1)
-    if not by and not arfcn[0]:
+            if not arfcns or len(arfcns) == 1:            # single-channel mode: every decode is a log row
+                log.append({"t": line[:8], "arfcn": mc.group(2), "visit": "", "secs": mc.group(1) or "",
+                            "how": "continuous", "result": "Cell ID %s LAC %s %s power %s" % (
+                                cid, mc.group(5), a["operator"], mc.group(9)), "cat": "ok"})
+    return arfcns, mhz, stats[0], by, log, visits
+
+
+def _gsm_track_attempts(sup):
+    p = _gsm_track_parse(sup)
+    if not p:
         return None
-    atts = list(by.values()) or [{"arfcn": arfcn[0], "mhz": mhz[0], "cell_id": "", "lac": "", "operator": "",
-                                  "power": "", "gap": "", "decodes": 0, "cat": "empty", "result": "no cell yet"}]
-    label = "%s  (ARFCN %s%s)" % (TOOLBYK["gsm_track"]["label"], arfcn[0] or "?",
-                                  " - " + stats[0] if stats[0] else "")
+    arfcns, mhz, stats, by, _log, visits = p
+    if not by and not arfcns:
+        return None
+    atts = list(by.values())
+    have = {a["arfcn"] for a in atts}
+    for x in arfcns:
+        if x not in have:
+            atts.append({"arfcn": x, "mhz": mhz.get(x, ""), "cell_id": "", "lac": "", "operator": "", "power": "",
+                         "gap": "", "decodes": 0, "cat": "empty", "result": "no cell yet"})
+    for a in atts:
+        v = visits.get(a["arfcn"])
+        a["visits"] = "%d synced of %d" % (v["sync"], v["n"]) if v else ""
+    label = "%s  (ARFCN %s%s)" % (TOOLBYK["gsm_track"]["label"], " + ".join(arfcns) or "?",
+                                  " - " + stats if stats else "")
     cols = [("ARFCN", "arfcn"), ("MHz", "mhz"), ("Cell ID", "cell_id"), ("Operator", "operator"),
-            ("LAC", "lac"), ("Power", "power"), ("Decodes", "decodes"), ("Last gap s", "gap")]
-    return _finish(atts, cols, label)
+            ("LAC", "lac"), ("Power", "power"), ("Decodes", "decodes"), ("Visits", "visits"), ("Last gap s", "gap")]
+    return _finish(sorted(atts, key=lambda a: int(a["arfcn"]) if a["arfcn"].isdigit() else 0)[::-1], cols, label)
+
+
+def _gsm_track_log(sup):
+    p = _gsm_track_parse(sup)
+    if not p or not p[4]:
+        return None
+    cols = [("Time", "t"), ("ARFCN", "arfcn"), ("Visit", "visit"), ("Took s", "secs"), ("How", "how"),
+            ("Result", "result")]
+    return _log_table(p[4], cols, "GSM track cell - every visit / decode (newest first)")
 
 
 # ---- Wi-Fi watch channel (camp on one channel): the devices heard on it ----
 _RE_WW_HEAD = re.compile(r"Watching (\S+) GHz channel (\d+) \((\d+) MHz\)")
+_RE_WW_HEADM = re.compile(r"Watching (\d+) channels \(([\d ]+)\)|Watching network \"(.*)\"")
+_RE_WW_READ = re.compile(r"^(\d\d:\d\d:\d\d)\S*\s+read #(\d+)\s+(\S+) GHz ch (\d+)\s+([\d.]+)s\s+(\d+) frames\s+(\d+) new devices?\s+(\d+) devices?(.*)$")
 _RE_WW_COUNT = re.compile(r"channel \d+(?: - final)?\s*-\s*(\d+) devices?, (\d+) frames")
 
 
@@ -1613,6 +1798,13 @@ def _wifi_watch_attempts(sup):
         mh = _RE_WW_HEAD.search(line)
         if mh:
             band[0], chan[0], mhz[0] = mh.group(1), mh.group(2), mh.group(3)
+        mh = _RE_WW_HEADM.search(line)
+        if mh:
+            if mh.group(2):
+                chs = mh.group(2).split()
+                chan[0] = " ".join(chs) if len(chs) <= 6 else "%d channels" % len(chs)
+            else:
+                chan[0] = 'finding "%s"' % mh.group(3)
         mco = _RE_WW_COUNT.search(line)
         if mco:
             count[0] = "%s devices, %s frames" % (mco.group(1), mco.group(2))
@@ -1634,19 +1826,131 @@ def _wifi_watch_attempts(sup):
     for d in (tables[0][1] if tables[0] else []):
         role = d.get("role", "")
         cat = "ok" if role.upper() == "AP" else ("part" if (d.get("sent") or d.get("recv")) else "none")
-        atts.append({"mac": d.get("MAC", ""), "role": role, "who": d.get("who", ""), "sent": d.get("sent", ""),
+        atts.append({"mac": d.get("MAC", ""), "role": role, "who": d.get("who", ""), "ch": d.get("ch", chan[0]),
+                     "sent": d.get("sent", ""),
                      "recv": d.get("recv", ""), "snr": d.get("SNR", ""), "net": d.get("on network", ""),
                      "cat": cat, "result": role or "device"})
     if not atts:
-        atts = [{"mac": "", "role": "", "who": "", "sent": "", "recv": "", "snr": "", "net": "",
+        atts = [{"mac": "", "role": "", "who": "", "ch": "", "sent": "", "recv": "", "snr": "", "net": "",
                  "cat": "empty", "result": "nothing heard yet"}]
     label = "%s  (channel %s%s%s)" % (TOOLBYK["wifi_watch"]["label"], chan[0] or "?",
                                       ", %s GHz" % band[0] if band[0] else "", " - " + count[0] if count[0] else "")
-    colz = [("MAC", "mac"), ("Role", "role"), ("Talks to", "who"), ("Sent", "sent"), ("Recv", "recv"),
+    colz = [("MAC", "mac"), ("Role", "role"), ("Talks to", "who"), ("Ch", "ch"), ("Sent", "sent"), ("Recv", "recv"),
             ("SNR", "snr"), ("On network", "net"), ("Result", "result")]
     out = _finish(atts, colz, label)
     out["wifi_ch"], out["wifi_band"] = chan[0], band[0]        # so each device row can get a DF button
     return out
+
+
+_RE_NTRK_HEAD = re.compile(r"5G tracking\s+NR-ARFCN (\d+)\s+([\d.]+) MHz")
+_RE_NTRK_HEADM = re.compile(r"5G tracking\s+\d+ carriers: NR-ARFCN ([\d ]+)")
+_RE_NTRK_CYC = re.compile(r"^(\d\d:\d\d:\d\d)\S*\s+N(\d+)\s+#(\d+)\s+([\d.]+)s\s+gain\s+(\S+)\s+(quick check|full decode)\s+(.*)$")
+
+
+def _nr_track_parse(sup):
+    ok, path = _running_or_recent(sup, "nr_track")
+    if not ok:
+        return None
+    carriers, by, log, cur, visits = [], {}, [], [None], {}
+    for line in _this_run(DB.tail(path, 3000)):
+        line = _ANSI.sub("", line)
+        m = _RE_NTRK_HEAD.search(line)
+        if m:
+            carriers = [m.group(1)]
+            continue
+        m = _RE_NTRK_HEADM.search(line)
+        if m:
+            carriers = m.group(1).split()
+            continue
+        m = _RE_NTRK_CYC.search(line)
+        if m:
+            a_ = m.group(2)
+            cur[0] = a_
+            visits[a_] = max(visits.get(a_, 0), int(m.group(3)))
+            heard = re.findall(r"PCI (\d+) (.*?) \[([^\]]+)\]", m.group(7))
+            for pci, lab, info in heard:
+                k = (a_, int(pci))
+                r = by.setdefault(k, {"arfcn": a_, "pci": int(pci), "result": "", "beams": "", "snr": "", "seen": 0,
+                                      "bearing": "", "conf": "", "cat": "part"})
+                r["seen"] += 1
+                if lab.startswith("NCI"):
+                    r["result"], r["cat"] = lab, "ok"
+                elif not r["result"].startswith("NCI"):
+                    r["result"] = lab
+                mb = re.search(r"(\d+) beams", info)
+                ms = re.search(r"SNR ([\d.-]+)", info)
+                if mb:
+                    r["beams"] = mb.group(1)
+                if ms:
+                    r["snr"] = ms.group(1)
+            log.append({"t": m.group(1), "arfcn": a_, "cycle": m.group(3), "secs": m.group(4), "gain": m.group(5),
+                        "how": m.group(6), "cells": ", ".join("%s [%s]" % (p, i) for p, _l, i in heard) or "none heard",
+                        "bearings": "", "cat": "ok" if heard else "empty"})
+            continue
+        m = _RE_TRK_BRG.search(line)
+        if m and cur[0]:
+            r = by.get((cur[0], int(m.group(1))))
+            if r:
+                r["bearing"], r["conf"] = "%s°" % m.group(2), m.group(3)
+            if log and log[-1]["arfcn"] == cur[0]:
+                log[-1]["bearings"] = (log[-1]["bearings"] + "  " if log[-1]["bearings"] else "") + "%s: %s° (%s)" % (
+                    m.group(1), m.group(2), m.group(3))
+    return carriers, by, log, visits
+
+
+def _nr_track_attempts(sup):
+    p = _nr_track_parse(sup)
+    if not p or not (p[1] or p[0]):
+        return None
+    carriers, by, _log, visits = p
+    atts = []
+    for k in sorted(by):
+        r = by[k]
+        r["mhz"] = "%.2f" % _nr_mhz(r["arfcn"])
+        r["heard"] = "%d/%d" % (r["seen"], visits.get(r["arfcn"], 0))
+        atts.append(r)
+    if not atts:
+        atts = [{"arfcn": " + ".join(carriers), "cat": "empty", "result": "nothing heard yet"}]
+    label = "%s  (NR-ARFCN %s, %s visits)" % (TOOLBYK["nr_track"]["label"], " + ".join(carriers) or "?",
+                                             " + ".join(str(visits.get(c, 0)) for c in carriers) or "0")
+    cols = [("NR-ARFCN", "arfcn"), ("MHz", "mhz"), ("PCI", "pci"), ("Result", "result"), ("Beams", "beams"),
+            ("SNR", "snr"), ("Heard", "heard"), ("Bearing", "bearing"), ("Confidence", "conf")]
+    return _finish(atts[::-1], cols, label)
+
+
+def _nr_mhz(arfcn):
+    try:
+        import df_blade as D
+        return D.nr_arfcn_to_mhz(int(arfcn))
+    except Exception:                                       # noqa: BLE001
+        return 0.0
+
+
+def _nr_track_log(sup):
+    p = _nr_track_parse(sup)
+    if not p or not p[2]:
+        return None
+    cols = [("Time", "t"), ("NR-ARFCN", "arfcn"), ("Cycle", "cycle"), ("Took s", "secs"), ("Gain", "gain"),
+            ("How", "how"), ("Cells heard [beams, SNR]", "cells"), ("Bearings (PCI: deg (conf))", "bearings")]
+    return _log_table(p[2], cols, "5G track - every cycle (newest first)")
+
+
+def _wifi_watch_log(sup):
+    ok, path = _running_or_recent(sup, "wifi_watch")
+    if not ok:
+        return None
+    rows = []
+    for raw in _this_run(DB.tail(path, 3000)):
+        m = _RE_WW_READ.search(_ANSI.sub("", raw))
+        if m:
+            rows.append({"t": m.group(1), "read": m.group(2), "ch": "%s (%s GHz)" % (m.group(4), m.group(3)),
+                         "secs": m.group(5), "frames": m.group(6), "new": m.group(7), "devs": m.group(8),
+                         "cat": "ok" if int(m.group(6)) else "empty"})
+    if not rows:
+        return None
+    cols = [("Time", "t"), ("Read", "read"), ("Channel", "ch"), ("Took s", "secs"), ("Frames", "frames"),
+            ("New devices", "new"), ("Devices", "devs")]
+    return _log_table(rows, cols, "Wi-Fi watch - every read (newest first)")
 
 
 # ---- Modem + SDR compare: one row per cell either side found, from the "found by either" tables ----
@@ -1718,7 +2022,7 @@ def _attempts(sup):
     """Per-frequency attempts table for each SDR scan/track that is running or recently ran."""
     out = {}
     for tool, fn in (("lte", _lte_attempts), ("nr", _nr_attempts), ("gsm", _gsm_attempts),
-                     ("wifi", _wifi_attempts), ("lte_track", _lte_track_attempts),
+                     ("wifi", _wifi_attempts), ("lte_track", _lte_track_attempts), ("nr_track", _nr_track_attempts),
                      ("gsm_track", _gsm_track_attempts), ("wifi_watch", _wifi_watch_attempts)):
         t = fn(sup)
         if t:
@@ -1730,6 +2034,11 @@ def _attempts(sup):
     t = _modem_timing_attempts(sup)
     if t:
         out["modem_timing"] = t
+    for tool, fn in (("lte_track_log", _lte_track_log), ("gsm_track_log", _gsm_track_log),
+                     ("wifi_watch_log", _wifi_watch_log), ("nr_track_log", _nr_track_log)):
+        t = fn(sup)
+        if t:
+            out[tool] = t
     return out
 
 
@@ -2013,6 +2322,7 @@ td .pill{font-size:11px;padding:1px 8px;border-radius:999px;font-weight:600}
 .kpi b{display:block;font-size:16px;font-variant-numeric:tabular-nums}.kpi span{font-size:11px;color:var(--mute)}
 .meter{height:8px;background:#1c242e;border-radius:4px;overflow:hidden;width:180px;display:inline-block;vertical-align:middle}
 .meter>i{display:block;height:100%}
+.warnbox{background:#3a2a10;border:1px solid #6b4e17;color:#f0c674;border-radius:8px;padding:8px 12px;margin:6px 0}
 .empty{padding:22px;text-align:center;color:var(--mute);border:1px dashed var(--line);border-radius:10px}
 .dial{font-family:ui-monospace,monospace;color:var(--mute)}
 /* ---- tools ---- */
@@ -2035,6 +2345,7 @@ a.dl{color:#58a6ff;text-decoration:none}a.dl:hover{text-decoration:underline}
 .grid3 .tcard{background:var(--panel2);border:1px solid var(--line2);border-radius:8px;padding:8px 10px}
 .grid3 .tcard h3{font-size:11px;margin:0 0 6px;color:#9fc3ea;text-transform:uppercase;letter-spacing:.05em}
 .grid3 .stat span:last-child{font-weight:600}
+tr.lg.empty td{color:#6e7681}tr.lg.none td:last-child{color:var(--bad)}tr.lg.part td:last-child{color:#adbac7}
 .rtab{margin:0 0 16px}.rtab:last-child{margin-bottom:0}
 .rtab .rh{display:flex;align-items:baseline;gap:8px;margin:0 0 6px}.rtab .rh b{font-size:13px;color:#9fc3ea}
 h3.sub{margin:12px 0 6px;color:#9fc3ea;font-size:11px;text-transform:uppercase;letter-spacing:.06em}
@@ -2157,6 +2468,12 @@ function dfzero(a){if(a==='zero'&&!confirm('Is the front of the car pointing str
 function med(a){if(!a.length)return null;a=a.slice().sort((x,y)=>x-y);let m=a.length>>1;return a.length%2?a[m]:(a[m-1]+a[m])/2}
 // The two sync bursts of each 10 ms frame can come from different tower antennas: show one bearing per group
 // (strong / weak) instead of only the blend, and highlight the stronger one.
+function groupNote(bs){let g={};
+ for(const r of bs){if(r.bearing===''||!/strong|weak|beam|SCH|FCCH/.test(r.frame||''))continue;(g[r.frame]=g[r.frame]||[]).push(parseFloat(r.bearing))}
+ let ks=Object.keys(g);if(ks.length<2)return '';
+ let m=ks.map(k=>[k,med(g[k])]),lo=Math.min(...m.map(x=>x[1])),hi=Math.max(...m.map(x=>x[1]));
+ return `<div style="margin-top:8px;font-size:12.5px">per group: ${m.map(x=>`${x[0]} <b>${x[1]>=0?'+':''}${x[1].toFixed(1)}°</b>`).join(' · ')}`+
+  (hi-lo>10?` <span class=yellow>- they disagree by ${(hi-lo).toFixed(0)}°, so the big number (their average) is not trustworthy: check the antenna spacing/placement, or it is a reflection</span>`:` <span class=green>- they agree</span>`)+`</div>`}
 function syncGroups(bs){let g={};
  for(const r of bs){let k=String(r.frame||'sync');(g[k]=g[k]||{snr:[],br:[]});
    if(r.snr!=='')g[k].snr.push(parseFloat(r.snr));if(r.bearing!=='')g[k].br.push(parseFloat(r.bearing))}
@@ -2199,20 +2516,26 @@ function renderHeader(s){let j=s.jobs||{},hw=s.hw||{},sy=s.sys||{},p=[];
 function dial(deg){let w=31,i=Math.max(0,Math.min(w-1,Math.round((deg+90)/180*(w-1))));return '['+'-'.repeat(i)+'|'+'-'.repeat(w-1-i)+']'}
 function st(l,v){return `<div class=stat><span>${l}</span><span>${v}</span></div>`}
 const RCATS=[['all','All'],['ok','Decoded'],['part','Partial'],['none','Nothing'],['empty','Empty']];
-const RUNIT={lte:'freq',nr:'freq',gsm:'ARFCN',wifi:'channel',lte_track:'cell',gsm_track:'cell',
+const RUNIT={lte:'freq',nr:'freq',gsm:'ARFCN',wifi:'channel',lte_track:'cell',gsm_track:'cell',nr_track:'cell',
  wifi_watch:'device',compare:'cell',compare_gsm:'cell',compare_both:'cell',sync:'cell',modem_timing:'band'};
-const RORDER=['lte','lte_track','nr','gsm','gsm_track','wifi','wifi_watch','compare','compare_gsm','compare_both','sync','modem_timing'];
+const RORDER=['lte','lte_track','lte_track_log','nr','nr_track','nr_track_log','gsm','gsm_track','gsm_track_log','wifi','wifi_watch','wifi_watch_log','compare','compare_gsm','compare_both','sync','modem_timing'];
 function setFilter(f){FILTER=f;renderResults(CUR)}
 function cell(v){return (v===''||v==null)?'<span class=grey>-</span>':v}
 function attTable(k,tb,run){let ri=tb.cols.indexOf('Result'),unit=RUNIT[k]||'row';
- let mi=k==='wifi_watch'?tb.cols.indexOf('MAC'):-1,dfc=mi>=0&&tb.wifi_ch;
+ if(tb.log)return logTable(k,tb,run);
+ let mi=k==='wifi_watch'?tb.cols.indexOf('MAC'):-1,ci=tb.cols.indexOf('Ch'),dfc=mi>=0;
+ const rowch=r=>{let c=String(ci>=0?r.vals[ci]:tb.wifi_ch||'').match(/\\d+/);return c?c[0]:''};
  let rows=tb.rows.filter(r=>FILTER==='all'||r.cat===FILTER),h='';
  h+=`<div class=rtab><div class=rh><b>${tb.label}</b><small class=grey>${rows.length} of ${tb.rows.length} ${unit}${run?' · running':' · stopped'}</small></div>`;
  if(!rows.length)h+=`<small class=grey>nothing matches this filter yet</small>`;
  else h+=`<div class=tbox><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+(dfc?'<th>':'')+`</tr></thead><tbody>`+
    rows.map(r=>`<tr>`+r.vals.map((v,i)=>i===ri?`<td><span class="pill ${r.cat}">${cell(v)}</span>`:`<td>${cell(v)}`).join('')+
-     (dfc?`<td>${wfbtn(tb.wifi_ch,tb.wifi_band,r.vals[mi],'')}`:'')+`</tr>`).join('')+`</tbody></table></div>`;
+     (dfc?`<td>${wfbtn(rowch(r),(tb.wifi_band==='6'?'6':''),r.vals[mi],'')}`:'')+`</tr>`).join('')+`</tbody></table></div>`;
  return h+`</div>`}
+function logTable(k,tb,run){
+ let h=`<div class=rtab><div class=rh><b>${tb.label}</b><small class=grey>${tb.rows.length}${tb.total>tb.rows.length?' newest of '+tb.total:''} rows${run?' · running':' · stopped'}</small></div>`;
+ return h+`<div class=tbox style="max-height:300px"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`</tr></thead><tbody>`+
+   tb.rows.map(r=>`<tr class="lg ${r.cat}">`+r.vals.map(v=>`<td>${cell(v)}`).join('')+`</tr>`).join('')+`</tbody></table></div></div>`}
 function renderResults(s){if(!s)return;let at=s.attempts||{},rs=s.results||{},rh='';
  document.getElementById('rfilter').innerHTML = Object.keys(at).length
    ? RCATS.map(c=>`<span class="chip${FILTER===c[0]?' on':''}" onclick="setFilter('${c[0]}')">${c[1]}</span>`).join('') : '';
@@ -2221,8 +2544,9 @@ function renderResults(s){if(!s)return;let at=s.attempts||{},rs=s.results||{},rh
  // the "access points" table below with an empty block), so skip it when empty.
  const skipAtt=(k,tb)=>k==='wifi'&&!(tb.rows&&tb.rows.length);
  let shown={};
- for(const k of RORDER)if(at[k]){if(!skipAtt(k,at[k]))rh+=attTable(k,at[k],s.jobs[k]&&s.jobs[k].running);shown[k]=1}
- for(const k in at)if(!shown[k]&&!skipAtt(k,at[k]))rh+=attTable(k,at[k],s.jobs[k]&&s.jobs[k].running);
+ const jr=k=>{let j=s.jobs[k.replace(/_log$/,'')];return j&&j.running};
+ for(const k of RORDER)if(at[k]){if(!skipAtt(k,at[k]))rh+=attTable(k,at[k],jr(k));shown[k]=1}
+ for(const k in at)if(!shown[k]&&!skipAtt(k,at[k]))rh+=attTable(k,at[k],jr(k));
  // the modems' own cell tables (2G CALYX, 5G Quectel): one row per cell, strongest first
  for(const [k,who] of [['modem2g','CALYX'],['modem5g','Quectel']]){if(!rs[k])continue;
    let tb=rs[k],run=s.jobs[k]&&s.jobs[k].running,ti=tb.cols.indexOf('Tech'),ri=tb.cols.findIndex(c=>c==='RSRP'||c==='RSSI');
@@ -2306,15 +2630,16 @@ function load(s){if(!s||!s.sys){return}
  let d=s.df,dh='';
  if(d&&d.target){let t=d.target,b=d.bearing;
    dh=t.wifi?`<div class=row><span class="tech tw">Wi-Fi</span><b class=dftarget>${t.mac}</b> ${t.ssid||''} channel ${t.channel} (${t.band} GHz) <small class=grey>MAC-gated: only this device's frames${t.ofdm_only?' · OFDM only (this AP has 802.11b off: 20 Msps, faster)':''}</small></div>`+
-       (t.spacing_ok?'':`<div class=yellow>spacing is wider than half a wavelength (${t.half_wave_mm} mm here) - bearings will be ambiguous; move the antennas closer and set spacing</div>`)
+       ''
      :t.freq?`<div class=row>${t.tech==='GSM'?'<span class="tech t2">2G</span>':'<span class="tech t5">5G</span>'}<b class=dftarget>${t.tech==='GSM'?'ARFCN '+t.chan+' · BSIC '+t.id:'NR-ARFCN '+t.chan+' · PCI '+t.id}</b> ${t.operator||''} ${t.cell_id!=null?'Cell ID '+t.cell_id:''} ${t.gated?(t.tech==='GSM'?'<small class=grey>BSIC-gated: only this BTS (its SCH sync bursts, BSIC decoded and checked, plus the FCCH before each)</small>':'<small class=grey>PCI-gated: only sync blocks from this gNB (PSS+SSS+PBCH), every beam</small>'):`<small class=yellow>frequency-only: strongest signal on this channel${t.tech==='GSM'?' (200 kHz)':''}, not gated to this ${t.tech==='GSM'?'BSIC':'PCI'} yet</small>`}</div>`
      :`<div class=row><span class="tech t4">4G</span><b class=dftarget>EARFCN ${t.earfcn} · PCI ${t.pci}</b> ${t.operator||''} ${t.cell_id!=null?'Cell ID '+t.cell_id:''}</div>`;
+   if(t.spacing_ok===false)dh+=`<div class=warnbox><b>Antennas too far apart for this frequency.</b> ${t.mhz?t.mhz+' MHz needs':'This needs'} spacing under <b>${t.half_wave_mm} mm</b>, but spacing is set to ${Math.round((parseFloat(document.getElementById('sp').value)||0)*1000)} mm - the bearing will jump about and can point the wrong way. Move the antennas closer and type the real spacing in the top bar.</div>`;
    {let col=b?(b.conf>0.6?'green':b.conf>0.3?'yellow':'grey'):'grey',cc=b?(b.conf>0.6?'var(--ok)':b.conf>0.3?'var(--warn)':'var(--mute)'):'var(--mute)';
      dh+=`<div class=hero><div>${compass(b?b.bearing:null,cc)}</div><div>`+
        (b?`<div class=row style="align-items:baseline"><span class="big ${col}">${b.bearing>=0?'+':''}${b.bearing.toFixed(1)}°</span><span class=grey>${b.bearing>3?'to the right':b.bearing<-3?'to the left':'straight ahead'}</span></div>`+
           `<div class=row style="margin-top:8px"><span>confidence</span><span class=meter><i style="width:${Math.round(100*Math.max(0,Math.min(1,b.conf)))}%;background:${cc}"></i></span><b class="${col}">${b.conf.toFixed(2)}</b><small class=grey>${b.conf>0.6?'good':b.conf>0.3?'fair':'weak - keep still or move closer'}</small></div>`
          :`<div class="big grey">—</div><div class=grey style="margin-top:6px">${dfon?'waiting for the first bearing…':'press <b>▶ start Direction find</b>'}</div>`)+
-       `<div class=grey style="margin-top:8px;font-size:12px">0° = straight ahead of the antenna pair, + right, − left. A two-antenna pair cannot tell front from back.</div></div></div>`}
+       groupNote(d.bursts||[])+`<div class=grey style="margin-top:8px;font-size:12px">0° = straight ahead of the antenna pair, + right, − left. A two-antenna pair cannot tell front from back.</div></div></div>`}
    if(b&&b.clone)dh+=`<div class=red><b>PCI seen from more than one direction - possible clone / fake cell</b></div>`;
    {let c=d.cal;dh+=`<div class=row style="margin-top:4px"><small>zero offset ${c&&c.cal_phase!=null?`<b>${c.cal_phase>=0?'+':''}${c.cal_phase.toFixed(3)} rad</b> <span class=grey>set ${String(c.utc||'').slice(11,16)} UTC from ${c.bursts} bursts (read ${c.was_deg}° before)</span>`:'<span class=yellow>not set for this frequency</span>'}</small>`+
      `<button onclick="dfzero('zero')" title="Point the front of the car straight at this target, let DF run ~10 s, then press">zero here (pointing straight at it)</button>`+

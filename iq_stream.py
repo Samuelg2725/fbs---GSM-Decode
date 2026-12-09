@@ -117,6 +117,10 @@ class _StreamBase(object):
     def set_gain(self, g1, g2):
         pass
 
+    def set_freq(self, freq_hz):
+        """Retune the running stream (no stop/start). Samples from before the retune are still in the ring."""
+        self.freq_hz = freq_hz
+
     def close(self):
         self._stop.set()
         self.thread.join(timeout=3.0)
@@ -174,6 +178,13 @@ class BladeStream(_StreamBase):
                 self.lib.bladerf_set_gain(self.dev, ch, int(self.gain[i]))
             except Exception:                    # noqa: BLE001
                 pass
+
+    def set_freq(self, freq_hz):
+        self.freq_hz = freq_hz
+        for ch in self.chans:
+            r = self.lib.bladerf_set_frequency(self.dev, ch, int(freq_hz))
+            if r < 0:
+                raise RuntimeError("retune failed: %s" % self.lib.bladerf_strerror(r).decode())
 
     def _run(self):
         ct = self.ct
@@ -265,6 +276,7 @@ class StreamRadio(object):
     .covered() / .elapsed() say how much of the air time was handed out."""
 
     SETTLE_S = 0.005
+    RETUNE_SETTLE_S = 0.003          # the AD9361 settles in well under 1 ms; 3 ms margin
 
     def __init__(self, dual=True, buffer_s=2.5, opener=None):
         self.dual = dual
@@ -292,6 +304,14 @@ class StreamRadio(object):
         import lte_decode as L
         gain2 = gain if gain2 is None else gain2
         try:
+            if self.st is not None and self.key[1] == rate and self.key[0] != freq_hz \
+                    and hasattr(self.st, "set_freq"):
+                # hop to another channel on the running stream: retune, use only samples after it settles
+                self.st.set_freq(freq_hz)
+                self.key = (freq_hz, rate)
+                self.min_start = self.st.ring.head + int(rate * self.RETUNE_SETTLE_S)
+                self.last_end = None
+                self.hops = getattr(self, "hops", 0) + 1
             if self.st is None or self.key != (freq_hz, rate):
                 self._open(freq_hz, rate, gain, gain2)
             elif self.gain != (gain, gain2):

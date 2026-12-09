@@ -471,6 +471,92 @@ def track(args, arfcn):
     return 0
 
 
+def track_multi(args, arfcns):
+    """Track several ARFCNs: the radio visits each in turn. The first visit to each (and every
+    --full-every visits after) waits for its Cell ID (SI3, sent about once a second); the visits in between
+    are a quick check - just the FCCH+SCH sync lock (a few hundred ms) to confirm the cell is still on air.
+    One line per visit, so the dashboard can log every cycle."""
+    chans = []
+    for a in arfcns:
+        f = downlink(a)
+        if f is None:
+            C.warn("ARFCN %d is not a GSM downlink channel - skipped" % a)
+        else:
+            chans.append((a, f))
+    if not chans:
+        sys.exit("no valid ARFCN to track")
+    C.heading("GSM tracking   %d ARFCNs: %s   (one visit each in turn)" % (len(chans), " ".join(str(a) for a, _f in chans)))
+    C.info("quick sync check on each visit, full Cell ID decode on the first visit and every %d visits. gain %s. "
+           "Ctrl-C to stop." % (args.full_every, "AGC" if args.agc else "%g" % args.gain))
+    radio = Radio(args)
+    st = {a: {"visits": 0, "cell": None, "stats": TrackStats(), "synced": 0, "nosync": 0} for a, _f in chans}
+    log = open_log(args.log)
+    t_all = time.time()
+    try:
+        while True:
+            for arfcn, freq in chans:
+                s_ = st[arfcn]
+                s_["visits"] += 1
+                full = s_["cell"] is None or s_["visits"] % args.full_every == 1 or args.full_every <= 1
+                t0 = time.time()
+                rx = radio.tune(freq)
+                seen, cell, synced = 0, None, False
+                limit = args.dwell if full else args.sync_secs
+                while time.time() - t0 < limit:
+                    if not synced and rx.synced():
+                        synced = True
+                        if not full:
+                            break
+                    seen, msgs = new_messages(rx, seen)
+                    for m in msgs:
+                        c = si3_cell(blob_of(m), arfcn, freq)
+                        if c:
+                            cell = c
+                    if cell:
+                        synced = True
+                        break
+                    if full and not synced and time.time() - t0 > args.sync_secs:
+                        break                       # no GSM sync at all: do not wait for a Cell ID
+                    time.sleep(0.02)
+                took = time.time() - t0
+                if synced:
+                    s_["synced"] += 1
+                else:
+                    s_["nosync"] += 1
+                if cell:
+                    gap = s_["stats"].add(cell)
+                    s_["cell"] = cell
+                    print(cell_line(cell, gap), flush=True)
+                    if log:
+                        log.write("%s,%d,%d,%d,%d,%d,%s,%s\n" % (C.utc_iso(), arfcn, cell["cid"], cell["lac"],
+                                                                cell["mcc"], cell["mnc"], cell["power"],
+                                                                "" if gap is None else "%.3f" % gap))
+                        log.flush()
+                known = s_["cell"]
+                what = ("Cell ID %d LAC %d %s %03d-%02d power %s" % (
+                    cell["cid"], cell["lac"], cell["operator"] or "?", cell["mcc"], cell["mnc"],
+                    cell["power"] if cell["power"] is not None else "-") if cell else
+                        ("synced" + (" (cell %d)" % known["cid"] if known else "") if synced else "NO SYNC"))
+                print("%s  #%d ARFCN %d  %.1fs  %s: %s" % (
+                    C.c(C.now_stamp(), "grey"), s_["visits"], arfcn, took, "full decode" if full else "quick check",
+                    C.c(what, "green" if cell else ("grey" if synced else "red"))), flush=True)
+    except KeyboardInterrupt:
+        print("")
+    finally:
+        C.ignore_ctrl_c()
+        radio.close()
+        if log:
+            log.close()
+    t = C.Table(["ARFCN", "Cell ID", "Operator", "LAC", "Visits", "Synced", "No sync", "Cell IDs decoded"])
+    for arfcn, _f in chans:
+        s_ = st[arfcn]
+        c = s_["cell"]
+        t.add([arfcn, c["cid"] if c else "-", c["operator"] if c else "-", c["lac"] if c else "-", s_["visits"],
+               s_["synced"], s_["nosync"], s_["stats"].decoded])
+    t.show("GSM multi-ARFCN tracking summary   (%.0f s)" % (time.time() - t_all))
+    return 0
+
+
 def open_log(path):
     if not path:
         return None
@@ -617,6 +703,11 @@ def main():
     ap.add_argument("--bw", type=float, default=None,
                     help="analog filter bandwidth in Hz (default 2e6). Narrow it (e.g. 300e3) when a strong "
                          "neighbouring channel overloads the radio")
+    ap.add_argument("--track", action="store_true",
+                    help="with several --arfcn: track them all (visit each in turn) instead of scanning them")
+    ap.add_argument("--full-every", type=int, default=10,
+                    help="track several: full Cell ID decode every N visits per ARFCN, quick sync check between "
+                         "(default 10)")
     ap.add_argument("--scan", action="store_true",
                     help="with one --arfcn: scan it once (cell identity, then stop) instead of tracking it")
     ap.add_argument("--timing", action="store_true", help="print how long each cell took to decode its Cell ID")
@@ -645,7 +736,7 @@ def main():
     stopped = stop_other_scanners()
     if stopped:
         C.warn("stopped another scanner that was using the radio (pid %s)" % " ".join(map(str, stopped)))
-    PCAP[0] = pcap_out.open_from_args(args, "gsm_scan" if (args.band or len(args.arfcn) > 1 or args.scan)
+    PCAP[0] = pcap_out.open_from_args(args, "gsm_scan" if (args.band or (len(args.arfcn) > 1 and not args.track) or args.scan)
                                      else "gsm_track")
     try:
         if args.band:
@@ -654,6 +745,8 @@ def main():
             return scan(args, BANDS[args.band])
         if len(args.arfcn) == 1 and not args.scan:
             return track(args, args.arfcn[0])
+        if args.track:
+            return track_multi(args, list(dict.fromkeys(args.arfcn)))
         return scan(args, args.arfcn)
     finally:
         pcap_out.report(PCAP[0])

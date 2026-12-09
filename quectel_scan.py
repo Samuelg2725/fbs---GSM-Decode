@@ -169,6 +169,12 @@ def find_port(given, wait_s=180, reset_after_s=100):
                        "the EBD070)")
             return None
         users = port_users(qports)
+        if users and time.time() - t0 < 25:
+            # often just another scan briefly testing ports while it starts up - wait for it to let go
+            C.status("  Quectel port is open in %s (pid %s) - waiting for it to let go (%.0f s)..."
+                     % (users[0][0].split(" ")[1] if " " in users[0][0] else users[0][0], users[0][1], time.time() - t0))
+            time.sleep(2)
+            continue
         if users:
             C.clear_status()
             C.warn("the Quectel is in use by another program: %s\n  stop it first (e.g. sudo kill %s), then start "
