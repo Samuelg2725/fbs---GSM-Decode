@@ -318,6 +318,7 @@ class StreamRadio(object):
                     raise RuntimeError("the stream stopped delivering samples")
                 time.sleep(0.002)
             a = end - n
+            self.last_a = a                  # absolute sample index of this read's first sample
             buf = ring.read(a, end)
             if buf is None:
                 raise RuntimeError("samples were overwritten before they were read")

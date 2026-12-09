@@ -449,7 +449,13 @@ class Supervisor(object):
                     or 5), "--timing", "--save-iq", "lock"] + (
                     ["--bw-rb", str(opts["bw"])] if (opts or {}).get("bw") else []) + [
                     "--cal-file", self.cal_path()], None
-        return build_cmd(self, name, targets, opts)
+        cmd, err = build_cmd(self, name, targets, opts)
+        if name == "lte_track" and cmd:
+            # live bearing for every cell it follows (with both antennas): same spacing and zero offsets as DF
+            cmd = cmd + ([] if "--dual" in cmd else ["--dual"]) + [
+                         "--spacing", str(self.spacing), "--cal-file", self.cal_path(),
+                         "--df-csv", os.path.join(self.field, "df.csv")]
+        return cmd, err
 
     def start(self, name, targets="", opts=None):
         if name == "df":
@@ -1447,6 +1453,7 @@ def _wifi_attempts(sup):
 
 # ---- LTE track carrier (camp on one EARFCN): one row per cell (PCI) on that carrier ----
 _RE_TRK_HEAD = re.compile(r"LTE tracking\s+EARFCN (\d+)\s+([\d.]+) MHz\s+band (\S+)")
+_RE_TRK_BRG = re.compile(r"PCI (\d+) bearing ([+-][\d.]+) deg.*?confidence ([\d.]+)\s+\(([^,]+), avg (\d+)\)(.*)")
 _RE_TRK_NEW = re.compile(r"NEW PCI (\d+) \(strength ([\d.]+), ([^)]+)\)")
 _RE_TRK_LINE = re.compile(r"^\s*PCI (\d+)\s+(.+?)\s+\[([^\]]+)\]\s*$")   # a not-decoded result_line: status + how
 _RE_TRK_CYCLE = re.compile(r"#(\d+)\s+([\d.]+)s\s+gain")
@@ -1464,7 +1471,7 @@ def _lte_track_attempts(sup):
         if a is None:
             a = by[pci] = {"earfcn": earfcn[0], "mhz": mhz[0], "band": band[0], "pci": pci, "cat": "none",
                            "result": "not decoded", "cell_id": "", "operator": "", "enb": "", "sector": "",
-                           "tac": "", "strength": "", "how": ""}
+                           "tac": "", "strength": "", "how": "", "bearing": "", "conf": "", "by": ""}
         return a
 
     for line in _this_run(DB.tail(path, 1500)):
@@ -1480,6 +1487,13 @@ def _lte_track_attempts(sup):
         if mnew:
             a = row(int(mnew.group(1)))
             a["strength"], a["how"] = mnew.group(2), mnew.group(3)
+            continue
+        mb = _RE_TRK_BRG.search(line)                       # live bearing line (both antennas)
+        if mb:
+            a = row(int(mb.group(1)))
+            a["bearing"], a["conf"], a["by"] = "%s°" % mb.group(2), mb.group(3), mb.group(4)
+            if "fake" in mb.group(6):
+                a["bearing"] += " ⚠ 2 directions"
             continue
         md = _RE_DECODED.search(line)                       # result_line for a decoded cell
         if md:
@@ -1503,7 +1517,8 @@ def _lte_track_attempts(sup):
                                                     mhz[0] or "?", cycles[0])
     cols = [("EARFCN", "earfcn"), ("MHz", "mhz"), ("Band", "band"), ("PCI", "pci"), ("Result", "result"),
             ("Cell ID", "cell_id"), ("Operator", "operator"), ("eNB", "enb"), ("Sector", "sector"),
-            ("TAC", "tac"), ("Strength", "strength"), ("Found by", "how")]
+            ("TAC", "tac"), ("Strength", "strength"), ("Bearing", "bearing"), ("Confidence", "conf"),
+            ("Bearing from", "by"), ("Found by", "how")]
     return _finish(atts, cols, label)
 
 
