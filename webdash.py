@@ -277,76 +277,76 @@ def _targets_to_flags(name, targets):
 # "need_target" tools refuse to start with an empty box. "cont" marks the ones that run until stopped.
 TOOLS = [
  # ---- scan: keep running, find everything -------------------------------------------------------------------
- {"k": "modem", "label": "Modem scan", "group": "Scan - keep running (find everything)", "family": "modem",
+ {"k": "modem", "desc": "Calyx modem lists the 4G cells around you (and picks the strongest for DF).", "label": "Modem scan", "group": "Find - scan for everything around you", "family": "modem",
   "base": ["modem_scan.py", "--loop", "--pick"], "cont": True, "sdr": False,
   "target": "EARFCNs e.g. 6400 6175, or bands 20 3  -  blank = all LTE",
   "opts": [{"k": "rat_all", "label": "+2G (4G&2G)", "type": "check", "flag": "--rat", "value": "all"},
            {"k": "rat_gsm", "label": "2G only", "type": "check", "flag": "--rat", "value": "gsm"}]},
- {"k": "modem2g", "label": "Modem 2G scan", "group": "Scan - keep running (find everything)", "family": "none",
+ {"k": "modem2g", "desc": "Second Calyx modem lists the 2G cells.", "label": "Modem 2G scan", "group": "Find - scan for everything around you", "family": "none",
   "base": ["modem_scan.py", "--loop", "--rat", "gsm"], "cont": True, "sdr": False, "target": None, "opts": []},
- {"k": "modem5g", "label": "Modem 5G scan", "group": "Scan - keep running (find everything)", "family": "none",
+ {"k": "modem5g", "desc": "Quectel modem lists 5G cells (and 4G if ticked).", "label": "Modem 5G scan", "group": "Find - scan for everything around you", "family": "none",
   "base": ["quectel_scan.py", "--loop"], "cont": True, "sdr": False, "target": None,
   "opts": [{"k": "uk", "label": "UK bands only (faster)", "type": "check", "flag": "--uk"},
            {"k": "both", "label": "+4G", "type": "check", "flag": "--rat", "value": "both"}]},
- {"k": "lte", "label": "LTE 4G", "group": "Scan - keep running (find everything)", "family": "lte",
+ {"k": "lte", "desc": "SDR decodes 4G cells itself: operator, cell ID, bandwidth.", "label": "LTE 4G", "group": "Find - scan for everything around you", "family": "lte",
   "base": ["lte_decode.py", "--loop", "--timing"], "cont": True, "sdr": True, "dflt": ["--uk"],
   "target": "EARFCNs 6400 6175, or 816.0 for MHz  -  blank = all UK",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"},
            {"k": "neighbours", "label": "neighbours", "type": "check", "flag": "--neighbours"},
            {"k": "nocancel", "label": "no-cancel", "type": "check", "flag": "--no-cancel"},
            {"k": "secs", "label": "secs", "type": "num", "flag": "--secs"}]},
- {"k": "gsm", "label": "GSM 2G", "group": "Scan - keep running (find everything)", "family": "gsm",
+ {"k": "gsm", "desc": "SDR decodes 2G cells itself: BSIC, operator, cell ID.", "label": "GSM 2G", "group": "Find - scan for everything around you", "family": "gsm",
   "base": ["gsm_arfcn_fast.py", "--passes", "0", "--timing"], "cont": True, "sdr": True, "dflt": ["--band", "900"],
   "target": "band 900 or 1800, or ARFCNs 13 22  -  blank = 900",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "__gsm_dual"}]},
- {"k": "nr", "label": "5G NR", "group": "Scan - keep running (find everything)", "family": "nr",
+ {"k": "nr", "desc": "SDR finds 5G sync blocks: PCI and beams.", "label": "5G NR", "group": "Find - scan for everything around you", "family": "nr",
   "base": ["nr_decode.py", "--loop", "--timing"], "cont": True, "sdr": True,
   "target": "bands n78 n1 n3, or 3549.12 for MHz  -  blank = UK bands",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"},
            {"k": "raster", "label": "raster-only", "type": "check", "flag": "--raster-only"}]},
- {"k": "wifi", "label": "Wi-Fi APs", "group": "Scan - keep running (find everything)", "family": "wifi",
+ {"k": "wifi", "desc": "SDR lists Wi-Fi access points and their channels.", "label": "Wi-Fi APs", "group": "Find - scan for everything around you", "family": "wifi",
   "base": ["wifi_decode.py", "--loop", "--timing"], "cont": True, "sdr": True,
   "target": "channels 1 6 11, or bands 2.4 5  -  blank = all",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
  # ---- camp on ONE target continuously (the base for direction finding) --------------------------------------
- {"k": "lte_track", "label": "LTE track carrier", "group": "Camp on one target (continuous, for DF)",
+ {"k": "lte_track", "desc": "Sits on one 4G channel: re-checks every cell ~5x a second with a bearing for each.", "label": "LTE track carrier", "group": "Track - stay on one target",
   "family": "lte", "base": ["lte_track.py"], "cont": True, "sdr": True, "need_target": True,
   "target": "one EARFCN e.g. 6400  (required)",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"},
            {"k": "saveiq", "label": "save all IQ", "type": "check", "flag": "--save-iq", "value": "all"}]},
- {"k": "gsm_track", "label": "GSM track cell", "group": "Camp on one target (continuous, for DF)",
+ {"k": "gsm_track", "desc": "Sits on one 2G ARFCN and keeps decoding it.", "label": "GSM track cell", "group": "Track - stay on one target",
   "family": "gsm", "base": ["gsm_arfcn_fast.py"], "cont": True, "sdr": True, "need_target": True,
   "target": "one ARFCN e.g. 13  (required)", "opts": []},
- {"k": "wifi_watch", "label": "Wi-Fi watch channel", "group": "Camp on one target (continuous, for DF)",
+ {"k": "wifi_watch", "desc": "Sits on one Wi-Fi channel and lists every device talking on it.", "label": "Wi-Fi watch channel", "group": "Track - stay on one target",
   "family": "wifi_watch", "base": ["wifi_watch.py"], "cont": True, "sdr": True, "need_target": True,
   "target": "one channel e.g. 7  (required)",
   "opts": [{"k": "band5", "label": "5 GHz", "type": "check", "flag": "--band", "value": "5"},
            {"k": "bssid", "label": "BSSID", "type": "text", "flag": "--bssid"}]},
  # ---- modem + SDR together ----------------------------------------------------------------------------------
- {"k": "compare", "label": "Compare 4G (modem+SDR)", "group": "Modem + SDR together", "family": "earfcn",
+ {"k": "compare", "desc": "Modem and SDR scan the same 4G channels - shows what each one saw.", "label": "Compare 4G (modem+SDR)", "group": "Check - modem and SDR side by side", "family": "earfcn",
   "base": ["compare_scan.py", "--rat", "lte", "--loop"], "cont": True, "sdr": True,
   "target": "EARFCNs e.g. 6300 6400  -  blank = UK list + what the modem heard",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
- {"k": "compare_gsm", "label": "Compare 2G (modem+SDR)", "group": "Modem + SDR together", "family": "arfcn",
+ {"k": "compare_gsm", "desc": "Same, for 2G.", "label": "Compare 2G (modem+SDR)", "group": "Check - modem and SDR side by side", "family": "arfcn",
   "base": ["compare_scan.py", "--rat", "gsm", "--loop"], "cont": True, "sdr": True,
   "target": "ARFCNs e.g. 13 22 975  -  blank = what the modem heard, else band 900", "opts": []},
- {"k": "compare_both", "label": "Compare 2G+4G (modem+SDR)", "group": "Modem + SDR together", "family": "mixed",
+ {"k": "compare_both", "desc": "Same, for 2G and 4G together.", "label": "Compare 2G+4G (modem+SDR)", "group": "Check - modem and SDR side by side", "family": "mixed",
   "base": ["compare_scan.py", "--rat", "both", "--loop"], "cont": True, "sdr": True,
   "target": "mix 4G + 2G, e.g. 6300 6400 g13 g975  -  blank = UK 4G list + what the modem heard on 2G",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
- {"k": "sync", "label": "Sync check (same cell)", "group": "Modem + SDR together", "family": "synctgt",
+ {"k": "sync", "desc": "Checks the modem's cell and the SDR's cell are really the same tower.", "label": "Sync check (same cell)", "group": "Check - modem and SDR side by side", "family": "synctgt",
   "base": ["sync_check.py"], "cont": False, "sdr": True, "need_target": True,
   "target": "EARFCN 6300, cell 6300:21, or 2G g13  (required)",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
- {"k": "modem_timing", "label": "Modem timing (2G+4G)", "group": "Modem + SDR together", "family": "none",
+ {"k": "modem_timing", "desc": "Times how fast the modems scan each band.", "label": "Modem timing (2G+4G)", "group": "Check - modem and SDR side by side", "family": "none",
   "base": ["modem_timing.py"], "cont": True, "sdr": False, "target": None,
   "opts": [{"k": "perband", "label": "per-band", "type": "check", "flag": "--per-band"}]},
  # ---- neighbours & signal -----------------------------------------------------------------------------------
- {"k": "gsm_neigh", "label": "GSM neighbours", "group": "Neighbours & signal", "family": "gsm",
+ {"k": "gsm_neigh", "desc": "Reads a 2G cell's neighbour list.", "label": "GSM neighbours", "group": "Extras", "family": "gsm",
   "base": ["gsm_neigh.py"], "cont": False, "sdr": True, "need_target": True,
   "target": "one ARFCN e.g. 13  (required)",
   "opts": [{"k": "follow", "label": "follow", "type": "check", "flag": "--follow"}]},
- {"k": "spectrum", "label": "Spectrum check", "group": "Neighbours & signal", "family": "none",
+ {"k": "spectrum", "desc": "Quick look at signal levels across the bands.", "label": "Spectrum check", "group": "Extras", "family": "none",
   "base": ["spectrum_check.py"], "cont": False, "sdr": True, "target": None, "opts": []},
 ]
 TOOLBYK = {t["k"]: t for t in TOOLS}
@@ -755,6 +755,31 @@ REC = {"on": False, "dir": None, "label": "", "started": 0.0, "pcaps": set(), "i
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")              # strip terminal colour codes for the web view
 
 
+_HW = {"t": 0, "v": {}}
+
+
+def hw_present():
+    """What is plugged in, from sysfs (cached 5 s): the BladeRF (USB 2cf0), the Quectel (2c7c) and how many other
+    USB modems with serial ports (the Calyx units). Cheap - no device is opened."""
+    if time.time() - _HW["t"] < 5:
+        return _HW["v"]
+    blade = quectel = False
+    other = 0
+    for d in glob.glob("/sys/bus/usb/devices/*"):
+        try:
+            v = open(os.path.join(d, "idVendor")).read().strip().lower()
+        except OSError:
+            continue
+        if v == "2cf0":
+            blade = True
+        elif v == "2c7c":
+            quectel = True
+        elif glob.glob(os.path.join(d, "*", "ttyUSB*")) or glob.glob(os.path.join(d, "*", "tty", "ttyACM*")):
+            other += 1
+    _HW.update(t=time.time(), v={"blade": blade, "quectel": quectel, "modems": other})
+    return _HW["v"]
+
+
 def build_state(sup):
     field = sup.field
     tgt = DB.read_target(sup.df_target_path())
@@ -827,7 +852,7 @@ def build_state(sup):
              "records": _records(field), "attempts": _attempts(sup),
              "recording": REC["on"], "rec_label": REC["label"], "rec_dir": os.path.basename(REC["dir"] or ""),
              "rec_rows": REC["rows"], "rec_pcaps": len(REC["pcaps"]), "rec_iq": len(REC["iq"]),
-             "tools": TOOLS, "modem_on": any(sup.running(k) for k in ("modem", "modem2g", "modem5g")), "cells_age": cells_age}
+             "tools": TOOLS, "modem_on": any(sup.running(k) for k in ("modem", "modem2g", "modem5g")), "cells_age": cells_age, "hw": hw_present()}
     if REC["on"] and REC["dir"]:
         _record_snapshot(state, field)
     return state
@@ -1915,108 +1940,168 @@ def _record_snapshot(state, field):
 # ---------------------------------------------------------------------------------------------- the web layer
 PAGE = """<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>FBS field dashboard</title><style>
-:root{color-scheme:dark}body{margin:0;background:#0d1117;color:#e6edf3;font:14px/1.4 system-ui,Segoe UI,Roboto,sans-serif}
-h1{font-size:18px;margin:0}header{padding:10px 16px;background:#161b22;border-bottom:1px solid #30363d;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
-.wrap{padding:12px 16px;display:grid;gap:14px;grid-template-columns:1fr 1fr;max-width:1200px}
-@media(max-width:800px){.wrap{grid-template-columns:1fr}}
-.card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px}
-.card h2{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:#8b949e;margin:0 0 8px}
-.bar{height:10px;background:#21262d;border-radius:5px;overflow:hidden;margin:3px 0 7px}
-.bar>i{display:block;height:100%;background:#2f81f7}
-.bar>i.hot{background:#f85149}.bar>i.warm{background:#d29922}
-.stat{display:flex;justify-content:space-between;font-variant-numeric:tabular-nums}
-button{font:inherit;color:#e6edf3;background:#21262d;border:1px solid #30363d;border-radius:6px;padding:5px 10px;cursor:pointer}
-button:hover{border-color:#8b949e}button.on{background:#238636;border-color:#2ea043}button.df{padding:2px 8px;font-size:12px}
-input{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:4px 7px;font:inherit}
-.jobrow{display:flex;gap:8px;align-items:center}.jobrow button{min-width:118px}.jobrow input{flex:1;min-width:150px}
-table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:3px 6px;border-bottom:1px solid #21262d;white-space:nowrap}
-th{color:#8b949e;font-weight:600}.green{color:#3fb950}.grey{color:#8b949e}.yellow{color:#d29922}.red{color:#f85149}
-.big{font-size:30px;font-weight:700;font-variant-numeric:tabular-nums}.dial{font-family:ui-monospace,monospace;color:#8b949e}
-pre{margin:0;max-height:150px;overflow:auto;font:12px/1.35 ui-monospace,monospace;color:#8b949e;white-space:pre-wrap}
-pre.term{max-height:460px;background:#010409;border:1px solid #30363d;border-radius:6px;padding:10px;color:#c9d1d9;white-space:pre}
-.jobs{display:flex;gap:8px;flex-wrap:wrap}.tgt{outline:2px solid #2f81f7}
-small{color:#8b949e}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-.grid3{display:grid;gap:10px 18px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
-.grid3 .tcard{background:#0d1117;border:1px solid #21262d;border-radius:6px;padding:8px 10px}
-.grid3 .tcard h3{font-size:12px;margin:0 0 6px;color:#58a6ff;text-transform:uppercase;letter-spacing:.03em}
-.grid3 .stat span:last-child{color:#e6edf3;font-weight:600}
-.grp{margin:12px 0 4px;color:#58a6ff;font-size:11px;text-transform:uppercase;letter-spacing:.05em;font-weight:700}
-.grp:first-child{margin-top:0}
-label.opt{display:inline-flex;gap:4px;align-items:center;font-size:12px;color:#adbac7;background:#0d1117;border:1px solid #30363d;border-radius:5px;padding:3px 7px;cursor:pointer;user-select:none}
-label.opt input{margin:0}.optin{width:62px}.tgtin{flex:1;min-width:150px}
+:root{color-scheme:dark;--bg:#0b0f14;--panel:#121820;--panel2:#0f141b;--line:#232c37;--line2:#1a222c;--text:#e6edf3;--mute:#8b98a5;
+ --acc:#3b8eea;--acc2:#1f6feb;--ok:#3fb950;--warn:#d29922;--bad:#f85149;--g2:#a371f7;--g4:#3b8eea;--g5:#2bb3a3;--wf:#e0823d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+a{color:#58a6ff}
+/* ---- header ---- */
+header{position:sticky;top:0;z-index:10;background:rgba(18,24,32,.96);backdrop-filter:blur(6px);border-bottom:1px solid var(--line);
+ padding:8px 18px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+header h1{font-size:16px;margin:0;font-weight:700;letter-spacing:.01em;display:flex;align-items:center;gap:8px}
+header h1 .logo{width:22px;height:22px;border-radius:6px;background:linear-gradient(135deg,#1f6feb,#2bb3a3);display:inline-block}
+.pills{display:flex;gap:6px;flex-wrap:wrap}
+.pill2{font-size:12px;border:1px solid var(--line);border-radius:999px;padding:2px 10px;color:var(--mute);display:inline-flex;gap:6px;align-items:center;white-space:nowrap}
+.pill2 i{width:7px;height:7px;border-radius:50%;background:#465260;display:inline-block}
+.pill2.on{color:var(--text);border-color:#2b4a33}.pill2.on i{background:var(--ok);box-shadow:0 0 6px var(--ok)}
+.pill2.busy{color:var(--text);border-color:#4a3f22}.pill2.busy i{background:var(--warn)}
+.hctl{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto}
+.hctl .grp2{display:flex;gap:6px;align-items:center;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:3px 6px}
+.hctl small{color:var(--mute)}
+/* ---- layout ---- */
+.wrap{padding:16px 18px 40px;max-width:1680px;margin:0 auto;display:grid;gap:16px;grid-template-columns:minmax(0,1fr) 360px;align-items:start}
+.col{display:grid;gap:16px;min-width:0}
+.full{grid-column:1/-1}
+@media(max-width:1180px){.wrap{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.wrap{padding:12px 16px 30px}header{padding:8px 16px}.hctl{margin-left:0}.jobrow{grid-template-columns:minmax(0,1fr)}.jobrow small{grid-column:1}.hero svg{width:100%;height:auto}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;min-width:0}
+.card>h2,.sect>summary{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#9fb0c0;margin:0 0 10px;font-weight:700;display:flex;align-items:center;gap:8px}
+.card>h2 .sub,.sect>summary .sub{text-transform:none;letter-spacing:0;font-weight:400;color:var(--mute);font-size:12px}
+.card>h2 .right,.sect>summary .right{margin-left:auto;display:flex;gap:6px;align-items:center;text-transform:none;letter-spacing:0;font-weight:400}
+.num{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:6px;background:#1c2733;color:#9fc3ea;font-size:11px}
+details.sect{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px}
+details.sect>summary{cursor:pointer;list-style:none;margin:0}details.sect>summary::-webkit-details-marker{display:none}
+details.sect>summary::before{content:"▸";color:var(--mute);font-size:12px;width:10px}details.sect[open]>summary::before{content:"▾"}
+details.sect[open]>summary{margin-bottom:12px}
+details.help{margin-top:8px}details.help>summary{cursor:pointer;color:var(--mute);font-size:12px;list-style:none}
+details.help>summary::before{content:"ⓘ ";}details.help>summary::-webkit-details-marker{display:none}
+details.help>div{margin-top:6px;color:#adbac7;font-size:12.5px;background:var(--panel2);border:1px solid var(--line2);border-radius:8px;padding:8px 10px}
+/* ---- controls ---- */
+button{font:inherit;font-size:13px;color:var(--text);background:#1b232d;border:1px solid var(--line);border-radius:8px;padding:5px 11px;cursor:pointer;white-space:nowrap}
+button:hover{border-color:#5b6b7b}button.on{background:#1f6f3a;border-color:#2ea043}button.df{padding:3px 10px;font-size:12px;background:#15304f;border-color:#1f4f85}
+button.df:hover{background:#1f6feb}button.primary{background:var(--acc2);border-color:var(--acc2)}button.primary.on{background:#1f6f3a;border-color:#2ea043}
+button.danger{background:#5a1717;border-color:#b62324}button.ghost{background:transparent}
+input,select{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:7px;padding:4px 8px;font:inherit;font-size:13px}
+input:focus,select:focus{outline:none;border-color:var(--acc)}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+small,.grey{color:var(--mute)}.green{color:var(--ok)}.yellow{color:var(--warn)}.red{color:var(--bad)}
+.stat{display:flex;justify-content:space-between;gap:10px;font-variant-numeric:tabular-nums;padding:2px 0}
+.bar{height:6px;background:#1c242e;border-radius:4px;overflow:hidden;margin:2px 0 8px}
+.bar>i{display:block;height:100%;background:var(--acc)}.bar>i.hot{background:var(--bad)}.bar>i.warm{background:var(--warn)}
+/* ---- tables ---- */
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:13px}
+th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line2);white-space:nowrap}
+th{color:var(--mute);font-weight:600;font-size:12px;position:sticky;top:0;background:var(--panel)}
+tbody tr:hover{background:#151d27}
+tr.tgt{background:#13263d}tr.tgt td:first-child{box-shadow:inset 3px 0 0 var(--acc)}
+.tbox{overflow:auto;border:1px solid var(--line2);border-radius:8px}
+td .pill{font-size:11px;padding:1px 8px;border-radius:999px;font-weight:600}
+.pill.ok{background:#16351f;color:var(--ok)}.pill.part{background:#3a311a;color:var(--warn)}.pill.none{background:#1f2730;color:var(--mute)}.pill.empty{background:#161c23;color:#6e7681}
+.tech{display:inline-block;min-width:28px;text-align:center;font-size:11px;font-weight:700;border-radius:5px;padding:1px 5px;color:#fff}
+.tech.t2{background:#5b3d99}.tech.t4{background:#1f5fae}.tech.t5{background:#1d7f74}.tech.tw{background:#9a5420}
+.chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0 0 10px}
+.chip{font-size:12px;color:#adbac7;background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:3px 12px;cursor:pointer;user-select:none}
+.chip:hover{border-color:#5b6b7b}.chip.on{background:var(--acc2);border-color:var(--acc2);color:#fff}
+/* ---- DF hero ---- */
+.dfhead{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.dftarget{font-size:15px;font-weight:700}
+.hero{display:grid;grid-template-columns:260px 1fr;gap:18px;align-items:center;background:var(--panel2);border:1px solid var(--line2);border-radius:12px;padding:12px 16px;margin:8px 0}
+@media(max-width:700px){.hero{grid-template-columns:1fr}}
+.big{font-size:44px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:8px}
+.kpi{background:var(--panel);border:1px solid var(--line2);border-radius:8px;padding:6px 10px}
+.kpi b{display:block;font-size:16px;font-variant-numeric:tabular-nums}.kpi span{font-size:11px;color:var(--mute)}
+.meter{height:8px;background:#1c242e;border-radius:4px;overflow:hidden;width:180px;display:inline-block;vertical-align:middle}
+.meter>i{display:block;height:100%}
+.empty{padding:22px;text-align:center;color:var(--mute);border:1px dashed var(--line);border-radius:10px}
+.dial{font-family:ui-monospace,monospace;color:var(--mute)}
+/* ---- tools ---- */
+.toolgrid{display:grid;gap:14px 22px;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));align-items:start}.toolgroup{margin:0;min-width:0}
+.toolgroup>.gh{color:#9fc3ea;font-size:11px;text-transform:uppercase;letter-spacing:.06em;font-weight:700;margin:0 0 6px;padding-bottom:4px;border-bottom:1px solid var(--line2)}
+.jobrow{display:grid;grid-template-columns:165px minmax(0,1fr);gap:6px 8px;align-items:start;margin-bottom:7px}
+.jobrow button{width:100%;text-align:left;white-space:normal;line-height:1.25}
+.jobrow .jopts{display:flex;gap:6px;flex-wrap:wrap;align-items:center;min-width:0}
+.jobrow .tgtin{flex:1;min-width:110px}.optin{width:70px}
+label.opt{display:inline-flex;gap:4px;align-items:center;font-size:12px;color:#adbac7;background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:2px 7px;cursor:pointer;user-select:none}
+label.opt input{margin:0}
+.jobrow small{grid-column:2}
+/* ---- misc ---- */
+pre{margin:0;max-height:150px;overflow:auto;font:12px/1.35 ui-monospace,monospace;color:var(--mute);white-space:pre-wrap}
+pre.term{max-height:520px;background:#05080c;border:1px solid var(--line);border-radius:8px;padding:10px;color:#c9d1d9;white-space:pre}
+.jobs{display:flex;gap:6px;flex-wrap:wrap}
 a.dl{color:#58a6ff;text-decoration:none}a.dl:hover{text-decoration:underline}
-.del{color:#f85149;cursor:pointer;padding:0 4px}
-button.gear{min-width:0;padding:5px 9px;color:#8b949e}button.gear.open{color:#58a6ff;border-color:#58a6ff}
-.card h2{display:flex;align-items:center;gap:8px}.card h2::before{content:"";width:3px;height:13px;background:#2f81f7;border-radius:2px;display:inline-block}
-.toolgroup{margin:0 0 10px}.toolgroup:last-child{margin-bottom:0}
-.toolgroup>.gh{color:#58a6ff;font-size:11px;text-transform:uppercase;letter-spacing:.05em;font-weight:700;margin:0 0 6px}
-.toolgroup .jobrow{margin-bottom:6px}
-.chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0 0 8px}
-.chip{font-size:12px;color:#adbac7;background:#0d1117;border:1px solid #30363d;border-radius:999px;padding:3px 11px;cursor:pointer;user-select:none}
-.chip:hover{border-color:#8b949e}.chip.on{background:#1f6feb;border-color:#1f6feb;color:#fff}
-.rtab{margin:0 0 14px}.rtab:last-child{margin-bottom:0}
-.rtab .rh{display:flex;align-items:baseline;gap:8px;margin:0 0 5px}.rtab .rh b{font-size:13px;color:#58a6ff}
-td .pill{font-size:11px;padding:1px 7px;border-radius:999px;font-weight:600}
-.pill.ok{background:#1a3a24;color:#3fb950}.pill.part{background:#3a331a;color:#d29922}.pill.none{background:#21262d;color:#8b949e}.pill.empty{background:#1a1f26;color:#6e7681}
-h2.toggle{cursor:pointer;user-select:none}h2.toggle #termcar{color:#8b949e;font-size:13px}
-#termbody.hide{display:none}
+.del{color:var(--bad);cursor:pointer;padding:0 4px}
+.grid3{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
+.grid3 .tcard{background:var(--panel2);border:1px solid var(--line2);border-radius:8px;padding:8px 10px}
+.grid3 .tcard h3{font-size:11px;margin:0 0 6px;color:#9fc3ea;text-transform:uppercase;letter-spacing:.05em}
+.grid3 .stat span:last-child{font-weight:600}
+.rtab{margin:0 0 16px}.rtab:last-child{margin-bottom:0}
+.rtab .rh{display:flex;align-items:baseline;gap:8px;margin:0 0 6px}.rtab .rh b{font-size:13px;color:#9fc3ea}
+h3.sub{margin:12px 0 6px;color:#9fc3ea;font-size:11px;text-transform:uppercase;letter-spacing:.06em}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:900px){.two{grid-template-columns:1fr}}
+#latency .stat{flex-direction:column;gap:0;padding:5px 0;border-bottom:1px solid var(--line2)}#latency .stat:last-child{border:0}
+#df h3.sub{text-transform:none;letter-spacing:0;font-size:13px;margin-top:14px}
 </style></head><body>
-<header><h1>FBS field dashboard</h1><span id=clock class=grey></span>
-<span class=row>DF source: <b id=dfmode></b> <button onclick="ctl('auto')">back to AUTO</button></span>
-<span class=row>spacing <input id=sp size=4 value="0.18"> m</span>
-<span class=row>capture <input id=reclabel size=14 placeholder="e.g. liverpool_6400"> <button id=recbtn onclick="rec()">● record</button><small id=recstat class=grey></small></span>
-<span class=row style="margin-left:auto"><button onclick="ctl('stop_all')" style="background:#6e1414;border-color:#f85149">■ STOP ALL</button></span>
+<header>
+ <h1><span class=logo></span>FBS field dashboard</h1>
+ <div class=pills id=hdrstat></div>
+ <span class=grey id=clock></span>
+ <div class=hctl>
+  <span class=grp2 title="distance between the two antenna elements, in metres - must be under half a wavelength (about 61 mm at 2.4 GHz, 29 mm at 5 GHz, 44 mm at 3.5 GHz)"><small>antenna spacing</small><input id=sp size=4 value="0.18"><small>m</small></span>
+  <span class=grp2><input id=reclabel size=13 placeholder="session label"><button id=recbtn onclick="rec()">● record</button><small id=recstat></small></span>
+  <button class=danger onclick="ctl('stop_all')">■ STOP ALL</button>
+ </div>
 </header>
 <div class=wrap>
- <div class=card style="grid-column:1/-1"><h2>Tools</h2><div id=jobs></div>
-   <small>Press ▶ to start a tool, press it again (it turns green ■) to stop, or <b>STOP ALL</b>. Each tool's target box and options sit right next to it - leave a box blank to use its default (the grey placeholder tells you what that is). <b>Only one SDR tool can use the BladeRF at a time</b> (the modem is separate, so it can run alongside one). Radio tools need sudo.</small></div>
- <div class=card><h2>Mini PC</h2><div id=sys></div></div>
- <div class=card style="grid-column:1/-1"><h2>Direction finding</h2>
-   <div class="row" style="margin-bottom:8px"><button id=dfbtn class=df onclick="dfctl()">▶ Direction find</button>
+ <div class=col>
+  <div class=card><h2><span class=num>1</span>Direction finding <span class=sub>DF source: <b id=dfmode></b></span>
+     <span class=right><button class=ghost onclick="ctl('auto')" title="follow the modem's strongest pick again">auto target</button></span></h2>
+   <div class="row" style="margin-bottom:6px"><button id=dfbtn class=primary onclick="dfctl()">▶ Direction find</button>
      <small id=dfstat class=grey></small>
-     <span title="how many captures are averaged into one bearing: low = reacts fast while you move, high = steadier when standing still">steadiness <input id=dfavg size=3 value="5"> <small class=grey>1 fast · 8 steady</small></span>
-     <span title="how wide a slice of the cell to capture; auto uses the cell's own bandwidth">capture width <input id=dfbw size=4 placeholder="auto"> <small class=grey>auto is fine</small></span></div>
-   <div class=row style="margin-bottom:8px"><b>Wi-Fi target</b>
-     <span>MAC <input id=wfmac size=17 placeholder="aa:bb:cc:dd:ee:ff"></span>
+     <span class=row style="gap:6px;margin-left:auto" title="how many readings are averaged into the bearing: low = reacts fast while you move, high = steadier when standing still"><small>steadiness</small><input id=dfavg size=2 value="5"><small>1 fast · 8 steady</small></span>
+     <span class=row style="gap:6px" title="how wide a slice of a 4G cell to capture; auto uses the cell's own bandwidth"><small>4G width</small><input id=dfbw size=4 placeholder="auto"></span></div>
+   <div id=df><div class=empty>no target yet - start a modem scan and press <b>DF</b> on a cell below, or give a Wi-Fi device</div></div>
+   <details class=help><summary>Wi-Fi device by MAC address</summary><div>
+     <div class=row><span>MAC <input id=wfmac size=17 placeholder="aa:bb:cc:dd:ee:ff"></span>
      <span>channel <input id=wfch size=3 placeholder="6"></span>
-     <label class=opt title="continuous: the radio never stops listening; a 2 s rolling buffer is decoded behind it (off = record 0.1 s, decode, repeat)"><input type=checkbox id=wfstream checked>continuous</label>
-     <span title="decode processes for continuous mode (the mini PC has 4 cores)">workers <input id=wfworkers size=2 value="4"></span>
      <span>band <select id=wfband><option value="2.4">2.4 GHz</option><option value="5">5 GHz</option><option value="6">6 GHz</option></select></span>
-     <button class=df onclick="dfwifi(document.getElementById('wfch').value,document.getElementById('wfband').value,document.getElementById('wfmac').value,'')">DF this Wi-Fi device</button>
-     <small class=grey>or click <b>DF</b> on a row of the Wi-Fi tables in Results</small></div>
-   <div style="margin-bottom:6px"><small class=grey>Points at the target shown here. <b>AUTO</b> = the modem's strongest pick; click <b>DF</b> on any cell in the list below to aim at that one; or give a Wi-Fi MAC above - the bearing then uses <b>only that MAC's frames</b> (802.11b beacons + OFDM on 2.4 GHz, OFDM on 5 GHz), ignoring every other device on the channel. Wi-Fi needs the antennas closer than for cells: at most half a wavelength, ~61 mm at 2.4 GHz, ~29 mm at 5 GHz - set <b>spacing</b> to match.</small></div>
-   <div id=df>no target</div>
-   <h3 style="margin:14px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase;letter-spacing:.03em">Target list - cells around you (modem + SDR)</h3>
-   <div id=cellnote style="margin-bottom:6px"></div>
+     <label class=opt title="continuous: the radio never stops listening; a 2 s rolling buffer is decoded behind it"><input type=checkbox id=wfstream checked>continuous</label>
+     <span title="decode processes (the mini PC has 4 cores)">workers <input id=wfworkers size=2 value="4"></span>
+     <button class=df onclick="dfwifi(document.getElementById('wfch').value,document.getElementById('wfband').value,document.getElementById('wfmac').value,'')">DF this device</button></div>
+     <div style="margin-top:6px">Or press <b>DF</b> on a row of the Wi-Fi tables in Results. The bearing uses <b>only that MAC's frames</b> - every other device on the channel is ignored. Antennas must be closer for Wi-Fi: under ~61 mm at 2.4 GHz, ~29 mm at 5 GHz.</div></div></details>
+   <details class=help><summary>Timing &amp; IQ while direction finding</summary><div><div id=dftim class=grid3></div></div></details>
+  </div>
+  <div class=card><h2><span class=num>2</span>Targets <span class=sub>cells around you, from the modems and the SDR</span></h2>
+   <div id=cellnote style="margin-bottom:8px"></div>
    <div id=cellbody>
-     <table><thead><tr><th>Tech<th title="EARFCN (4G) / ARFCN (2G) / NR-ARFCN (5G)">Channel<th title="PCI (4G/5G) / BSIC (2G)">PCI / BSIC<th>Operator<th>Cell ID<th title="RSRP (4G/5G) / RSSI (2G), dBm">Signal<th>RSRQ<th>Modem seen<th>SDR<th>SDR seen<th></tr></thead><tbody id=cells></tbody></table>
-     <small>2G cells come from <b>Modem 2G scan</b>, 4G from <b>Modem scan</b>, 5G from <b>Modem 5G scan</b> - run any of them and their cells join this list. SDR = decoded by the SDR <b>in this session</b> (4G). <b>DF is one-tower for 2G, 4G and 5G</b>: only that cell's own sync signals feed the bearing (BSIC-checked SCH bursts for 2G, the PCI's sync for 4G/5G), so another tower on the same channel is ignored.</small></div>
-   <h3 style="margin:14px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase;letter-spacing:.03em">Timing &amp; IQ (while direction finding)</h3>
-   <div id=dftim class=grid3></div>
-   <small>Per-reading timing, IQ held, and bearing stability — measured on this mini PC, live while Direction find runs. Decode times for each scan are in the Results tables below.</small></div>
- <div class=card style="grid-column:1/-1"><h2>Latency - capture → decode (live, all tools)</h2>
-   <div id=latency></div>
-   <small>The figures to read off during a test. <b>decode</b> = how long to crack one cell/AP open once captured. While <b>Direction find</b> runs you also get <b>capture</b> (grab raw IQ off both antennas) + <b>process</b> (combine the two antennas for a bearing) = <b>delay per reading</b>, plus how much raw IQ is held. ms = milliseconds (1000 ms = 1 second). Full per-reading breakdown is in Timing &amp; IQ above; per-cell decode times are in the Results tables below.</small></div>
- <div class=card style="grid-column:1/-1"><h2>Results - live table per running tool</h2>
-   <div id=rfilter class=chips></div><div id=results></div>
-   <small>Everything the terminal shows, as a table. For 4G it is <b>one row per frequency it steps through</b> - including empty ones - with the gain it settled on and what it found; use the filter to show only the cells with a MIB, or a MIB and SIB1, etc. Other scans show one row per cell/AP found. Only this session's finds; a stopped scan keeps its last table until you start it again.</small></div>
- <div class=card style="grid-column:1/-1"><h2 class=toggle onclick="toggleTerm()"><span id=termcar>▾</span> Live output - everything the terminal shows</h2>
-   <div id=termbody>
-   <div class=row style="margin-bottom:8px"><div id=logtabs class=jobs style="flex:1;flex-direction:row;flex-wrap:wrap"></div>
-     <button onclick="ctl('clear',LOGTAB)">clear this</button><button onclick="ctl('clear')">clear all</button></div>
-   <pre id=logview class=term></pre><small>the full output of the selected tool, live - gain lines, cell search, interference cancellation, the result tables, 5G sweep, track cycles. Follows the tail unless you scroll up. Click the heading to collapse this section.</small></div></div>
- <div class=card style="grid-column:1/-1"><h2>pcap files (~/field/pcap) <button style="float:right;font-size:11px" onclick="pcapClear()">clear all</button></h2><div id=pcaps></div>
-   <small>click a filename to download it onto this computer (the Mac). ✕ deletes it on the mini PC.</small></div>
- <div class=card style="grid-column:1/-1"><h2>field captures (~/field/records)</h2><div id=records></div>
-   <small>each is one named session: stats over time (CPU/RAM/temp), the decoded results + timings, the terminal output of each tool used, its pcaps, and the raw IQ of each target (when a tool's "save IQ" is on) so a capture can be re-decoded and the phase re-checked. Click to download the whole session as a zip.</small></div>
+     <div id=cellf class=chips></div>
+     <div class=tbox style="max-height:460px"><table><thead><tr><th>Tech<th title="EARFCN (4G) / ARFCN (2G) / NR-ARFCN (5G)">Channel<th title="PCI (4G/5G) / BSIC (2G)">PCI / BSIC<th>Operator<th>Cell ID<th title="RSRP (4G/5G) / RSSI (2G), dBm">Signal<th>RSRQ<th>Modem seen<th>SDR<th>SDR seen<th></tr></thead><tbody id=cells></tbody></table></div>
+     <details class=help><summary>where these come from</summary><div>2G cells come from <b>Modem 2G scan</b>, 4G from <b>Modem scan</b>, 5G from <b>Modem 5G scan</b>. SDR = decoded by the SDR in this session (4G). DF is one-tower for 2G, 4G and 5G: only that cell's own sync signals feed the bearing (BSIC-checked bursts for 2G, the PCI's sync for 4G/5G), so another tower on the same channel is ignored.</div></details></div>
+  </div>
+ </div>
+ <div class=col>
+  <div class=card><h2>Mini PC</h2><div id=sys></div></div>
+  <div class=card><h2>Speed <span class=sub>capture → decode, live</span></h2><div id=latency></div>
+   <details class=help><summary>what the numbers mean</summary><div><b>decode</b> = how long to crack one cell/AP open once captured. While Direction find runs: <b>analysed</b> = share of the air time actually looked at, <b>burst on air → bearing</b> = how far behind real time the bearing is. ms = milliseconds.</div></details></div>
+ </div>
+ <div class="card full"><h2><span class=num>3</span>Tools <span class=sub>▶ start · ■ stop — leave a box blank for its default (grey text). Only one SDR tool can use the BladeRF at a time; the modems run alongside it.</span></h2><div id=jobs class=toolgrid></div></div>
+ <details class="sect full" id=sect_results open><summary><span class=num>4</span>Results <span class=sub>live table per running tool</span></summary>
+   <div id=rfilter class=chips></div><div id=results></div></details>
+ <details class="sect full" id=sect_term><summary><span class=num>5</span>Live output <span class=sub>everything the terminal shows</span>
+   <span class=right><button onclick="event.preventDefault();ctl('clear',LOGTAB)">clear this</button><button onclick="event.preventDefault();ctl('clear')">clear all</button></span></summary>
+   <div id=termbody><div id=logtabs class=jobs style="margin-bottom:8px"></div><pre id=logview class=term></pre>
+   <small>Follows the tail unless you scroll up; select text to copy without it jumping.</small></div></details>
+ <details class="sect full" id=sect_files><summary><span class=num>6</span>Files <span class=sub>pcaps and recorded sessions</span></summary>
+   <div class=two><div><h3 class=sub>pcap files (~/field/pcap) <button style="float:right;font-size:11px" onclick="pcapClear()">clear all</button></h3><div id=pcaps></div>
+     <small>click to download to this computer · ✕ deletes it on the mini PC</small></div>
+   <div><h3 class=sub>recorded sessions (~/field/records)</h3><div id=records></div>
+     <small>each session: stats over time, decoded results and timings, each tool's output, pcaps and the targets' raw IQ - downloads as a zip</small></div></div></details>
 </div>
 <script>
 const TARGETS={},OPTS={},META={};
 let lastSig="",LOGTAB="",CUR=null,lastLog="",FILTER="all";
-function toggleTerm(){let b=document.getElementById('termbody'),h=b.classList.toggle('hide');
-  document.getElementById('termcar').textContent=h?'▸':'▾';
-  try{localStorage.setItem('termhide',h?'1':'')}catch(e){}
-  if(!h){lastLog='';load(CUR)}}
+let CELLF='all';
+function setCellF(f){CELLF=f;load(CUR)}
 function esc(x){return String(x==null?'':x).replace(/"/g,'&quot;')}
 function bar(pct,hot){let c=pct>85?"hot":pct>65?"warm":"";return `<div class=bar><i class="${c}" style="width:${Math.max(0,Math.min(100,pct||0))}%"></i></div>`}
 function setopt(k,o,v){(OPTS[k]=OPTS[k]||{})[o]=v}
@@ -2029,19 +2114,19 @@ function buildJobs(s){if(!s)return;let tools=s.tools||[],order=[],byg={};
   for(const g of order){h+=`<div class=toolgroup><div class=gh>${g}</div>`;
     for(const t of byg[g]){let st=s.jobs[t.k]||{},on=st.running;
       // every tool shows its target box and options inline, all the time - nothing hidden behind a gear
-      h+=`<div class=jobrow><button style="min-width:160px" class="${on?'on':''}" onclick="ctl('${on?'stop':'start'}','${t.k}')">${on?'■ stop '+t.label:'▶ '+t.label}</button>`;
+      h+=`<div class=jobrow><button class="${on?'on':''}" title="${esc(t.desc||'')}" onclick="ctl('${on?'stop':'start'}','${t.k}')">${on?'■ '+t.label:'▶ '+t.label}</button><div class=jopts>`;
       if(t.target)h+=`<input class=tgtin placeholder="${esc(t.target)}" value="${esc(TARGETS[t.k])}" oninput="TARGETS['${t.k}']=this.value">`;
       for(const o of (t.opts||[])){let ov=(OPTS[t.k]||{})[o.k];
         if(o.type==='check')h+=`<label class=opt><input type=checkbox ${ov?'checked':''} onchange="setopt('${t.k}','${o.k}',this.checked)">${o.label}</label>`;
         else h+=`<input class=optin placeholder="${esc(o.label)}" value="${esc(ov)}" oninput="setopt('${t.k}','${o.k}',this.value)">`}
-      h+=`<small id=st_${t.k} class=grey></small></div>`}
+      h+=`<small id=st_${t.k} class=green></small></div><small>${t.desc||''}${t.sdr?' <span class=grey>· SDR</span>':''}</small></div>`}
     h+=`</div>`}
   document.getElementById('jobs').innerHTML=h||'<small class=grey>loading tools…</small>'}
 function renderJobs(s){let tools=s.tools||[];
   let sig=tools.map(t=>t.k+(s.jobs[t.k]&&s.jobs[t.k].running?'1':'0')).join('');
   if(sig!==lastSig){lastSig=sig;buildJobs(s)}
   for(const t of tools){let st=s.jobs[t.k]||{},el=document.getElementById('st_'+t.k);
-    if(el)el.textContent=st.running?`${st.uptime}s${st.cpu!=null?' · '+st.cpu+'%':''}`:''}}
+    if(el)el.textContent=st.running?`running ${st.uptime}s${st.cpu!=null?' · CPU '+st.cpu+'%':''}`:''}}
 function dfctl(){let on=CUR&&CUR.jobs&&CUR.jobs.df&&CUR.jobs.df.running;
   ctl(on?'stop':'start','df',{average:parseInt(document.getElementById('dfavg').value)||5,
     bw:document.getElementById('dfbw').value.trim()})}
@@ -2054,7 +2139,7 @@ let FEEDHOLD=false;
 function tsec(t){let p=String(t).split(':');return p.length===3?(+p[0])*3600+(+p[1])*60+parseFloat(p[2]):NaN}
 function burstFeed(bs,sm,cellmode){
  let who=cellmode==='gsm'?'this BSIC':cellmode?'this PCI':'this MAC';
- let h=`<h3 style="margin:10px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase">${cellmode==='gsm'?'Every 2G sync burst from this BSIC (SCH + the FCCH one frame before it, 5 pairs every 235 ms; sync#2 = same BSIC from a second transmitter)':cellmode==='nr'?'Every 5G sync block from this PCI (SS/PBCH, one per beam, burst set every ~20 ms)':cellmode?'Every sync burst from this PCI (PSS every 5 ms, ~71 µs each; sync#2 = same PCI from a second tower)':'Every burst from this MAC'} (newest first)</h3>`;
+ let h=`<h3 class=sub>${cellmode==='gsm'?'Every 2G sync burst from this BSIC (SCH + the FCCH one frame before it, 5 pairs every 235 ms; sync#2 = same BSIC from a second transmitter)':cellmode==='nr'?'Every 5G sync block from this PCI (SS/PBCH, one per beam, burst set every ~20 ms)':cellmode?'Every sync burst from this PCI (PSS every 5 ms, ~71 µs each; sync#2 = same PCI from a second tower)':'Every burst from this MAC'} (newest first)</h3>`;
  if(!bs.length)return h+'<small class=grey>no bursts yet</small>';
  let t0=tsec(bs[bs.length-1].t),t1=tsec(bs[0].t),span=t1-t0,rate=span>0?(bs.length/span).toFixed(1):'-';
  h+=`<div class=row style="margin-bottom:4px"><small>${bs.length} bursts shown over ${span>0?span.toFixed(1):'0'} s (${rate}/s)</small>`+
@@ -2066,7 +2151,7 @@ function burstFeed(bs,sm,cellmode){
  for(let i=0;i<bs.length;i++){let r=bs[i];
    if(i>0){let g=tsec(bs[i-1].t)-tsec(r.t);if(g>(cellmode==='gsm'?0.06:cellmode==='nr'?0.03:cellmode?0.05:0.3))rows+=`<tr><td colspan=9 class=grey style="text-align:center;font-size:11px">··· ${g.toFixed(2)} s with nothing from ${who} ···</td></tr>`}
    rows+=`<tr><td>${r.t}<td>${r.kind}<td>${r.frame}<td>${r.mbps}<td>${r.dur_us}<td>${cell(r.snr)}<td>${r.bearing!==''?r.bearing+'°':'-'}<td>${cell(r.coh)}<td>${r.delay_ms}</tr>`}
- return h+`<div id=feedbox style="max-height:420px;overflow:auto"><table><thead><tr><th>on air (UTC)<th>type<th>frame<th>Mbps<th>length µs<th>SNR<th>bearing<th>coh<th>delay ms</tr></thead><tbody>${rows}</tbody></table></div>`}
+ return h+`<div id=feedbox class=tbox style="max-height:420px"><table><thead><tr><th>on air (UTC)<th>type<th>frame<th>Mbps<th>length µs<th>SNR<th>bearing<th>coh<th>delay ms</tr></thead><tbody>${rows}</tbody></table></div>`}
 function dfzero(a){if(a==='zero'&&!confirm('Is the front of the car pointing straight at this target right now? The last ~10 s of bursts will be taken as 0°.'))return;
  fetch('/api/df_zero',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})}).then(r=>r.json()).then(r=>{if(r&&r.msg)alert(r.msg);poll()})}
 function med(a){if(!a.length)return null;a=a.slice().sort((x,y)=>x-y);let m=a.length>>1;return a.length%2?a[m]:(a[m-1]+a[m])/2}
@@ -2095,6 +2180,22 @@ function recDel(n){if(confirm('Delete capture '+n+' (the whole folder)?'))fetch(
 function pcapClear(){if(confirm('Delete ALL pcap files in ~/field/pcap? (files already saved inside a capture folder are kept)'))fetch('/api/pcap_clear',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.json()).then(poll)}
 function rec(){let lb=(document.getElementById('reclabel')||{}).value||'';
  fetch('/api/record',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label:lb})}).then(r=>r.json()).then(poll)}
+function compass(deg,col){ // half dial: -90 (left) .. 0 (ahead) .. +90 (right)
+ let W=240,H=138,cx=120,cy=124,r=104,t='';
+ for(let a=-90;a<=90;a+=10){let q=a*Math.PI/180,l=a%30?7:14,x1=cx+r*Math.sin(q),y1=cy-r*Math.cos(q),x2=cx+(r-l)*Math.sin(q),y2=cy-(r-l)*Math.cos(q);
+   t+=`<line x1=${x1.toFixed(1)} y1=${y1.toFixed(1)} x2=${x2.toFixed(1)} y2=${y2.toFixed(1)} stroke="#3a4654" stroke-width=${a%30?1:2} />`;
+   if(a%30===0)t+=`<text x=${(cx+(r-26)*Math.sin(q)).toFixed(1)} y=${(cy-(r-26)*Math.cos(q)+4).toFixed(1)} fill="#6e7c8a" font-size=11 text-anchor=middle>${a>0?'+':''}${a}</text>`}
+ let n='';if(deg!=null){let q=Math.max(-90,Math.min(90,deg))*Math.PI/180;
+   n=`<line x1=${cx} y1=${cy} x2=${(cx+(r-4)*Math.sin(q)).toFixed(1)} y2=${(cy-(r-4)*Math.cos(q)).toFixed(1)} stroke="${col}" stroke-width=4 stroke-linecap=round />`}
+ return `<svg viewBox="0 0 ${W} ${H}" width=${W} height=${H}><path d="M${cx-r} ${cy} A${r} ${r} 0 0 1 ${cx+r} ${cy}" fill="none" stroke="#26313d" stroke-width=2 />${t}${n}<circle cx=${cx} cy=${cy} r=6 fill="${col}" /><text x=${cx} y=12 fill="#8b98a5" font-size=10 text-anchor=middle>ahead</text></svg>`}
+function renderHeader(s){let j=s.jobs||{},hw=s.hw||{},sy=s.sys||{},p=[];
+ let run=Object.keys(j).filter(k=>j[k].running).map(k=>k==='df'?'Direction find':(META[k]?META[k].label:k));
+ p.push(`<span class="pill2 ${hw.blade?(sy.blade_busy?'busy':'on'):''}" title="BladeRF SDR"><i></i>SDR ${hw.blade?(sy.blade_busy?'in use':'ready'):'not found'}</span>`);
+ p.push(`<span class="pill2 ${hw.modems?'on':''}" title="Calyx modems (2G/4G)"><i></i>2G/4G modems ${hw.modems!=null?hw.modems:'?'}</span>`);
+ p.push(`<span class="pill2 ${hw.quectel?'on':''}" title="Quectel 5G modem"><i></i>5G modem ${hw.quectel?'ready':'not found'}</span>`);
+ let cp=sy.cpu;p.push(`<span class="pill2 ${cp==null?'':cp>85?'busy':'on'}"><i></i>CPU ${cp!=null?cp+'%':'-'}${sy.temp!=null?' · '+sy.temp+'°C':''}</span>`);
+ p.push(`<span class=pill2 style="color:var(--text)">${run.length?'running: <b>'+run.join(', ')+'</b>':'<span class=grey>nothing running</span>'}</span>`);
+ document.getElementById('hdrstat').innerHTML=p.join('')}
 function dial(deg){let w=31,i=Math.max(0,Math.min(w-1,Math.round((deg+90)/180*(w-1))));return '['+'-'.repeat(i)+'|'+'-'.repeat(w-1-i)+']'}
 function st(l,v){return `<div class=stat><span>${l}</span><span>${v}</span></div>`}
 const RCATS=[['all','All'],['ok','Decoded'],['part','Partial'],['none','Nothing'],['empty','Empty']];
@@ -2108,7 +2209,7 @@ function attTable(k,tb,run){let ri=tb.cols.indexOf('Result'),unit=RUNIT[k]||'row
  let rows=tb.rows.filter(r=>FILTER==='all'||r.cat===FILTER),h='';
  h+=`<div class=rtab><div class=rh><b>${tb.label}</b><small class=grey>${rows.length} of ${tb.rows.length} ${unit}${run?' · running':' · stopped'}</small></div>`;
  if(!rows.length)h+=`<small class=grey>nothing matches this filter yet</small>`;
- else h+=`<div style="overflow:auto"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+(dfc?'<th>':'')+`</tr></thead><tbody>`+
+ else h+=`<div class=tbox><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+(dfc?'<th>':'')+`</tr></thead><tbody>`+
    rows.map(r=>`<tr>`+r.vals.map((v,i)=>i===ri?`<td><span class="pill ${r.cat}">${cell(v)}</span>`:`<td>${cell(v)}`).join('')+
      (dfc?`<td>${wfbtn(tb.wifi_ch,tb.wifi_band,r.vals[mi],'')}`:'')+`</tr>`).join('')+`</tbody></table></div>`;
  return h+`</div>`}
@@ -2131,14 +2232,14 @@ function renderResults(s){if(!s)return;let at=s.attempts||{},rs=s.results||{},rh
    let cnt=k==='modem5g'?`${n5} 5G${rows.length>n5?', '+(rows.length-n5)+' 4G':''}`:`${rows.length} 2G cell(s)`;
    rh+=`<div class=rtab><div class=rh><b>${tb.label} — cells (${who})</b><small class=grey>${cnt}${run?' · running':' · stopped'}</small></div>`;
    if(!rows.length)rh+=`<small class=grey>${tb.note||(k==='modem5g'?'no cells yet - a sweep takes about 30 s to 2 min':'no 2G cells yet')}</small></div>`;
-   else rh+=`<div style="overflow:auto"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`</tr></thead><tbody>`+
+   else rh+=`<div class=tbox><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`</tr></thead><tbody>`+
      rows.map(r=>`<tr>`+r.map((v,i)=>i===ti?`<td>${v==='NR'?'<b>5G</b>':'4G'}`:`<td>${cell(v)}`).join('')+`</tr>`).join('')+`</tbody></table></div></div>`}
  // Wi-Fi keeps its per-access-point list too (the attempts table is per channel, not per AP)
  for(const k in rs){if(k!=='wifi')continue;let tb=rs[k],run=s.jobs[k]&&s.jobs[k].running;
    rh+=`<div class=rtab><div class=rh><b>${tb.label} — access points</b><small class=grey>${tb.rows.length} AP(s)${run?' · running':' · stopped'}</small></div>`;
    if(!tb.rows||!tb.rows.length){rh+=`<small class=grey>${tb.note||'no APs yet'}</small></div>`;continue}
    let bi=tb.cols.indexOf('BSSID'),ci=tb.cols.indexOf('Ch'),gi=tb.cols.indexOf('Band'),ni=tb.cols.indexOf('SSID'),di=tb.cols.indexOf('Std');
-   rh+=`<div style="overflow:auto"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`<th></tr></thead><tbody>`+
+   rh+=`<div class=tbox><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`<th></tr></thead><tbody>`+
      tb.rows.map(r=>`<tr>`+r.map(v=>`<td>${cell(v)}`).join('')+`<td>${wfbtn(r[ci],r[gi],r[bi],r[ni],di>=0?r[di]:'')}</tr>`).join('')+`</tbody></table></div></div>`}
  document.getElementById('results').innerHTML=rh||'<small class=grey>start a scan (LTE 4G / 5G NR / GSM 2G / Wi-Fi) to see its results table here</small>';}
 function renderLatency(s){let el=document.getElementById('latency');if(!el)return;
@@ -2182,9 +2283,10 @@ function renderTimings(t){t=t||{};let d=t.df,s=t.stability,dec=t.decode||{},card
 function load(s){if(!s||!s.sys){return}
  CUR=s;
  document.getElementById('clock').textContent=s.time;
- document.getElementById('dfmode').textContent=s.df_mode.toUpperCase();
+ document.getElementById('dfmode').textContent=s.df_mode==='auto'?'auto (modem pick)':s.df_mode;
+ renderHeader(s);
  let dfon=s.jobs.df&&s.jobs.df.running,dfb=document.getElementById('dfbtn');
- dfb.textContent=dfon?'■ stop Direction find':'▶ Direction find';dfb.className=dfon?'on':'';
+ dfb.textContent=dfon?'■ stop Direction find':'▶ start Direction find';dfb.className='primary'+(dfon?' on':'');
  document.getElementById('dfstat').textContent=dfon?`running ${s.jobs.df.uptime}s`:'stopped';
  document.getElementById('recbtn').textContent=s.recording?'■ stop recording':'● record';
  document.getElementById('recbtn').className=s.recording?'on':'';
@@ -2201,46 +2303,62 @@ function load(s){if(!s||!s.sys){return}
  h+=`<div class=stat><span>CPU temp</span><span>${sy.temp!=null?sy.temp+' °C':'-'}</span></div>`;
  h+=`<div class=stat><span>Disk free</span><span>${sy.disk_free_gb!=null?sy.disk_free_gb+' GB':'-'}</span></div>`;
  document.getElementById('sys').innerHTML=h;
- let d=s.df,dh='no target - start the modem (--pick) or click a cell below';
+ let d=s.df,dh='';
  if(d&&d.target){let t=d.target,b=d.bearing;
-   dh=t.wifi?`<div class=row><b>Wi-Fi ${t.mac}</b> ${t.ssid||''} channel ${t.channel} (${t.band} GHz) <small class=grey>MAC-gated: only this device's frames${t.ofdm_only?' · OFDM only (this AP has 802.11b off: 20 Msps, faster)':''}</small></div>`+
+   dh=t.wifi?`<div class=row><span class="tech tw">Wi-Fi</span><b class=dftarget>${t.mac}</b> ${t.ssid||''} channel ${t.channel} (${t.band} GHz) <small class=grey>MAC-gated: only this device's frames${t.ofdm_only?' · OFDM only (this AP has 802.11b off: 20 Msps, faster)':''}</small></div>`+
        (t.spacing_ok?'':`<div class=yellow>spacing is wider than half a wavelength (${t.half_wave_mm} mm here) - bearings will be ambiguous; move the antennas closer and set spacing</div>`)
-     :t.freq?`<div class=row><b>${t.tech==='GSM'?'2G ARFCN '+t.chan+' BSIC '+t.id:'5G NR-ARFCN '+t.chan+' PCI '+t.id}</b> ${t.operator||''} ${t.cell_id!=null?'Cell ID '+t.cell_id:''} ${t.gated?(t.tech==='GSM'?'<small class=grey>BSIC-gated: only this BTS (its SCH sync bursts, BSIC decoded and checked, plus the FCCH before each)</small>':'<small class=grey>PCI-gated: only sync blocks from this gNB (PSS+SSS+PBCH), every beam</small>'):`<small class=yellow>frequency-only: strongest signal on this channel${t.tech==='GSM'?' (200 kHz)':''}, not gated to this ${t.tech==='GSM'?'BSIC':'PCI'} yet</small>`}</div>`
-     :`<div class=row><b>EARFCN ${t.earfcn} PCI ${t.pci}</b> ${t.operator||''} ${t.cell_id!=null?'Cell ID '+t.cell_id:''}</div>`;
-   if(b){let col=b.conf>0.6?'green':b.conf>0.3?'yellow':'grey';
-     dh+=`<div class=row><span class="big ${col}">${b.bearing.toFixed(1)}°</span><span class=dial>${dial(b.bearing)}</span><span>confidence <b class="${col}">${b.conf.toFixed(2)}</b></span></div>`;
-     if(b.clone)dh+=`<div class=red><b>PCI seen from more than one direction - possible clone / fake cell</b></div>`}
+     :t.freq?`<div class=row>${t.tech==='GSM'?'<span class="tech t2">2G</span>':'<span class="tech t5">5G</span>'}<b class=dftarget>${t.tech==='GSM'?'ARFCN '+t.chan+' · BSIC '+t.id:'NR-ARFCN '+t.chan+' · PCI '+t.id}</b> ${t.operator||''} ${t.cell_id!=null?'Cell ID '+t.cell_id:''} ${t.gated?(t.tech==='GSM'?'<small class=grey>BSIC-gated: only this BTS (its SCH sync bursts, BSIC decoded and checked, plus the FCCH before each)</small>':'<small class=grey>PCI-gated: only sync blocks from this gNB (PSS+SSS+PBCH), every beam</small>'):`<small class=yellow>frequency-only: strongest signal on this channel${t.tech==='GSM'?' (200 kHz)':''}, not gated to this ${t.tech==='GSM'?'BSIC':'PCI'} yet</small>`}</div>`
+     :`<div class=row><span class="tech t4">4G</span><b class=dftarget>EARFCN ${t.earfcn} · PCI ${t.pci}</b> ${t.operator||''} ${t.cell_id!=null?'Cell ID '+t.cell_id:''}</div>`;
+   {let col=b?(b.conf>0.6?'green':b.conf>0.3?'yellow':'grey'):'grey',cc=b?(b.conf>0.6?'var(--ok)':b.conf>0.3?'var(--warn)':'var(--mute)'):'var(--mute)';
+     dh+=`<div class=hero><div>${compass(b?b.bearing:null,cc)}</div><div>`+
+       (b?`<div class=row style="align-items:baseline"><span class="big ${col}">${b.bearing>=0?'+':''}${b.bearing.toFixed(1)}°</span><span class=grey>${b.bearing>3?'to the right':b.bearing<-3?'to the left':'straight ahead'}</span></div>`+
+          `<div class=row style="margin-top:8px"><span>confidence</span><span class=meter><i style="width:${Math.round(100*Math.max(0,Math.min(1,b.conf)))}%;background:${cc}"></i></span><b class="${col}">${b.conf.toFixed(2)}</b><small class=grey>${b.conf>0.6?'good':b.conf>0.3?'fair':'weak - keep still or move closer'}</small></div>`
+         :`<div class="big grey">—</div><div class=grey style="margin-top:6px">${dfon?'waiting for the first bearing…':'press <b>▶ start Direction find</b>'}</div>`)+
+       `<div class=grey style="margin-top:8px;font-size:12px">0° = straight ahead of the antenna pair, + right, − left. A two-antenna pair cannot tell front from back.</div></div></div>`}
+   if(b&&b.clone)dh+=`<div class=red><b>PCI seen from more than one direction - possible clone / fake cell</b></div>`;
    {let c=d.cal;dh+=`<div class=row style="margin-top:4px"><small>zero offset ${c&&c.cal_phase!=null?`<b>${c.cal_phase>=0?'+':''}${c.cal_phase.toFixed(3)} rad</b> <span class=grey>set ${String(c.utc||'').slice(11,16)} UTC from ${c.bursts} bursts (read ${c.was_deg}° before)</span>`:'<span class=yellow>not set for this frequency</span>'}</small>`+
      `<button onclick="dfzero('zero')" title="Point the front of the car straight at this target, let DF run ~10 s, then press">zero here (pointing straight at it)</button>`+
      (c&&c.cal_phase!=null?`<button onclick="dfzero('clear')">clear offset</button>`:'')+`</div>`}
    if(t.wifi||(t.freq&&d.stream)){let sm=d.stream,bs=d.bursts||[];
-     if(sm)dh+=`<div class=row style="margin-top:6px"><span><b>continuous</b> ${sm.msps} Msps x 2 · buffer ${sm.buffer_s} s</span>`+
-       `<span>analysed <b class="${sm.analysed_pct>=90?'green':sm.analysed_pct>=40?'yellow':'red'}">${sm.analysed_pct}%</b> of air time</span>`+
-       `<span>behind radio <b>${sm.behind_ms} ms</b></span><span>block ${sm.block_ms} ms decoded in ${sm.decode_ms} ms x ${sm.workers}</span>`+
-       `<span>burst on air → bearing <b>${sm.delay_ms} ms</b></span><span>gaps ${sm.gaps} · skipped ${sm.skipped_s} s</span></div>`;
+     if(sm)dh+=`<div class=kpis>`+
+       `<div class=kpi><span>air time analysed</span><b class="${sm.analysed_pct>=90?'green':sm.analysed_pct>=40?'yellow':'red'}">${sm.analysed_pct}%</b></div>`+
+       `<div class=kpi><span>burst on air → bearing</span><b>${sm.delay_ms} ms</b></div>`+
+       `<div class=kpi><span>behind the radio</span><b>${sm.behind_ms} ms</b></div>`+
+       `<div class=kpi><span>continuous stream</span><b>${sm.msps} Msps ×2</b></div>`+
+       `<div class=kpi><span>block ${sm.block_ms} ms decoded in</span><b>${sm.decode_ms} ms${sm.workers!=null?' ×'+sm.workers:''}</b></div>`+
+       `<div class=kpi><span>gaps · skipped</span><b>${sm.gaps} · ${sm.skipped_s} s</b></div></div>`;
      else if(t.stream)dh+=`<div class=grey style="margin-top:6px">continuous mode: stream figures appear here once it runs (if the stream cannot start it falls back to record-decode-repeat - see Live output)</div>`;
      dh+=burstFeed(bs,sm,t.freq?(t.tech==='GSM'?'gsm':'nr'):(t.wifi?undefined:true))}
    else if(d.bursts&&d.bursts.length){let tdf=s.timings&&s.timings.df;
      dh+=burstFeed(d.bursts,tdf&&tdf.total_last?{analysed_pct:Math.min(100,Math.round(100*tdf.chunk_ms/tdf.total_last))}:null,t.freq?(t.tech==='GSM'?'gsm':'nr'):true)}
-   if(!b)dh+=`<div class=grey>${t.wifi?'waiting for frames from this MAC (start Direction find; is it on this channel and active?)':'waiting for a bearing (start Direction find)'}</div>`}
+   if(!b&&dfon&&t.wifi)dh+=`<div class=grey>waiting for frames from this MAC - is it on this channel and active?</div>`}
+ else dh=`<div class=empty>No target yet.<br>Start a <b>Modem scan</b> (Tools) and press <b>DF</b> on a cell in Targets, or pick a Wi-Fi device below.</div>`;
  {let fb=document.getElementById('feedbox'),st=fb?fb.scrollTop:0;
   if(!(FEEDHOLD&&fb))document.getElementById('df').innerHTML=dh;
   fb=document.getElementById('feedbox');if(fb&&st)fb.scrollTop=st;}
  renderTimings(s.timings);
- let c='';const TN={GSM:'2G',LTE:'4G',NR:'5G'};
- for(const r of s.cells){let T=s.df&&s.df.target,tech=r.tech||'LTE';
+ let c='';const TN={GSM:'2G',LTE:'4G',NR:'5G'},TC={GSM:'t2',LTE:'t4',NR:'t5'};
+ let wr=[],wt=(s.results||{}).wifi;
+ if(wt&&wt.rows){let bi=wt.cols.indexOf('BSSID'),ci=wt.cols.indexOf('Ch'),gi=wt.cols.indexOf('Band'),ni=wt.cols.indexOf('SSID'),di=wt.cols.indexOf('Std'),
+   si=wt.cols.findIndex(x=>/dBm|RSSI|signal|power|level/i.test(x));
+   wr=wt.rows.map(r=>({ch:r[ci],band:r[gi],mac:r[bi],ssid:r[ni],std:di>=0?r[di]:'',sig:si>=0?r[si]:''}))}
+ let cnt={all:s.cells.length+wr.length,GSM:0,LTE:0,NR:0,WIFI:wr.length};for(const r of s.cells)cnt[r.tech||'LTE']=(cnt[r.tech||'LTE']||0)+1;
+ document.getElementById('cellf').innerHTML=[['all','All'],['GSM','2G'],['LTE','4G'],['NR','5G'],['WIFI','Wi-Fi']].map(x=>`<span class="chip${CELLF===x[0]?' on':''}" onclick="setCellF('${x[0]}')">${x[1]} <small>${cnt[x[0]]||0}</small></span>`).join('');
+ for(const r of s.cells){if(CELLF!=='all'&&CELLF!==(r.tech||'LTE'))continue;let T=s.df&&s.df.target,tech=r.tech||'LTE';
    let t=T&&(T.freq?(T.tech===tech&&T.chan==r.chan&&T.id==r.id):(tech==='LTE'&&T.earfcn==r.chan&&T.pci==r.id));
    let cid=r.cell_id!=null&&r.cell_id!==''?r.cell_id:null;
-   c+=`<tr class="${t?'tgt':''}"><td><b>${TN[tech]||tech}</b>${r.band?' <small class=grey>'+(/^\\d/.test(r.band)?'n':'')+r.band+'</small>':''}<td>${r.chan}<td>${r.id}<td>${r.operator||''}<td>${cid!=null?cid:'-'}<td>${r.rsrp!=null?r.rsrp:'-'}<td>${r.rsrq||'-'}<td>${r.modem_seen||'-'}`+
+   c+=`<tr class="${t?'tgt':''}"><td><span class="tech ${TC[tech]||''}">${TN[tech]||tech}</span>${r.band?' <small class=grey>'+(/^\\d/.test(r.band)?'n':'')+r.band+'</small>':''}<td>${r.chan}<td>${r.id}<td>${r.operator||''}<td>${cid!=null?cid:'-'}<td>${r.rsrp!=null?r.rsrp:'-'}<td>${r.rsrq||'-'}<td>${r.modem_seen||'-'}`+
       `<td class="${r.decoded?'green':'grey'}">${tech!=='LTE'?'':r.decoded?'decoded':'-'}<td>${r.sdr_seen||'-'}`+
       `<td><button class=df title="${tech==='GSM'?'one-tower DF (BSIC-gated)':'one-tower DF (PCI-gated)'}" onclick="dfcell(${r.chan},${r.id},'${(r.operator||'').replace(/'/g,'')}',${cid!=null?JSON.stringify(String(cid)).replace(/"/g,"'"):'null'},'${tech}')">DF</button></tr>`}
- document.getElementById('cells').innerHTML=c||'<tr><td colspan=11 class=grey>no cells yet - start a modem scan (2G, 4G or 5G)</td></tr>';
+ if(CELLF==='all'||CELLF==='WIFI')for(const w of wr){let T=s.df&&s.df.target,t=T&&T.wifi&&String(T.mac).toLowerCase()===String(w.mac).toLowerCase();
+   c+=`<tr class="${t?'tgt':''}"><td><span class="tech tw">Wi-Fi</span> <small class=grey>${w.band||''}</small><td>${cell(w.ch)}<td>-<td>${cell(w.ssid)}<td>${cell(w.mac)}<td>${cell(w.sig)}<td>-<td>-<td class=green>decoded<td>-<td>${wfbtn(w.ch,w.band,w.mac,w.ssid,w.std)}</tr>`}
+ document.getElementById('cells').innerHTML=c||`<tr><td colspan=11 class=grey>${CELLF==='all'?'no cells yet - start a modem scan (2G, 4G or 5G) or a Wi-Fi scan':'nothing in this filter yet'}</td></tr>`;
  // when there is nothing live to point at, collapse this card to a single line instead of a big empty/stale table
- let slim=!s.cells.length&&!s.modem_on;
+ let slim=!s.cells.length&&!wr.length&&!s.modem_on;
  document.getElementById('cellbody').style.display=slim?'none':'';
  let note=document.getElementById('cellnote');
  if(note)note.innerHTML=s.modem_on?`<span class=green>modem running</span> · updated ${s.cells_age!=null?s.cells_age+'s ago':'-'} · click DF on a cell to point the blade at it`
-   :slim?`<span class=grey>Start <b>Modem scan</b> to see the live cells around you and pick one to direction-find.</span>`
+   :slim?`<div class=empty>Start <b>Modem scan</b> (or Modem 2G / 5G scan, or Wi-Fi APs) in Tools to see what is around you, then press <b>DF</b> on one.</div>`
    :`<span class=yellow>modem not running</span> - these cells are the last scan${s.cells_age!=null?' ('+s.cells_age+'s ago)':''}; start Modem scan for live cells`;
  renderResults(s);
  renderLatency(s);
@@ -2248,7 +2366,7 @@ function load(s){if(!s||!s.sys){return}
  if(!tabs.includes(LOGTAB))LOGTAB=tabs[0]||'';
  document.getElementById('logtabs').innerHTML=tabs.map(t=>`<button class="${t===LOGTAB?'on':''}" onclick="LOGTAB='${t}';lastLog='';poll()">${META[t]?META[t].label:t}</button>`).join('')||'<small class=grey>start a tool to see its full live output here</small>';
  let lv=document.getElementById('logview');
- if(document.getElementById('termbody').classList.contains('hide')){
+ if(!document.getElementById('sect_term').open){
    // terminal collapsed - skip the expensive textContent rewrite entirely
  }else{
  let txt=(logs[LOGTAB]||[]).join('\\n')||'(no output yet)';
@@ -2269,7 +2387,10 @@ function load(s){if(!s||!s.sys){return}
  if(re)re.innerHTML=rc.length?rc.map(f=>`<div class=stat><span><a class=dl href="/api/record_zip?dir=${encodeURIComponent(f.name)}" download>${f.name}.zip</a></span><span>${f.mb} MB · ${f.files} file(s)${f.pcaps?', '+f.pcaps+' pcap':''}${f.iq?', '+f.iq+' IQ':''}${f.terminals?', '+f.terminals+' terminal':''} · ${f.age}s ago <span class=del title="delete" onclick="recDel('${f.name}')">✕</span></span></div>`).join(''):'<small class=grey>none yet - type a label and hit ● record</small>';
 }
 function poll(){fetch('/api/state').then(r=>r.json()).then(load).catch(()=>{})}
-try{if(localStorage.getItem('termhide')){document.getElementById('termbody').classList.add('hide');document.getElementById('termcar').textContent='▸'}}catch(e){}
+// remember which sections are open/closed (per browser)
+for(const d of document.querySelectorAll('details[id]')){
+ try{let v=localStorage.getItem('open_'+d.id);if(v!==null)d.open=v==='1'}catch(e){}
+ d.addEventListener('toggle',()=>{try{localStorage.setItem('open_'+d.id,d.open?'1':'0')}catch(e){}if(d.id==='sect_term'&&d.open){lastLog='';load(CUR)}})}
 setInterval(poll,1000);poll();
 </script></body></html>"""
 
