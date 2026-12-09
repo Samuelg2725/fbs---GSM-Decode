@@ -114,9 +114,12 @@ def modem_cells(path, keep_secs=120, fresh_s=None):
         e = _epoch(f[0])
         if e:
             last_seen[key] = max(last_seen.get(key, 0), e)
-        if key not in best or level >= best[key]["level"]:
-            best[key] = {"earfcn": earfcn, "pci": pci, "plmn": f[4], "cell_id": cid, "level": level,
-                         "rsrq": f[10] if len(f) > 10 else ""}
+        # the LATEST reading wins (rows are oldest first), so RSRP falls as well as rises while you move - keeping
+        # the strongest-ever value froze it at its peak, which hides that you are driving away from the tower
+        prev = best.get(key)
+        best[key] = {"earfcn": earfcn, "pci": pci, "plmn": f[4], "level": level,
+                     "cell_id": cid if cid is not None else (prev or {}).get("cell_id"),
+                     "rsrq": f[10] if len(f) > 10 else ""}
     out = []
     for key, c in best.items():
         if fresh_s is None or (last_seen.get(key) and last_seen[key] >= now - fresh_s):
@@ -124,6 +127,67 @@ def modem_cells(path, keep_secs=120, fresh_s=None):
             c["seen"] = time.strftime("%H:%M:%S", time.localtime(ls)) if ls else ""
             out.append(c)
     return sorted(out, key=lambda c: -c["level"])
+
+
+def modem_gsm_cells(path, fresh_s=None):
+    """The 2G cells the CALYX modems reported (modem_cells.csv rows with rat GSM) -> list, latest reading per
+    (ARFCN, BSIC), strongest first; with fresh_s only cells heard in the last fresh_s seconds."""
+    now, out = time.time(), {}
+    for line in tail(path, 4000):
+        f = line.strip().split(",")
+        if len(f) < 10 or f[1] != "GSM":
+            continue
+        try:
+            arfcn, bsic, level = int(f[2]), int(f[3]), int(f[9])
+        except ValueError:
+            continue
+        e = _epoch(f[0])
+        if fresh_s is not None and (e is None or e < now - fresh_s):
+            continue
+        out[(arfcn, bsic)] = {"arfcn": arfcn, "bsic": bsic, "plmn": f[4], "lac": f[5], "cell_id": f[6] or None,
+                              "level": level, "seen": time.strftime("%H:%M:%S", time.localtime(e)) if e else ""}
+    return sorted(out.values(), key=lambda c: -c["level"])
+
+
+def modem_nr_cells(path, fresh_s=None):
+    """The 5G cells the Quectel reported (modem5g_cells.csv rows with rat NR) -> list, latest reading per
+    (NR-ARFCN, PCI), strongest first; with fresh_s only cells heard in the last fresh_s seconds."""
+    now, out = time.time(), {}
+    rows = tail(path, 4000)
+    for line in rows:
+        f = line.strip().split(",")
+        # utc,pass,rat,arfcn,mhz,band,pci,operator,plmn,tac,cell_id,rsrp,rsrq,srxlev,scs_khz,bw_rb,cellkey,scan_s
+        if len(f) < 17 or f[2] != "NR":
+            continue
+        try:
+            arfcn, pci = int(f[3]), int(f[6])
+            rsrp = int(f[11]) if f[11] else None
+        except ValueError:
+            continue
+        e = _epoch(f[0])
+        if fresh_s is not None and (e is None or e < now - fresh_s):
+            continue
+        out[(arfcn, pci)] = {"arfcn": arfcn, "pci": pci, "mhz": f[4], "band": f[5], "operator": f[7],
+                             "tac": f[9], "cell_id": f[10] or None, "rsrp": rsrp, "rsrq": f[12],
+                             "seen": time.strftime("%H:%M:%S", time.localtime(e)) if e else ""}
+    return sorted(out.values(), key=lambda c: -(c["rsrp"] if c["rsrp"] is not None else -999))
+
+
+def latest_freq_bearing(path, label, since=None):
+    """The newest frequency-mode DF reading (df_blade without a gate) whose target names `label`, e.g.
+    'GSM ARFCN 13' or '5G NR-ARFCN 628032'. df.csv: utc,target,mhz,bearing_deg,confidence,dphi_rad."""
+    for line in reversed(tail(path, 3000)):
+        f = line.strip().split(",")
+        if len(f) < 5 or not (f[1] == label or f[1].startswith(label + " ")):
+            continue
+        e = _epoch(f[0])
+        if since is not None and (e is None or e < since - 1):
+            return None
+        try:
+            return {"utc": f[0], "target": f[1], "bearing": float(f[3]), "conf": float(f[4]), "clone": False}
+        except ValueError:
+            continue
+    return None
 
 
 def latest_bearing(path, earfcn, pci, window_s=5.0):

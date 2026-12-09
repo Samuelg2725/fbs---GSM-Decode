@@ -396,7 +396,8 @@ class Supervisor(object):
         os.makedirs(self.logdir, exist_ok=True)
         self.auto_target = os.path.join(field, "df_target.json")       # written by modem --pick
         self.manual_target = os.path.join(field, "df_target_manual.json")
-        self.df_mode = "auto"                                          # "auto", "manual" (a cell) or "wifi"
+        self.df_mode = "auto"                                          # "auto", "manual" (a cell), "freq" or "wifi"
+        self.freq_target = None                                        # 2G/5G cell: {"tech","chan","id",...}
         self.wifi_target = None                                        # {"mac", "channel", "band", "ssid"}
         self.procs = {}                                                # name -> {proc, started, log}
         self.lock = threading.Lock()
@@ -421,6 +422,12 @@ class Supervisor(object):
                     ["--stream", "--buffer", "2", "--workers", str(w.get("workers") or 4)] if w.get("stream", True)
                     else []) + (
                     ["--ofdm-only"] if w.get("ofdm_only") else []) + ["--cal-file", self.cal_path()], None
+        if name == "df" and self.df_mode == "freq" and self.freq_target:
+            # 2G / 5G cell: frequency-mode DF on its channel (the SDR has no BSIC / NR-PCI gate yet, so the
+            # strongest signal on that channel wins; 2G is narrowed to its own 200 kHz channel).
+            f = self.freq_target
+            return [sys.executable, "df_blade.py", "--arfcn" if f["tech"] == "GSM" else "--nr-arfcn", str(f["chan"]),
+                    "--spacing", str(self.spacing), "--secs", "0.2", "--cal-file", self.cal_path()], None
         if name == "df":
             # save the target's raw IQ on lock (rate-limited, pruned) so a recording always carries the
             # ground-truth samples for the cell being direction-found - the evidence for a congested-channel hit.
@@ -537,6 +544,9 @@ class Supervisor(object):
         if self.df_mode == "wifi" and self.wifi_target:
             w = self.wifi_target
             return "wifi:%s:%s" % (w["band"], w["channel"]), w["mac"]
+        if self.df_mode == "freq" and self.freq_target:
+            f = self.freq_target
+            return ("gsm:%s" if f["tech"] == "GSM" else "nr:%s") % f["chan"], freq_label(f)
         try:
             import df_target
             fp, _ = df_target.read_target(self.df_target_path())
@@ -565,7 +575,10 @@ class Supervisor(object):
             tab.pop(key, None)
             msg = "zero offset cleared for %s" % key
         else:
-            rows = _wifi_bursts(os.path.join(self.field, "df_bursts.csv"), bkey, self.t0, n=2000)
+            if self.df_mode == "freq":
+                rows = _freq_rows(os.path.join(self.field, "df.csv"), bkey, self.t0)
+            else:
+                rows = _wifi_bursts(os.path.join(self.field, "df_bursts.csv"), bkey, self.t0, n=2000)
             # only bursts measured with the CURRENT offset: anything from before the last zero (DF restarts then)
             # still carries the old residual, so a second press would apply the same correction twice
             last = DB._epoch((tab.get(key) or {}).get("utc") or "") or 0
@@ -576,7 +589,7 @@ class Supervisor(object):
             strong = [r for r in rows if "strong" in r["frame"]]
             use = [r for r in (strong or rows) if r.get("dphi") not in ("", None)]
             if len(use) < 10:
-                return "need at least 10 bursts from the target in the last 10 s to zero (have %d) - let DF run" % len(use)
+                return "need at least 10 readings from the target in the last 10 s to zero (have %d) - let DF run" % len(use)
             ph = [float(r["dphi"]) for r in use]
             mean = math.atan2(sum(math.sin(p) for p in ph), sum(math.cos(p) for p in ph))
             old = float((tab.get(key) or {}).get("cal_phase") or 0.0)
@@ -619,6 +632,22 @@ class Supervisor(object):
             self.stop("df")
         return self.start("df", opts={"average": b.get("average")})
 
+    def set_freq_target(self, b):
+        """Point DF at a 2G cell (ARFCN, BSIC) or a 5G cell (NR-ARFCN, PCI) from the target list."""
+        tech = str(b.get("tech") or "").upper()
+        try:
+            chan = int(b.get("chan"))
+        except (TypeError, ValueError):
+            return "need a channel number"
+        if tech not in ("GSM", "NR"):
+            return "unknown technology %r" % tech
+        self.freq_target = {"tech": tech, "chan": chan, "id": b.get("id"), "operator": b.get("operator") or "",
+                            "cell_id": b.get("cell_id")}
+        self.df_mode = "freq"
+        if self.running("df"):
+            self.stop("df")
+        return self.start("df")
+
     def set_auto(self):
         self.df_mode = "auto"
         if self.running("df"):
@@ -644,18 +673,57 @@ class Supervisor(object):
 
 
 # --------------------------------------------------------------------------------------------- state assembly
+def freq_label(f):
+    """The label df_blade writes into df.csv for a frequency-mode 2G/5G target."""
+    return ("GSM ARFCN %s" if f["tech"] == "GSM" else "5G NR-ARFCN %s") % f["chan"]
+
+
+def _freq_rows(path, label, since, secs=None):
+    """df.csv readings for one frequency-mode target this session, newest first, shaped like the per-burst rows
+    the zero button reads (t_full, dphi, bearing, frame)."""
+    out = []
+    for line in reversed(DB.tail(path, 3000)):
+        f = line.strip().split(",")
+        if len(f) < 6 or not (f[1] == label or f[1].startswith(label + " ")):
+            continue
+        e = DB._epoch(f[0])
+        if e is None or e < since:
+            break
+        out.append({"t_full": f[0], "dphi": f[5], "bearing": f[3],
+                    "frame": "strong" if _float(f[4]) > 0.6 else ""})
+    return out
+
+
+def _float(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def merged_cells(field, since=None):
-    """Every LTE cell the modem heard plus the SDR-decoded flag (only SDR decodes from this session), as rows."""
+    """The one target list: every 4G cell (plus the SDR-decoded flag, only SDR decodes from this session), 2G cell
+    (CALYX 2G scan) and 5G cell (Quectel scan) heard recently, as rows with a `tech` column."""
     sdr = DB.sdr_cells(os.path.join(field, "lte_cells.csv"), since=since)
     modem = DB.modem_cells(os.path.join(field, "modem_cells.csv"), fresh_s=35)   # only cells seen in the last ~3 scans
     rows = []
     for m in modem:
         row = sdr.get((m["earfcn"], m["pci"]))
         su = (row or {}).get("utc") or ""
-        rows.append({"earfcn": m["earfcn"], "pci": m["pci"], "operator": DB.operator_of(m["plmn"]),
+        rows.append({"tech": "LTE", "chan": m["earfcn"], "id": m["pci"],
+                     "earfcn": m["earfcn"], "pci": m["pci"], "operator": DB.operator_of(m["plmn"]),
                      "cell_id": m["cell_id"], "rsrp": m["level"], "rsrq": m["rsrq"],
                      "decoded": bool(row), "modem_seen": m.get("seen", ""),
                      "sdr_seen": su[11:19] if len(su) >= 19 and su[10] == "T" else ""})
+    # 2G scan loops ~12 s, the 5G sweep ~40 s (UK bands) - keep a few passes' worth of each
+    for g in DB.modem_gsm_cells(os.path.join(field, "modem_cells.csv"), fresh_s=45):
+        rows.append({"tech": "GSM", "chan": g["arfcn"], "id": g["bsic"], "operator": DB.operator_of(g["plmn"]),
+                     "cell_id": g["cell_id"], "rsrp": g["level"], "rsrq": "", "decoded": False,
+                     "modem_seen": g["seen"], "sdr_seen": ""})
+    for n in DB.modem_nr_cells(os.path.join(field, "modem5g_cells.csv"), fresh_s=150):
+        rows.append({"tech": "NR", "chan": n["arfcn"], "id": n["pci"], "operator": n["operator"],
+                     "band": n["band"], "cell_id": n["cell_id"], "rsrp": n["rsrp"], "rsrq": n["rsrq"],
+                     "decoded": False, "modem_seen": n["seen"], "sdr_seen": ""})
     return rows
 
 
@@ -698,6 +766,10 @@ def build_state(sup):
         df = {"target": w, "bearing": _latest_wifi_bearing(os.path.join(field, "df.csv"), w["mac"]),
               "bursts": _wifi_bursts(os.path.join(field, "df_bursts.csv"), w["mac"], sup.t0),
               "stream": _stream_stats(sup) if sup.running("df") else None}
+    elif sup.df_mode == "freq" and sup.freq_target:
+        f = sup.freq_target
+        df = {"target": dict(f, freq=True), "bearing": DB.latest_freq_bearing(os.path.join(field, "df.csv"),
+                                                                              freq_label(f), since=sup.t0)}
     elif tgt and tgt.get("earfcn") is not None and tgt.get("pci") is not None:
         b = DB.latest_bearing(os.path.join(field, "df.csv"), tgt["earfcn"], tgt["pci"])
         df = {"target": tgt, "bearing": b,
@@ -716,8 +788,10 @@ def build_state(sup):
         if sup.running(n) or recent:                       # running now, or finished recently (don't lose output)
             logs[n] = [_ANSI.sub("", ln) for ln in DB.tail(p, 600)]   # the full terminal scrollback, colours stripped
     try:
-        cells_age = round(time.time() - os.path.getmtime(os.path.join(field, "modem_cells.csv")))
-    except OSError:
+        cells_age = round(time.time() - max(os.path.getmtime(os.path.join(field, n))
+                                            for n in ("modem_cells.csv", "modem5g_cells.csv")
+                                            if os.path.exists(os.path.join(field, n))))
+    except (OSError, ValueError):
         cells_age = None
     state = {"time": time.strftime("%H:%M:%S"), "df_mode": sup.df_mode, "sys": sys_stats,
              "jobs": jobs, "cells": merged_cells(field, since=sup.t0), "df": df, "logs": logs,
@@ -725,7 +799,7 @@ def build_state(sup):
              "records": _records(field), "attempts": _attempts(sup),
              "recording": REC["on"], "rec_label": REC["label"], "rec_dir": os.path.basename(REC["dir"] or ""),
              "rec_rows": REC["rows"], "rec_pcaps": len(REC["pcaps"]), "rec_iq": len(REC["iq"]),
-             "tools": TOOLS, "modem_on": sup.running("modem"), "cells_age": cells_age}
+             "tools": TOOLS, "modem_on": any(sup.running(k) for k in ("modem", "modem2g", "modem5g")), "cells_age": cells_age}
     if REC["on"] and REC["dir"]:
         _record_snapshot(state, field)
     return state
@@ -1876,8 +1950,8 @@ h2.toggle{cursor:pointer;user-select:none}h2.toggle #termcar{color:#8b949e;font-
    <h3 style="margin:14px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase;letter-spacing:.03em">Target list - cells around you (modem + SDR)</h3>
    <div id=cellnote style="margin-bottom:6px"></div>
    <div id=cellbody>
-     <table><thead><tr><th>EARFCN<th>PCI<th>Operator<th>Cell ID<th>RSRP<th>RSRQ<th>Modem seen<th>SDR<th>SDR seen<th></tr></thead><tbody id=cells></tbody></table>
-     <small>SDR = decoded by the SDR <b>in this session</b> (a fresh ~/field/lte_cells.csv row). An old decode from a previous run is not counted.</small></div>
+     <table><thead><tr><th>Tech<th title="EARFCN (4G) / ARFCN (2G) / NR-ARFCN (5G)">Channel<th title="PCI (4G/5G) / BSIC (2G)">PCI / BSIC<th>Operator<th>Cell ID<th title="RSRP (4G/5G) / RSSI (2G), dBm">Signal<th>RSRQ<th>Modem seen<th>SDR<th>SDR seen<th></tr></thead><tbody id=cells></tbody></table>
+     <small>2G cells come from <b>Modem 2G scan</b>, 4G from <b>Modem scan</b>, 5G from <b>Modem 5G scan</b> - run any of them and their cells join this list. SDR = decoded by the SDR <b>in this session</b> (4G). <b>2G/5G DF is frequency-only for now</b>: the bearing is to the strongest signal on that channel (2G narrowed to its 200 kHz), not gated to the one BSIC/PCI like 4G.</small></div>
    <h3 style="margin:14px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase;letter-spacing:.03em">Timing &amp; IQ (while direction finding)</h3>
    <div id=dftim class=grid3></div>
    <small>Per-reading timing, IQ held, and bearing stability — measured on this mini PC, live while Direction find runs. Decode times for each scan are in the Results tables below.</small></div>
@@ -1932,8 +2006,9 @@ function renderJobs(s){let tools=s.tools||[];
 function dfctl(){let on=CUR&&CUR.jobs&&CUR.jobs.df&&CUR.jobs.df.running;
   ctl(on?'stop':'start','df',{average:parseInt(document.getElementById('dfavg').value)||5,
     bw:document.getElementById('dfbw').value.trim()})}
-function dfcell(e,p,op,cid){fetch('/api/target',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({earfcn:e,pci:p,operator:op,cell_id:cid,spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(poll)}
+function dfcell(e,p,op,cid,tech){let sp=parseFloat(document.getElementById('sp').value)||0.18;
+  let b=(tech==='GSM'||tech==='NR')?{tech:tech,chan:e,id:p,operator:op,cell_id:cid,spacing:sp}:{earfcn:e,pci:p,operator:op,cell_id:cid,spacing:sp};
+  fetch('/api/target',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(r=>r.json()).then(poll)}
 // the per-burst feed: newest first, scrollable, last 300 bursts. A grey row marks every stretch of more than
 // 0.3 s with nothing from this MAC - with continuous mode under 100 % that is mostly air time not analysed.
 let FEEDHOLD=false;
@@ -2090,6 +2165,7 @@ function load(s){if(!s||!s.sys){return}
  if(d&&d.target){let t=d.target,b=d.bearing;
    dh=t.wifi?`<div class=row><b>Wi-Fi ${t.mac}</b> ${t.ssid||''} channel ${t.channel} (${t.band} GHz) <small class=grey>MAC-gated: only this device's frames${t.ofdm_only?' · OFDM only (this AP has 802.11b off: 20 Msps, faster)':''}</small></div>`+
        (t.spacing_ok?'':`<div class=yellow>spacing is wider than half a wavelength (${t.half_wave_mm} mm here) - bearings will be ambiguous; move the antennas closer and set spacing</div>`)
+     :t.freq?`<div class=row><b>${t.tech==='GSM'?'2G ARFCN '+t.chan+' BSIC '+t.id:'5G NR-ARFCN '+t.chan+' PCI '+t.id}</b> ${t.operator||''} ${t.cell_id!=null?'Cell ID '+t.cell_id:''} <small class=yellow>frequency-only: strongest signal on this channel${t.tech==='GSM'?' (200 kHz)':''}, not gated to this ${t.tech==='GSM'?'BSIC':'PCI'} yet</small></div>`
      :`<div class=row><b>EARFCN ${t.earfcn} PCI ${t.pci}</b> ${t.operator||''} ${t.cell_id!=null?'Cell ID '+t.cell_id:''}</div>`;
    if(b){let col=b.conf>0.6?'green':b.conf>0.3?'yellow':'grey';
      dh+=`<div class=row><span class="big ${col}">${b.bearing.toFixed(1)}°</span><span class=dial>${dial(b.bearing)}</span><span>confidence <b class="${col}">${b.conf.toFixed(2)}</b></span></div>`;
@@ -2111,11 +2187,14 @@ function load(s){if(!s||!s.sys){return}
   if(!(FEEDHOLD&&fb))document.getElementById('df').innerHTML=dh;
   fb=document.getElementById('feedbox');if(fb&&st)fb.scrollTop=st;}
  renderTimings(s.timings);
- let c='';for(const r of s.cells){let t=s.df&&s.df.target&&s.df.target.earfcn==r.earfcn&&s.df.target.pci==r.pci;
-   c+=`<tr class="${t?'tgt':''}"><td>${r.earfcn}<td>${r.pci}<td>${r.operator||''}<td>${r.cell_id!=null?r.cell_id:'-'}<td>${r.rsrp}<td>${r.rsrq}<td>${r.modem_seen||'-'}`+
-      `<td class="${r.decoded?'green':'grey'}">${r.decoded?'decoded':'-'}<td>${r.sdr_seen||'-'}`+
-      `<td><button class=df onclick="dfcell(${r.earfcn},${r.pci},'${(r.operator||'').replace(/'/g,'')}',${r.cell_id!=null?r.cell_id:'null'})">DF</button></tr>`}
- document.getElementById('cells').innerHTML=c||'<tr><td colspan=10 class=grey>no cells yet - start the modem scan</td></tr>';
+ let c='';const TN={GSM:'2G',LTE:'4G',NR:'5G'};
+ for(const r of s.cells){let T=s.df&&s.df.target,tech=r.tech||'LTE';
+   let t=T&&(T.freq?(T.tech===tech&&T.chan==r.chan&&T.id==r.id):(tech==='LTE'&&T.earfcn==r.chan&&T.pci==r.id));
+   let cid=r.cell_id!=null&&r.cell_id!==''?r.cell_id:null;
+   c+=`<tr class="${t?'tgt':''}"><td><b>${TN[tech]||tech}</b>${r.band?' <small class=grey>n'+r.band+'</small>':''}<td>${r.chan}<td>${r.id}<td>${r.operator||''}<td>${cid!=null?cid:'-'}<td>${r.rsrp!=null?r.rsrp:'-'}<td>${r.rsrq||'-'}<td>${r.modem_seen||'-'}`+
+      `<td class="${r.decoded?'green':'grey'}">${tech!=='LTE'?'':r.decoded?'decoded':'-'}<td>${r.sdr_seen||'-'}`+
+      `<td><button class=df title="${tech==='LTE'?'one-tower DF (PCI-gated)':'frequency-only DF on this channel'}" onclick="dfcell(${r.chan},${r.id},'${(r.operator||'').replace(/'/g,'')}',${cid!=null?JSON.stringify(String(cid)).replace(/"/g,"'"):'null'},'${tech}')">DF</button></tr>`}
+ document.getElementById('cells').innerHTML=c||'<tr><td colspan=11 class=grey>no cells yet - start a modem scan (2G, 4G or 5G)</td></tr>';
  // when there is nothing live to point at, collapse this card to a single line instead of a big empty/stale table
  let slim=!s.cells.length&&!s.modem_on;
  document.getElementById('cellbody').style.display=slim?'none':'';
@@ -2288,7 +2367,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/target":
             if b.get("spacing"):
                 self.sup.spacing = float(b["spacing"])
-            msg = self.sup.set_manual_target(b)
+            msg = (self.sup.set_freq_target(b) if str(b.get("tech") or "").upper() in ("GSM", "NR")
+                   else self.sup.set_manual_target(b))
             return self._send(200, json.dumps({"msg": msg}))
         if self.path == "/api/pcap_delete":
             pdir = os.path.join(self.sup.field, "pcap")

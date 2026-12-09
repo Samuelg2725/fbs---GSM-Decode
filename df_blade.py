@@ -204,6 +204,18 @@ def run(args):
         csv = open(path, "a")
         if new:
             csv.write("utc,target,mhz,bearing_deg,confidence,dphi_rad\n")
+    # the zero offset ("zero here" in the dashboard) saved for this channel
+    if args.arfcn is not None:
+        _apply_cal(args, "gsm:%d" % args.arfcn)
+    elif args.nr_arfcn is not None:
+        _apply_cal(args, "nr:%d" % args.nr_arfcn)
+    elif args.earfcn is not None:
+        _apply_cal(args, "lte:%d" % args.earfcn)
+    # a GSM carrier is only 200 kHz wide: keep just that channel, so the 2G neighbours either side (inside the
+    # 2 Msps capture) cannot pull the bearing. 5G/LTE keep the whole capture (their carrier is wider than it).
+    keep_hz = 100e3 if args.arfcn is not None else None
+    if keep_hz:
+        C.info("2G: bearing from this 200 kHz channel only (neighbouring ARFCNs filtered out)")
     cals = []
     try:
         while True:
@@ -213,6 +225,8 @@ def run(args):
                 continue
             x1 = L._to_iq(raw, 0)
             x2 = L._to_iq(raw, 2)
+            if keep_hz:
+                x1, x2 = _channel_only(x1, RATE, keep_hz), _channel_only(x2, RATE, keep_hz)
             br, coh, dphi = bearing(x1, x2, args.spacing, freq_hz, args.cal_phase)
             stamp = C.now_stamp()
             if args.cal is not None:
@@ -250,6 +264,18 @@ def run(args):
         if csv:
             csv.close()
     return 0
+
+
+def _channel_only(x, rate, half_bw_hz):
+    """Zero everything further than half_bw_hz from the centre (FFT mask) - one narrow channel out of a capture.
+    The same mask on both antennas keeps their phase difference intact."""
+    n = len(x)
+    if n == 0:
+        return x
+    X = np.fft.fft(x)
+    f = np.fft.fftfreq(n, 1.0 / rate)
+    X[np.abs(f) > half_bw_hz] = 0
+    return np.fft.ifft(X).astype(np.complex64)
 
 
 def _dial(deg):
