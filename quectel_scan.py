@@ -138,9 +138,42 @@ def find_port(given, wait_s=180):
         if not any(usb_vendor(q) == "2c7c" for q in ports) or time.time() - t0 > wait_s:
             C.clear_status()
             return None
+        users = port_users([q for q in ports if usb_vendor(q) == "2c7c"])
+        if users:
+            C.clear_status()
+            C.warn("the Quectel is in use by another program: %s\n  stop it first (e.g. sudo kill %s), then start "
+                   "this again" % ("; ".join("%s (pid %s) on %s" % u for u in users),
+                                   " ".join(sorted({str(u[1]) for u in users}))))
+            return None
         C.status("  Quectel is plugged in but busy (probably finishing the last sweep) - waiting %.0f s..."
                  % (time.time() - t0))
         time.sleep(3)
+
+
+def port_users(ports):
+    """Other processes holding any of these serial ports open -> [(name, pid, port)] (from /proc/*/fd)."""
+    want = {os.path.realpath(p): p for p in ports}
+    out, me = [], os.getpid()
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit() or int(pid) == me:
+            continue
+        try:
+            fds = os.listdir("/proc/%s/fd" % pid)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                tgt = os.readlink("/proc/%s/fd/%s" % (pid, fd))
+            except OSError:
+                continue
+            if tgt in want:
+                try:
+                    cmd = open("/proc/%s/cmdline" % pid, "rb").read().replace(b"\0", b" ").decode(errors="replace").strip()
+                except OSError:
+                    cmd = "?"
+                out.append((cmd[:80] or "?", int(pid), want[tgt]))
+                break
+    return out
 
 
 def _find_port_once(given):
