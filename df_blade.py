@@ -278,6 +278,14 @@ def _channel_only(x, rate, half_bw_hz):
     return np.fft.ifft(X).astype(np.complex64)
 
 
+def _dc_notch(x, rate, half_hz):
+    """Remove everything within half_hz of 0 Hz (the radio's DC offset / LO leakage, which drifts a little)."""
+    X = np.fft.fft(x)
+    f = np.fft.fftfreq(len(x), 1.0 / rate)
+    X[np.abs(f) < half_hz] = 0
+    return np.fft.ifft(X)
+
+
 def _dial(deg):
     """A little text bearing bar from -90 to +90."""
     width = 21
@@ -852,8 +860,14 @@ def _nr_ssb_bursts(x1, x2, pci, scs_khz, freq_hz, spacing, lam, cal_phase, thr=N
     PCI div 3, so another gNB on the same channel (any other PCI) never feeds the bearing. The bearing of a block
     uses all 4 of its OFDM symbols (PSS, SSS, PBCH) on the 240 SSB subcarriers of both antennas."""
     import nr_decode as N
+    # we tune exactly to the SSB centre, so the radio's own LO leakage sits in the middle of the block - and it is the
+    # SAME on both antennas (one shared LO), so on a weak cell it reads as a source dead ahead (0 deg, low confidence).
+    # Remove each antenna's mean, and leave the few subcarriers around the centre out of the bearing.
+    x1, x2 = _dc_notch(x1, 256 * scs_khz * 1e3, scs_khz * 250.0), _dc_notch(x2, 256 * scs_khz * 1e3, scs_khz * 250.0)
     band = _NRSlice([x1, x2], scs_khz)
     nid1, nid2 = pci // 3, pci % 3
+    keep = np.ones(240)
+    keep[117:124] = 0.0
     corr = [c for c in N.correlate(band) if c[0] == nid2][0][1]
     peaks = N.find_peaks(corr, thr, band.nfft, max_peaks=400)
     out = []
@@ -864,8 +878,8 @@ def _nr_ssb_bursts(x1, x2, pci, scs_khz, freq_hz, spacing, lam, cal_phase, thr=N
         cand = N.sss_detect(grids, nid2, keep=3)
         if not cand or cand[0][0] != nid1:
             continue                                 # a different gNB that shares N_ID2 - not our target
-        g1, g2 = grids
-        cross = complex(np.vdot(g1, g2))             # sum conj(RX1) * RX2 over the whole block
+        g1, g2 = grids[0] * keep, grids[1] * keep
+        cross = complex(np.vdot(g1, g2))             # sum conj(RX1) * RX2 over the block (centre left out)
         p1 = float(np.vdot(g1, g1).real)
         p2 = float(np.vdot(g2, g2).real)
         dphi = math.atan2(cross.imag, cross.real) - cal_phase
@@ -1073,6 +1087,9 @@ def nr_gated_selftest():
                     if pos + len(blk) <= n and hf:
                         x1[pos:pos + len(blk)] += blk
                         x2[pos:pos + len(blk)] += blk * np.exp(1j * dphi)
+        leak = 0.8 * np.exp(2j * np.pi * 400 * np.arange(n) / rate)   # LO leakage near DC, same on both antennas
+        x1 = x1 + leak
+        x2 = x2 + leak
         bs = _nr_ssb_bursts(x1, x2, 32, scs, freq, sp, lam, 0.0)
         if bs:
             sc = sum(b["cross"] for b in bs)
@@ -1215,13 +1232,62 @@ def _gsm_decode_sch(x, s):
     return sum(data[k + 2] << k for k in range(6))
 
 
+def _gsm_cfo(y, fs=GSM_FS):
+    """Frequency error of the capture, measured on the cell's FCCH bursts (a pure tone a quarter of the symbol rate
+    off the carrier: the burst GSM sends exactly so phones can lock their frequency). Our radio's clock is ~1-2 ppm
+    out, i.e. 1-4 kHz at 900/1800 MHz - enough to smear a 546 us sync burst past decoding, so it is measured on
+    every capture and removed first. Lag-one-symbol products of a tone all point the same way (|mean| ~ 1); GMSK
+    data turns +-90 deg every symbol and averages out. -> Hz (0.0 if no FCCH heard)."""
+    d, L = GSM_SPS, 120 * GSM_SPS
+    v = y[d:] * np.conj(y[:-d])
+    if len(v) < 4 * L:
+        return 0.0
+    # band-limited noise is itself correlated one symbol apart (real, positive), which would pull the tone's angle
+    # towards 0 and under-read the error: take the capture-wide average (noise + data, no tone) off first
+    v = v - np.mean(v)
+    cv = np.concatenate([[0], np.cumsum(v)])
+    ce = np.concatenate([[0], np.cumsum(np.abs(v))])
+    num = np.abs(cv[L:] - cv[:-L])
+    den = ce[L:] - ce[:-L] + 1e-30
+    m = num / den
+    m[den < 2.0 * float(np.median(den))] = 0.0      # a tone must stand well above the channel's typical level
+    est, w = [], []
+    i = 0
+    n = len(m)
+    while True:
+        cand = np.nonzero(m[i:] > 0.8)[0]
+        if not len(cand):
+            break
+        a = i + int(cand[0])
+        b = min(n, a + 2 * L)
+        k = a + int(np.argmax(m[a:b]))
+        ang = np.angle(cv[k + L] - cv[k])           # pi/2 + 2 pi cfo d / fs  (or -pi/2 if I/Q are swapped)
+        dev = ang - math.pi / 2 if ang > 0 else ang + math.pi / 2
+        est.append(dev * fs / (2 * math.pi * d))
+        w.append(num[k])
+        i = k + GSM_FRAME
+        if i >= n:
+            break
+    if not est:
+        return 0.0
+    order = np.argsort(w)[::-1][:5]                 # the strongest FCCHs (the target is usually among them)
+    return float(np.median([est[j] for j in order]))
+
+
 def _gsm_bursts(x1, x2, bsic, spacing, lam, cal_phase, thr=GSM_SCH_THR):
     """Every SCH burst (and the FCCH burst one frame before it) of THIS BSIC in a two-antenna capture, with its own
     bearing. Bursts of other BSICs (another BTS on the same ARFCN) are listed in `others` and never used."""
     tpl = _gsm_ets_template()
     nt = len(tpl)
-    xs = [_channel_only(x, GSM_FS, 110e3) for x in (x1, x2)]
+    # the radio's DC / LO leakage sits exactly on the carrier and is the SAME on both antennas (one shared LO), so
+    # on a weak cell it drags the bearing towards 0 deg: remove each antenna's mean first
+    xs = [_channel_only(x - np.mean(x), GSM_FS, 110e3) for x in (x1, x2)]
     n = len(xs[0])
+    cfo = _gsm_cfo(xs[0] + xs[1])
+    if cfo:
+        rot = np.exp(-2j * np.pi * cfo * np.arange(n) / GSM_FS)   # same rotation on both: the bearing is unchanged
+        xs = [x * rot for x in xs]
+    _GSM_TPL["cfo"] = cfo
     T = np.conj(np.fft.fft(tpl, n))
     corr = np.zeros(n)
     energy = np.zeros(n)
@@ -1370,7 +1436,8 @@ def run_gsm_gated(args):
                 stats["notseen"] += 1
                 hist.clear()
                 seen = ", ".join("BSIC %d" % k for k in sorted(others)) or "no sync burst decoded"
-                C.status("  %s  %s: not seen (on this ARFCN: %s)" % (C.now_stamp(), label, seen))
+                C.status("  %s  %s: not seen (on this ARFCN: %s; freq error %+.0f Hz)"
+                         % (C.now_stamp(), label, seen, _GSM_TPL.get("cfo", 0.0)))
             else:
                 stats["acquired"] = max(stats["acquired"], 1)
                 hist.append((sum(b["cross"] for b in main), sum(b["p1"] for b in main), sum(b["p2"] for b in main)))
@@ -1385,10 +1452,10 @@ def run_gsm_gated(args):
                 jit = math.degrees((max(0.0, -2.0 * math.log(max(abs(sc) / mags, 1e-6)))) ** 0.5)
                 col = "green" if coh > 0.6 else ("yellow" if coh > 0.3 else "grey")
                 nsch = sum(1 for b in main if b["kind"] == "SCH")
-                print("  %s  %s  bearing %s %s  confidence %.2f  [%d SCH + %d FCCH bursts]%s"
+                print("  %s  %s  bearing %s %s  confidence %.2f  [%d SCH + %d FCCH bursts, freq error %+.0f Hz]%s"
                       % (C.now_stamp(), label, C.c("%+5.1f deg" % br, col + "+bold"), _dial(br), coh, nsch,
-                         len(main) - nsch, ("  avg %d, jitter +-%.0f deg" % (len(hist), jit)) if len(hist) > 1
-                         else ""), flush=True)
+                         len(main) - nsch, _GSM_TPL.get("cfo", 0.0),
+                         ("  avg %d, jitter +-%.0f deg" % (len(hist), jit)) if len(hist) > 1 else ""), flush=True)
                 if csv:
                     csv.write("%s,%s,%.3f,%.2f,%.3f,%.4f\n" % (C.utc_iso(), label, freq_mhz, br, coh, dphi))
                     csv.flush()
@@ -1467,6 +1534,33 @@ def gsm_gated_selftest():
     ok = nsch >= 4 and nf >= 3 and abs(br - truth[52]) < 3 and 18 in others
     print("  ARFCN 13: BSIC 52 -> %d SCH + %d FCCH bursts, bearing %+.1f deg (true %+.0f); other BSICs on the "
           "channel ignored: %s  %s" % (nsch, nf, br, truth[52], dict(others), "ok" if ok else "FAIL"))
+    # DCS 1800 with a 3.5 kHz radio frequency error and LO leakage on the carrier (same on both antennas)
+    rng = np.random.default_rng(11)
+    freq2 = 1832.4e6
+    lam2 = C_LIGHT / freq2
+    sp2 = 0.08
+    y1 = (rng.standard_normal(n) + 1j * rng.standard_normal(n)) * 0.3
+    y2 = (rng.standard_normal(n) + 1j * rng.standard_normal(n)) * 0.3
+    dphi2 = 2 * math.pi * sp2 * math.sin(math.radians(-35)) / lam2
+    for fn in (0, 51, 102):
+        for f0 in (0, 10, 20, 30, 40):
+            for kind, fr in (("F", f0), ("S", f0 + 1)):
+                pos = 900 + (fn + fr) * GSM_FRAME
+                bits = [0] * 148 if kind == "F" else gsm_sch_bits(26, rfn=fn // 51)
+                w = gsm_mod(bits)[8:8 + 148 * GSM_SPS] * 0.6
+                if pos + len(w) < n:
+                    y1[pos:pos + len(w)] += w
+                    y2[pos:pos + len(w)] += w * np.exp(1j * dphi2)
+    rot = np.exp(2j * np.pi * 3500 * np.arange(n) / GSM_FS)
+    y1, y2 = y1 * rot + 0.4, y2 * rot + 0.4
+    bs2, _o = _gsm_bursts(y1, y2, 26, sp2, lam2, 0.0)
+    sc2 = sum(b["cross"] for b in bs2) if bs2 else 0
+    br2 = math.degrees(math.asin(max(-1, min(1, math.atan2(sc2.imag, sc2.real) * lam2 / (2 * math.pi * sp2))))) \
+        if bs2 else float("nan")
+    ok2 = len(bs2) >= 6 and abs(br2 + 35) < 4 and abs(_GSM_TPL.get("cfo", 0) - 3500) < 500
+    ok = ok and ok2
+    print("  ARFCN 648 (1800 MHz), radio 3.5 kHz off + LO leak: %d bursts, freq error measured %+.0f Hz, bearing "
+          "%+.1f deg (true -35)  %s" % (len(bs2), _GSM_TPL.get("cfo", 0), br2, "ok" if ok2 else "FAIL"))
     print("\n2G BSIC-gated self-test %s" % ("passed" if ok else "FAILED"))
     return 0 if ok else 1
 

@@ -285,7 +285,7 @@ TOOLS = [
  {"k": "modem2g", "label": "Modem 2G scan", "group": "Scan - keep running (find everything)", "family": "none",
   "base": ["modem_scan.py", "--loop", "--rat", "gsm"], "cont": True, "sdr": False, "target": None, "opts": []},
  {"k": "modem5g", "label": "Modem 5G scan", "group": "Scan - keep running (find everything)", "family": "none",
-  "base": ["quectel_scan.py", "--loop", "--focus"], "cont": True, "sdr": False, "target": None,
+  "base": ["quectel_scan.py", "--loop"], "cont": True, "sdr": False, "target": None,
   "opts": [{"k": "uk", "label": "UK bands only (faster)", "type": "check", "flag": "--uk"},
            {"k": "both", "label": "+4G", "type": "check", "flag": "--rat", "value": "both"}]},
  {"k": "lte", "label": "LTE 4G", "group": "Scan - keep running (find everything)", "family": "lte",

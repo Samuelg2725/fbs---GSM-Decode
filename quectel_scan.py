@@ -299,8 +299,9 @@ def main():
     ap.add_argument("--restore-bands", action="store_true",
                     help="put the modem's 5G band list back to what it was before --uk / --bands, then exit")
     ap.add_argument("--focus", action="store_true",
-                    help="with --loop: after a full sweep, re-sweep only the bands that had cells (much faster); "
-                         "a full sweep every --full-every passes still catches a new band")
+                    help="with --loop: after a full sweep, re-sweep only the bands that had cells. NOTE: on the "
+                         "RG255C the sweep was seen to ignore the band list (n8 found with only n78 set) and a band "
+                         "change straight before a sweep made it return empty - so this is off by default")
     ap.add_argument("--full-every", dest="full_every", type=int, default=5, metavar="N",
                     help="with --focus: a full sweep every N passes (default 5)")
     ap.add_argument("--timeout", type=float, default=300, help="longest to wait for one sweep, s (default 300)")
