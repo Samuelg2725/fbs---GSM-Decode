@@ -328,21 +328,19 @@ TOOLS = [
   "target": "channels 1 6 11, or bands 2.4 5  -  blank = all",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"}]},
  # ---- camp on ONE target continuously (the base for direction finding) --------------------------------------
- {"k": "lte_track", "desc": "Stays on one or more 4G EARFCNs: quick check of the known cells each cycle (~0.4 s), full search for new ones every 10, tick rough bearing for a 2-antenna bearing per cell.", "label": "LTE track carrier", "group": "Track - stay on one target",
+ {"k": "lte_track", "desc": "Stays on one or more 4G EARFCNs: quick check of the known cells each cycle (~0.4 s), full search for new ones every 10. Decode only - no bearing (use Direction find for that).", "label": "LTE track carrier", "group": "Track - stay on one target",
   "family": "lte", "base": ["lte_track.py"], "cont": True, "sdr": True, "need_target": True,
   "target": "EARFCNs e.g. 6400 6300 - one or more (required)",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"},
-           {"k": "bearing", "label": "rough bearing", "type": "check", "flag": "__bearing"},
            {"k": "saveiq", "label": "save all IQ", "type": "check", "flag": "--save-iq", "value": "all"}]},
  {"k": "gsm_track", "desc": "Stays on one or more 2G ARFCNs: one = decodes it nonstop; several = visits each in turn, a quick sync check each visit and a full Cell ID decode every 10.", "label": "GSM track cell", "group": "Track - stay on one target",
   "family": "gsm", "base": ["gsm_arfcn_fast.py", "--track"], "cont": True, "sdr": True, "need_target": True,
   "target": "ARFCNs e.g. 13 22 975 - one or more (required)",
   "opts": [{"k": "full_every", "label": "full decode every N", "type": "num", "flag": "--full-every"}]},
- {"k": "nr_track", "desc": "Stays on one or more 5G SSB frequencies: quick PCI check each cycle (~0.2 s) with beams and SNR, full decode every 10; tick rough bearing for a 2-antenna bearing.", "label": "5G track", "group": "Track - stay on one target",
+ {"k": "nr_track", "desc": "Stays on one or more 5G SSB frequencies: quick PCI check each cycle (~0.2 s) with beams and SNR, full decode every 10. Decode only - no bearing.", "label": "5G track", "group": "Track - stay on one target",
   "family": "nrtrack", "base": ["nr_track.py"], "cont": True, "sdr": True, "need_target": True,
   "target": "NR-ARFCNs e.g. 628032, or 628032:32 to follow PCI 32 straight away (required)",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "--dual"},
-           {"k": "bearing", "label": "rough bearing", "type": "check", "flag": "__bearing"},
            {"k": "full_every", "label": "full every N", "type": "num", "flag": "--full-every"}]},
  {"k": "wifi_watch", "desc": "Lists every device talking: give channel(s), a network name, both, or neither (= hop every channel). Channels 1-14 are 2.4 GHz, higher are 5 GHz.", "label": "Wi-Fi watch", "group": "Track - stay on one target",
   "family": "wifi_watch", "base": ["wifi_watch.py"], "cont": True, "sdr": True,
@@ -479,16 +477,6 @@ class Supervisor(object):
                     ["--bw-rb", str(opts["bw"])] if (opts or {}).get("bw") else []) + [
                     "--cal-file", self.cal_path()], None
         cmd, err = build_cmd(self, name, targets, opts)
-        if name in ("lte_track", "nr_track") and cmd:
-            # tracking is for decoding; the 2-antenna bearing is only added when "rough bearing" is ticked
-            # (needs both antennas; same spacing and zero offsets as Direction find)
-            if "__bearing" in cmd:
-                cmd = [c for c in cmd if c != "__bearing"]
-                cmd = cmd + ([] if "--dual" in cmd else ["--dual"]) + [
-                    "--spacing", str(self.spacing), "--cal-file", self.cal_path(),
-                    "--df-csv", os.path.join(self.field, "df.csv")]
-            else:
-                cmd = cmd + ["--no-bearing"]
         return cmd, err
 
     def start(self, name, targets="", opts=None):
@@ -1542,7 +1530,6 @@ def _wifi_attempts(sup):
 
 # ---- LTE track carrier (camp on one EARFCN): one row per cell (PCI) on that carrier ----
 _RE_TRK_HEAD = re.compile(r"LTE tracking\s+EARFCN (\d+)\s+([\d.]+) MHz\s+band (\S+)")
-_RE_TRK_BRG = re.compile(r"PCI (\d+) bearing ([+-][\d.]+) deg.*?confidence ([\d.]+)\s+\(([^,]+), avg (\d+)\)(.*)")
 _RE_TRK_NEW = re.compile(r"NEW PCI (\d+) \(strength ([\d.]+), ([^)]+)\)")
 _RE_TRK_LINE = re.compile(r"^\s*PCI (\d+)\s+(.+?)\s+\[([^\]]+)\]\s*$")   # a not-decoded result_line: status + how
 _RE_TRK_CYCLE = re.compile(r"#(\d+)\s+([\d.]+)s\s+gain")
@@ -1565,7 +1552,7 @@ def _lte_mhz(earfcn):
 def _lte_track_parse(sup):
     """Walk this run of LTE track carrier's output once -> (per-cell rows, per-cycle rows, carriers, cycles).
     With several EARFCNs the radio hops: a cycle line starts with "E<earfcn> #n"; the NEW PCI / result lines
-    printed just before it belong to that cycle's carrier, the bearing lines just after it too."""
+    printed just before it belong to that cycle's carrier, """
     ok, path = _running_or_recent(sup, "lte_track")
     if not ok:
         return None
@@ -1581,7 +1568,7 @@ def _lte_track_parse(sup):
             mhz, band = _lte_mhz(e)
             a = by[k] = {"earfcn": str(e), "mhz": mhz, "band": band, "pci": pci, "cat": "none",
                          "result": "not decoded", "cell_id": "", "operator": "", "enb": "", "sector": "",
-                         "tac": "", "strength": "", "how": "", "bearing": "", "conf": "", "by": "", "seen": 0}
+                         "tac": "", "strength": "", "how": "", "seen": 0}
         return a
 
     def apply(e, ev):
@@ -1631,18 +1618,7 @@ def _lte_track_parse(sup):
                              "secs": mc.group(4), "gain": mc.group(5), "level": mc.group(6),
                              "cells": ", ".join("%s [%s]" % (p, st) for p, _l, st in heard) or "none heard",
                              "mode": (mc.group(9) or "") + (" + decode" if mc.group(11) else ""),
-                             "air": (mc.group(12) + "%") if mc.group(12) else "", "bearings": ""})
-            continue
-        mb = _RE_TRK_BRG.search(line)
-        if mb and cur[0] is not None:
-            a = row(cur[0], int(mb.group(1)))
-            a["bearing"], a["conf"], a["by"] = "%s°" % mb.group(2), mb.group(3), mb.group(4)
-            if "fake" in mb.group(6):
-                a["bearing"] += " ⚠ 2 directions"
-            if cyc_rows and cyc_rows[-1]["earfcn"] == cur[0]:
-                r = cyc_rows[-1]
-                r["bearings"] = (r["bearings"] + "  " if r["bearings"] else "") + "%s: %s° (%s)" % (
-                    mb.group(1), mb.group(2), mb.group(3))
+                             "air": (mc.group(12) + "%") if mc.group(12) else ""})
             continue
         m = _RE_TRK_NEW.search(line)
         if m:
@@ -1673,8 +1649,8 @@ def _lte_track_attempts(sup):
         " + ".join(str(ncyc.get(c, 0)) for c in carriers) or "0")
     cols = [("EARFCN", "earfcn"), ("MHz", "mhz"), ("Band", "band"), ("PCI", "pci"), ("Result", "result"),
             ("Cell ID", "cell_id"), ("Operator", "operator"), ("eNB", "enb"), ("Sector", "sector"),
-            ("TAC", "tac"), ("Strength", "strength"), ("Heard", "heard"), ("Bearing", "bearing"),
-            ("Confidence", "conf"), ("Bearing from", "by"), ("Found by", "how")]
+            ("TAC", "tac"), ("Strength", "strength"), ("Heard", "heard"),
+            ("Found by", "how")]
     return _finish(atts[::-1], cols, label)
 
 
@@ -1683,8 +1659,7 @@ def _lte_track_log(sup):
     if not p or not p[1]:
         return None
     cols = [("Time", "t"), ("EARFCN", "earfcn"), ("Cycle", "cycle"), ("Took s", "secs"), ("Gain", "gain"),
-            ("Level", "level"), ("How", "mode"), ("Air covered", "air"), ("Cells heard [strength]", "cells"),
-            ("Bearings (PCI: deg (conf))", "bearings")]
+            ("Level", "level"), ("How", "mode"), ("Air covered", "air"), ("Cells heard [strength]", "cells")]
     return _log_table(p[1], cols, "LTE track carrier - every cycle (newest first)")
 
 
@@ -1882,7 +1857,7 @@ def _nr_track_parse(sup):
             for pci, lab, info in heard:
                 k = (a_, int(pci))
                 r = by.setdefault(k, {"arfcn": a_, "pci": int(pci), "result": "", "beams": "", "snr": "", "seen": 0,
-                                      "bearing": "", "conf": "", "cat": "part"})
+                                      "cat": "part"})
                 r["seen"] += 1
                 if lab.startswith("NCI"):
                     r["result"], r["cat"] = lab, "ok"
@@ -1896,16 +1871,8 @@ def _nr_track_parse(sup):
                     r["snr"] = ms.group(1)
             log.append({"t": m.group(1), "arfcn": a_, "cycle": m.group(3), "secs": m.group(4), "gain": m.group(5),
                         "how": m.group(6), "cells": ", ".join("%s [%s]" % (p, i) for p, _l, i in heard) or "none heard",
-                        "bearings": "", "cat": "ok" if heard else "empty"})
+                        "cat": "ok" if heard else "empty"})
             continue
-        m = _RE_TRK_BRG.search(line)
-        if m and cur[0]:
-            r = by.get((cur[0], int(m.group(1))))
-            if r:
-                r["bearing"], r["conf"] = "%s°" % m.group(2), m.group(3)
-            if log and log[-1]["arfcn"] == cur[0]:
-                log[-1]["bearings"] = (log[-1]["bearings"] + "  " if log[-1]["bearings"] else "") + "%s: %s° (%s)" % (
-                    m.group(1), m.group(2), m.group(3))
     return carriers, by, log, visits
 
 
@@ -1925,7 +1892,7 @@ def _nr_track_attempts(sup):
     label = "%s  (NR-ARFCN %s, %s visits)" % (TOOLBYK["nr_track"]["label"], " + ".join(carriers) or "?",
                                              " + ".join(str(visits.get(c, 0)) for c in carriers) or "0")
     cols = [("NR-ARFCN", "arfcn"), ("MHz", "mhz"), ("PCI", "pci"), ("Result", "result"), ("Beams", "beams"),
-            ("SNR", "snr"), ("Heard", "heard"), ("Bearing", "bearing"), ("Confidence", "conf")]
+            ("SNR", "snr"), ("Heard", "heard")]
     return _finish(atts[::-1], cols, label)
 
 
@@ -1942,7 +1909,7 @@ def _nr_track_log(sup):
     if not p or not p[2]:
         return None
     cols = [("Time", "t"), ("NR-ARFCN", "arfcn"), ("Cycle", "cycle"), ("Took s", "secs"), ("Gain", "gain"),
-            ("How", "how"), ("Cells heard [beams, SNR]", "cells"), ("Bearings (PCI: deg (conf))", "bearings")]
+            ("How", "how"), ("Cells heard [beams, SNR]", "cells")]
     return _log_table(p[2], cols, "5G track - every cycle (newest first)")
 
 

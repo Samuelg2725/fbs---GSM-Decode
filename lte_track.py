@@ -31,7 +31,6 @@ Run with LD_LIBRARY_PATH=/usr/local/lib.
 """
 import argparse
 import json
-import math
 import os
 import queue
 import sys
@@ -362,119 +361,6 @@ def _to_lte_rate(x, rate):
     return sf.ifft(Y, workers=C.WORKERS).astype(np.complex128) * (k / float(n))
 
 
-class Bearings(object):
-    """Live direction finding inside the tracker (both antennas only): every cycle, for every PCI heard, a
-    bearing from THAT cell's own signals in the same streamed samples the decoder used - its PSS (every 5 ms,
-    which also shows a second transmitter with the same PCI at another timing) and, once the cell's bandwidth is
-    known, its CRS pilots (hundreds of reference tones every slot: the steadier estimator). Readings are summed
-    over the last --average cycles per PCI (the antenna-to-antenna phase is the same each time, so summing
-    averages the noise away). Output: one line per PCI per cycle, ~/field/df.csv ("LTE EARFCN N PCI P") and
-    one row per sync burst in ~/field/df_bursts.csv - the same files and labels Direction find uses."""
-
-    def __init__(self, args):
-        import df_blade as D
-        from collections import deque
-        self.D, self.deque = D, deque
-        self.args = args
-        self.freq_hz = args.freq_mhz_now * 1e6
-        self.lam = D.C_LIGHT / self.freq_hz
-        ns = argparse.Namespace(cal_phase=args.cal_phase, cal_file=args.cal_file)
-        D._apply_cal(ns, "lte:%s" % args.earfcn_now)
-        self.cal = ns.cal_phase
-        self.hist = {}
-        self.align = {}
-        self.csv = self.bfh = None
-        if args.df_csv:
-            path = os.path.expanduser(args.df_csv)
-            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-            new = not os.path.exists(path)
-            self.csv = open(path, "a", buffering=1)
-            if new:
-                self.csv.write("utc,target,mhz,bearing_deg,confidence,dphi_rad\n")
-            bpath = os.path.join(os.path.dirname(path) or ".", "df_bursts.csv")
-            new = not os.path.exists(bpath)
-            self.bfh = open(bpath, "a", buffering=1)
-            if new:
-                self.bfh.write(D.WifiDF.BURST_HDR)
-        if args.spacing > self.lam / 2 * 1.02:
-            C.warn("antenna spacing %.0f mm is more than half a wavelength (%.0f mm) - bearings will be ambiguous"
-                   % (args.spacing * 1000, self.lam / 2 * 1000))
-
-    def cell(self, rate, x1, x2, cell, offset, start_abs=None):
-        """One cycle's bearing for one PCI -> dict (bearing, coh, how, avg, clone) or None."""
-        D, a = self.D, self.args
-        n = min(len(x1), int(rate * a.bearing_secs))
-        y1, y2 = x1[:n], x2[:n]
-        xl1, xl2 = _to_lte_rate(y1, rate), _to_lte_rate(y2, rate)
-        insts = D._cell_instances(xl1, xl2, cell.pci, offset, a.spacing, self.freq_hz, self.cal)
-        insts = [i for i in insts if i.get("pci") in (None, cell.pci)]
-        if not insts:
-            return None
-        main = insts[0]
-        clone = any(i["strength"] >= D.CLONE_MIN_FRAC * main["strength"] and i["coh"] >= D.CLONE_MIN_COH
-                    for i in insts[1:])
-        cross = p1 = p2 = None
-        how = "PSS"
-        if cell.width and not clone:
-            # the slot boundaries are fixed on the stream's absolute sample count, so once found they are known
-            # in every later window (only a small +-2 step check, not the full sweep); without a stream (or
-            # after a rate change) the sweep finds them again
-            import lte_cancel as K
-            slot_len = K.grid(rate)[3]
-            key = (cell.pci, rate)
-            prev = None
-            if start_abs is not None and key in self.align:
-                prev = (self.align[key] - start_abs) % slot_len
-            m = min(len(y1), int(rate * a.crs_secs))
-            r = D._crs_bearing(y1[:m], y2[:m], cell.pci, offset, rate, a.spacing, self.freq_hz, self.cal,
-                               n_rb=cell.width, ports=cell.ports or 2, align=prev, align_win=prev is not None)
-            if r and r["coh"] >= D.CRS_MIN_COH:
-                if start_abs is not None:
-                    self.align[key] = (start_abs + r["align"]) % slot_len
-                cross, p1, p2, how = r["cross"], r["p1"], r["p2"], "CRS pilots"
-        if cross is None:
-            occ = main.get("occ") or []
-            cross = sum(np.conj(o[1]) * o[2] for o in occ)
-            p1 = sum(abs(o[1]) ** 2 for o in occ)
-            p2 = sum(abs(o[2]) ** 2 for o in occ)
-            cross = cross * complex(math.cos(-self.cal), math.sin(-self.cal))
-        h = self.hist.setdefault(cell.pci, self.deque(maxlen=max(1, a.average)))
-        h.append((complex(cross), float(p1), float(p2)))
-        sc = sum(x[0] for x in h)
-        s1 = sum(x[1] for x in h)
-        s2 = sum(x[2] for x in h)
-        dphi = math.atan2(sc.imag, sc.real)
-        sn = max(-1.0, min(1.0, dphi * self.lam / (2 * math.pi * a.spacing)))
-        coh = abs(sc) / ((s1 * s2) ** 0.5 + 1e-30)
-        out = {"bearing": math.degrees(math.asin(sn)), "coh": coh, "how": how, "avg": len(h), "clone": clone,
-               "dphi": dphi, "insts": insts}
-        return out
-
-    def report(self, cell, r, t_first):
-        a = self.args
-        col = "green" if r["coh"] > 0.6 else ("yellow" if r["coh"] > 0.3 else "grey")
-        print("           PCI %d bearing %s %s  confidence %.2f  (%s, avg %d)%s" % (
-            cell.pci, C.c("%+5.1f deg" % r["bearing"], col + "+bold"), self.D._dial(r["bearing"]), r["coh"],
-            r["how"], r["avg"], C.c("   SAME PCI FROM A SECOND DIRECTION - possible fake cell", "red+bold")
-            if r["clone"] else ""), flush=True)
-        if self.csv:
-            self.csv.write("%s,LTE EARFCN %s PCI %d,%.3f,%.2f,%.3f,%.4f\n" % (
-                C.utc_iso(), a.earfcn_now, cell.pci, a.freq_mhz_now, r["bearing"], r["coh"], r["dphi"]))
-            self.csv.flush()
-        if self.bfh and t_first:
-            ns = argparse.Namespace(earfcn=int(a.earfcn_now or 0))
-            try:
-                self.D._write_cell_bursts(self.bfh, ns, cell.pci, a.freq_mhz_now, r["insts"], t_first, a.spacing,
-                                          self.lam, self.cal)
-            except Exception as e:                       # noqa: BLE001
-                C.warn("  could not write the per-burst rows: %s" % e)
-
-    def close(self):
-        for f in (self.csv, self.bfh):
-            if f:
-                f.close()
-
-
 def recording(args, rate, secs):
     keep, args.secs = args.secs, secs
     try:
@@ -535,8 +421,7 @@ def apply_result(cell, r):
 def _carrier_state(args, earfcn, mhz):
     """Everything that belongs to one carrier while the radio hops between several."""
     return {"earfcn": earfcn, "mhz": mhz, "cells": {}, "cycles": 0, "rate": 15.36e6, "regain": False,
-            "gain_now": args.gain, "gain_now2": args.gain, "_last_full_search": -999, "_sector_tried": {},
-            "brg": None, "brg_failed": False}
+            "gain_now": args.gain, "gain_now2": args.gain, "_last_full_search": -999, "_sector_tried": {}}
 
 
 def _swap_in(args, st):
@@ -561,9 +446,6 @@ def track(args):
     writer = IQWriter(args.iq_dir, args.iq_max_gb) if args.save_iq != "none" else None
     log = CycleLog(args.log)
     fails = 0
-    want_brg = args.dual and not args.no_bearing
-    if want_brg:
-        C.info("live bearing for every cell it follows (antenna spacing %.0f mm)" % (args.spacing * 1000))
     C.info("Tracking EARFCN %s, %s, %.1f s recordings. IQ: %s. Ctrl-C to stop." % (
         " + ".join("%s (%.1f MHz)" % c for c in args.carriers), "both antennas" if args.dual else "RX1",
         args.secs, {"new": "saved when a new PCI appears, in " + args.iq_dir, "all": "every recording saved, in " +
@@ -573,15 +455,7 @@ def track(args):
             st = states[hop % len(states)]
             hop += 1
             _swap_in(args, st)
-            cells, cycles, rate, regain, brg = st["cells"], st["cycles"], st["rate"], st["regain"], None
-            if want_brg:
-                if st["brg"] is None and not st["brg_failed"]:
-                    try:
-                        st["brg"] = Bearings(args)
-                    except Exception as e:           # noqa: BLE001
-                        st["brg_failed"] = True
-                        C.warn("live bearings off for EARFCN %s: %s" % (args.earfcn_now, e))
-                brg = st["brg"]
+            cells, cycles, rate, regain = st["cells"], st["cycles"], st["rate"], st["regain"]
             try:
                 if L.PCAP[0] is not None:
                     L.PCAP[0].flush()                # last cycle's messages, in on-air order
@@ -592,10 +466,6 @@ def track(args):
                 C.status("  cycle %d: recording..." % cycles)
                 t_capture = time.time()
                 x1, x2 = recording(args, rate, args.secs if full else args.watch_secs)
-                t_first = L.CAPTURE_T[0]
-                start_abs = getattr(L.RADIO[0], "last_a", None)
-                if start_abs is not None:
-                    start_abs += int(rate * 0.01)        # capture_raw drops the first 10 ms (tuning transient)
                 if cycles == 1 or regain:
                     regain = False
                     L.SHOW_LEVELS[0] = True
@@ -793,21 +663,6 @@ def track(args):
                         (", air covered %.0f%%" % (100 * L.RADIO[0].covered()))
                         if hasattr(L.RADIO[0], "covered") else ""), "grey")
                     ), flush=True)
-                if brg is not None and x2 is not None:
-                    t_b = time.time()
-                    for pci in sorted(heard, key=lambda p: (heard[p][2] is None, -(heard[p][2] or 0))):
-                        cell, off, strength, _h = heard[pci]
-                        if strength is None:
-                            continue                         # a sector found only by its mast's timing: no PSS of its own
-                        try:
-                            r = brg.cell(rate, x1, x2, cell, off, start_abs)
-                        except Exception as e:               # noqa: BLE001
-                            C.warn("  PCI %d bearing failed: %s" % (pci, e))
-                            r = None
-                        if r:
-                            brg.report(cell, r, t_first)
-                    if args.timing:
-                        C.info("  bearings %.0f ms" % ((time.time() - t_b) * 1e3))
                 for pci, (cell, _o, strength, how) in heard.items():
                     log.add(args, cycles, cell, "search" if strength else "sector check", strength, iq_file)
 
@@ -846,9 +701,6 @@ def track(args):
         C.ignore_ctrl_c()
         if writer:
             writer.close()
-        for st in states:
-            if st["brg"] is not None:
-                st["brg"].close()
         log.close()
         if L.RADIO[0] is not None:
             L.RADIO[0].close()
@@ -893,18 +745,6 @@ def main():
     ap.add_argument("--no-siblings", action="store_true", help="do not try the other sectors of each mast")
     ap.add_argument("--lost-after", type=int, default=3, help="report a PCI as not heard after N cycles")
     ap.add_argument("--table-every", type=int, default=20, help="print the table every N cycles (0 = only at the end)")
-    ap.add_argument("--spacing", type=float, default=0.06, help="antenna spacing in metres for the live bearing "
-                    "(default 0.06; must be under half a wavelength)")
-    ap.add_argument("--cal-phase", type=float, default=0.0, help="cable phase offset in radians")
-    ap.add_argument("--cal-file", default=None, help="per-frequency zero offsets saved by the dashboard")
-    ap.add_argument("--average", type=int, default=5, help="bearing averaged over the last N cycles (default 5)")
-    ap.add_argument("--bearing-secs", type=float, default=0.1,
-                    help="air used for each PSS bearing, s (default 0.1 = 20 sync bursts)")
-    ap.add_argument("--crs-secs", type=float, default=0.04,
-                    help="air used for the CRS-pilot bearing, s (default 0.04 = 80 slots, thousands of pilots)")
-    ap.add_argument("--df-csv", default="~/field/df.csv", help="bearings file ('' = none)")
-    ap.add_argument("--no-bearing", action="store_true", help="no live bearings (with --dual they are on)")
-    ap.add_argument("--timing", action="store_true", help="print how long the bearings take each cycle")
     ap.add_argument("--full-search-every", type=int, default=10,
                     help="once cells are known, check just them at their own timing/frequency (fast) and do the "
                          "full search for new PCIs only every N cycles (default 10; 1 = full search every cycle)")

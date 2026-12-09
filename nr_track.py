@@ -6,19 +6,18 @@ Each cycle visits one carrier (several carriers = the radio takes them in turn):
     nr_decode search - every PCI, beams, MIB, SIB1 (Cell ID / operator);
   * quick check (every other visit): a 30 ms recording, and only the known PCIs are checked at their own sync
     blocks (PSS then SSS must match the PCI, so another gNB on the channel never counts). Each PCI's blocks give
-    its beams, SNR and - with --dual - a bearing averaged over the last --average visits.
+    its beams and SNR.
 
-    sudo python3 nr_track.py --nr-arfcn 628032 --dual --spacing 0.04
-    sudo python3 nr_track.py --nr-arfcn 628032 636666 --pci 32 --dual      # two carriers, PCI 32 known up front
+Decode only - no direction finding here (that is df_blade.py's job).
 
-One line per cycle (for the dashboard's log), bearings in ~/field/df.csv and every block in df_bursts.csv.
+    sudo python3 nr_track.py --nr-arfcn 628032
+    sudo python3 nr_track.py --nr-arfcn 628032 636666 --pci 32      # two carriers, PCI 32 known up front
+
+One line per cycle (for the dashboard's log) and a summary table at the end.
 """
 import argparse
-import math
-import os
 import sys
 import time
-from collections import deque
 
 import numpy as np
 
@@ -49,7 +48,6 @@ class Carrier(object):
         self.scs, _b = D._nr_scs_for(mhz)
         self.visits = 0
         self.cells = {}                  # pci -> dict
-        self.hist = {}                   # pci -> deque of (cross, p1, p2)
         self.gain = None
         for p in pcis:
             self.cell(p)
@@ -87,8 +85,8 @@ def full_visit(args, car):
     return out
 
 
-def quick_visit(args, car, brg_files):
-    """30 ms recording; each known PCI's own sync blocks -> {pci: (bursts, bearing dict or None)}."""
+def quick_visit(args, car):
+    """30 ms recording; each known PCI's own sync blocks -> {pci: bursts}."""
     keep = args.secs
     args.secs = QUICK_SECS
     try:
@@ -97,55 +95,13 @@ def quick_visit(args, car, brg_files):
         args.secs = keep
     if x_list is None:
         return None
-    t_first = args._capture_t
     rate = 256 * car.scs * 1e3
     y1 = band_cut(x_list[0], N.FS, rate)
     y2 = band_cut(x_list[1], N.FS, rate) if len(x_list) > 1 else y1
     freq_hz = car.mhz * 1e6
     lam = D.C_LIGHT / freq_hz
-    out = {}
-    for pci in sorted(car.cells):
-        bs = D._nr_ssb_bursts(y1, y2, pci, car.scs, freq_hz, args.spacing, lam, args._cal.get(car.arfcn, 0.0))
-        brg = None
-        if bs and len(x_list) > 1 and not args.no_bearing:
-            h = car.hist.setdefault(pci, deque(maxlen=max(1, args.average)))
-            h.append((sum(b["cross"] for b in bs), sum(b["p1"] for b in bs), sum(b["p2"] for b in bs)))
-            sc = sum(x[0] for x in h)
-            s1 = sum(x[1] for x in h)
-            s2 = sum(x[2] for x in h)
-            dphi = math.atan2(sc.imag, sc.real) - args._cal.get(car.arfcn, 0.0)
-            dphi = (dphi + math.pi) % (2 * math.pi) - math.pi
-            sn = max(-1.0, min(1.0, dphi * lam / (2 * math.pi * args.spacing)))
-            brg = {"bearing": math.degrees(math.asin(sn)), "coh": abs(sc) / ((s1 * s2) ** 0.5 + 1e-30),
-                   "dphi": dphi, "avg": len(h)}
-            csv, bfh = brg_files
-            if csv:
-                csv.write("%s,5G NR-ARFCN %d PCI %d,%.3f,%.2f,%.3f,%.4f\n" % (
-                    C.utc_iso(), car.arfcn, pci, car.mhz, brg["bearing"], brg["coh"], dphi))
-            if bfh:
-                try:
-                    D._write_nr_bursts(bfh, car.arfcn, pci, car.mhz, bs, t_first, rate, mode="track")
-                except TypeError:
-                    D._write_nr_bursts(bfh, car.arfcn, pci, car.mhz, bs, t_first, rate)
-        out[pci] = (bs, brg)
-    return out
-
-
-def open_df_files(args):
-    if not (args.dual and args.df_csv) or args.no_bearing:
-        return None, None
-    path = os.path.expanduser(args.df_csv)
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    new = not os.path.exists(path)
-    csv = open(path, "a", buffering=1)
-    if new:
-        csv.write("utc,target,mhz,bearing_deg,confidence,dphi_rad\n")
-    bpath = os.path.join(os.path.dirname(path) or ".", "df_bursts.csv")
-    new = not os.path.exists(bpath)
-    bfh = open(bpath, "a", buffering=1)
-    if new:
-        bfh.write(D.WifiDF.BURST_HDR)
-    return csv, bfh
+    # PSS + SSS matched to the PCI; the spacing/phase arguments only feed a per-block angle we do not use
+    return {pci: D._nr_ssb_bursts(y1, y2, pci, car.scs, freq_hz, lam / 2, lam, 0.0) for pci in sorted(car.cells)}
 
 
 def label(c):
@@ -156,7 +112,6 @@ def label(c):
 
 
 def track(args, cars):
-    files = open_df_files(args)
     total = 0
     t_all = time.time()
     try:
@@ -169,7 +124,7 @@ def track(args, cars):
                 t0 = time.time()
                 missing = [p for p, c in car.cells.items() if c["missing"] >= 2]
                 full = (not car.cells or car.visits % args.full_every == 1 or args.full_every <= 1 or missing)
-                parts, brgs = [], []
+                parts = []
                 if full:
                     C.status("  NR-ARFCN %d: full decode..." % car.arfcn)
                     heard = set(full_visit(args, car))
@@ -184,12 +139,12 @@ def track(args, cars):
                     how = "full decode"
                 else:
                     C.status("  NR-ARFCN %d: quick check of %d PCI(s)..." % (car.arfcn, len(car.cells)))
-                    r = quick_visit(args, car, files)
+                    r = quick_visit(args, car)
                     if r is None:
                         C.warn("  NR-ARFCN %d: recording failed" % car.arfcn)
                         time.sleep(0.5)
                         continue
-                    for p, (bs, brg) in sorted(r.items()):
+                    for p, bs in sorted(r.items()):
                         c = car.cells[p]
                         if bs:
                             c["seen"] += 1
@@ -197,8 +152,6 @@ def track(args, cars):
                             c["beams"] = len({b.get("beam") for b in bs})
                             c["snr"] = float(np.median([b["snr"] for b in bs]))
                             parts.append("PCI %d %s [%d beams, SNR %.1f]" % (p, label(c), c["beams"], c["snr"]))
-                            if brg:
-                                brgs.append((p, brg))
                         else:
                             c["missing"] += 1
                     how = "quick check"
@@ -208,19 +161,11 @@ def track(args, cars):
                     C.c("N%d #%-4d %4.1fs  gain %2g  %s" % (car.arfcn, car.visits, time.time() - t0,
                                                             args.gain_now, how), "grey"),
                     "  ".join(parts) if parts else C.c("no 5G cell heard", "red")), flush=True)
-                for p, b in brgs:
-                    col = "green" if b["coh"] > 0.6 else ("yellow" if b["coh"] > 0.3 else "grey")
-                    print("           PCI %d bearing %s %s  confidence %.2f  (SSB blocks, avg %d)" % (
-                        p, C.c("%+5.1f deg" % b["bearing"], col + "+bold"), D._dial(b["bearing"]), b["coh"],
-                        b["avg"]), flush=True)
     except KeyboardInterrupt:
         C.clear_status()
         print("")
     finally:
         C.ignore_ctrl_c()
-        for f in files:
-            if f:
-                f.close()
         if L.RADIO[0] is not None:
             try:
                 L.RADIO[0].close()
@@ -242,19 +187,12 @@ def main():
     what.add_argument("--nr-arfcn", type=int, nargs="+", help="SSB frequency(ies) as NR-ARFCN (from the 5G modem)")
     what.add_argument("--freq-mhz", type=float, nargs="+", help="SSB centre frequency(ies) in MHz")
     ap.add_argument("--pci", type=int, nargs="+", default=[], help="PCIs to follow from the start (e.g. from the modem)")
-    ap.add_argument("--dual", action="store_true", help="both antennas: live bearing for every PCI")
+    ap.add_argument("--dual", action="store_true", help="record both antennas (RX1 + RX2)")
     ap.add_argument("--gain", type=float, default=40.0, help="starting gain in dB (default 40, then automatic)")
     ap.add_argument("--no-auto-gain", action="store_true", help="keep --gain fixed")
     ap.add_argument("--full-every", type=int, default=10, help="full decode every N visits per carrier (default 10)")
     ap.add_argument("--full-secs", type=float, default=0.055, help="recording length for a full decode, s")
     ap.add_argument("--cycles", type=int, default=0, help="stop after this many cycles (default 0 = until Ctrl-C)")
-    ap.add_argument("--spacing", type=float, default=0.04,
-                    help="antenna spacing in metres (default 0.04; must be under half a wavelength: 44 mm at 3.4 GHz)")
-    ap.add_argument("--cal-phase", type=float, default=0.0, help="cable phase offset in radians")
-    ap.add_argument("--cal-file", default=None, help="per-frequency zero offsets saved by the dashboard")
-    ap.add_argument("--average", type=int, default=5, help="bearing averaged over the last N visits (default 5)")
-    ap.add_argument("--df-csv", default="~/field/df.csv", help="bearings file ('' = none)")
-    ap.add_argument("--no-bearing", action="store_true", help="no bearing even with --dual (decode only)")
     ap.add_argument("--low-if-mhz", type=float, default=0.6, help="radio tuned this far above (default 0.6)")
     ap.add_argument("--pss-min", type=float, default=18.0, help="search threshold (as nr_decode)")
     ap.add_argument("--sib1-secs", type=float, default=0.19, help="longer recording for a missed SIB1, s")
@@ -273,28 +211,13 @@ def main():
     for c in cars:
         if c.band is None:
             sys.exit("%.2f MHz is not in a known 5G band" % c.mhz)
-    args._cal = {}
-    for c in cars:
-        ns = argparse.Namespace(cal_phase=args.cal_phase, cal_file=args.cal_file)
-        try:
-            D._apply_cal(ns, "nr:%d" % c.arfcn)
-        except Exception:                               # noqa: BLE001
-            pass
-        args._cal[c.arfcn] = ns.cal_phase
     args.secs, args.file, args.gain_now, args.gain_now2 = args.full_secs, None, args.gain, args.gain
     if len(cars) > 1:
         C.heading("5G tracking   %d carriers: NR-ARFCN %s   (one cycle each in turn)" % (
             len(cars), " ".join(str(c.arfcn) for c in cars)))
     else:
         C.heading("5G tracking   NR-ARFCN %d   %.2f MHz   band %s" % (cars[0].arfcn, cars[0].mhz, cars[0].band))
-    want_brg = args.dual and not args.no_bearing
-    C.info("full decode on the first visit and every %d, quick PCI check in between%s" % (
-        args.full_every, (", bearing with both antennas (spacing %.0f mm)" % (args.spacing * 1000)) if want_brg else ""))
-    for c in cars:
-        half = D.C_LIGHT / (c.mhz * 1e6) / 2
-        if want_brg and args.spacing > half * 1.02:
-            C.warn("antenna spacing %.0f mm is more than half a wavelength at %.0f MHz (%.0f mm) - bearings will be "
-                   "ambiguous" % (args.spacing * 1000, c.mhz, half * 1000))
+    C.info("full decode on the first visit and every %d, quick PCI check in between" % args.full_every)
     N.helper()
     L.clean_leftovers()
     C.be_nice()
