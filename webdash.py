@@ -428,7 +428,9 @@ class Supervisor(object):
             f = self.freq_target
             if f["tech"] == "NR" and f.get("id") is not None:
                 # one-gNB DF: only this PCI's own SS/PBCH blocks feed the bearing, every block logged per beam
+                # continuous: the radio never stops; the gNB is found once, then every burst set is followed
                 return [sys.executable, "df_blade.py", "--nr-arfcn", str(f["chan"]), "--pci", str(f["id"]),
+                        "--stream", "--buffer", "2",
                         "--spacing", str(self.spacing), "--secs", "0.2", "--average",
                         str((opts or {}).get("average") or 5), "--timing", "--cal-file", self.cal_path()], None
             if f["tech"] == "GSM" and f.get("id") is not None:
