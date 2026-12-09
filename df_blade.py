@@ -816,6 +816,279 @@ def run_cell_gated(args):
     return 0
 
 
+# ------------------------------------------------------- PCI-gated 5G NR DF (bearing to ONE gNB) -------
+NR_PSS_THR = 18.0                # sync peak threshold x average (nr_decode's default: noise alone peaks ~14)
+
+
+def _nr_scs_for(freq_mhz):
+    """SS/PBCH subcarrier spacing (kHz) on this frequency: 30 kHz in the TDD mid-bands (n77/n78/n40), 15 below."""
+    import nr_decode as N
+    b = N.band_of(freq_mhz)
+    if b and b in N.BANDS:
+        return N.BANDS[b]["scs"], b
+    return (30 if freq_mhz > 2300 else 15), None
+
+
+class _NRSlice(object):
+    """Just enough of nr_decode.Band for its PSS correlation / SSB grid code: a capture taken at exactly
+    256 x the SSB subcarrier spacing, centred on the SSB, so no resampling is needed."""
+
+    def __init__(self, xs, scs_khz):
+        self.scs = scs_khz * 1e3
+        self.nfft = 256
+        self.rate = self.nfft * self.scs
+        self.m = self.nx = len(xs[0])
+        self._y = list(xs)
+        self.spec = [np.fft.fft(x) for x in xs]
+        self.off_hz = 0.0
+
+    def y(self):
+        return self._y
+
+
+def _nr_ssb_bursts(x1, x2, pci, scs_khz, freq_hz, spacing, lam, cal_phase, thr=NR_PSS_THR):
+    """Every SS/PBCH block of THIS PCI in a two-antenna capture -> list of dicts (sample index, SNR dB, per-burst
+    bearing, cross vector, powers). The PSS finds N_ID2 = PCI mod 3 candidates; the SSS must then say N_ID1 =
+    PCI div 3, so another gNB on the same channel (any other PCI) never feeds the bearing. The bearing of a block
+    uses all 4 of its OFDM symbols (PSS, SSS, PBCH) on the 240 SSB subcarriers of both antennas."""
+    import nr_decode as N
+    band = _NRSlice([x1, x2], scs_khz)
+    nid1, nid2 = pci // 3, pci % 3
+    corr = [c for c in N.correlate(band) if c[0] == nid2][0][1]
+    peaks = N.find_peaks(corr, thr, band.nfft, max_peaks=400)
+    out = []
+    for t, ratio in peaks:
+        grids = N.ssb_grids(band, t, freq_hz)
+        if grids is None:
+            continue
+        cand = N.sss_detect(grids, nid2, keep=3)
+        if not cand or cand[0][0] != nid1:
+            continue                                 # a different gNB that shares N_ID2 - not our target
+        g1, g2 = grids
+        cross = complex(np.vdot(g1, g2))             # sum conj(RX1) * RX2 over the whole block
+        p1 = float(np.vdot(g1, g1).real)
+        p2 = float(np.vdot(g2, g2).real)
+        dphi = math.atan2(cross.imag, cross.real) - cal_phase
+        dphi = (dphi + math.pi) % (2 * math.pi) - math.pi
+        br = math.degrees(math.asin(max(-1.0, min(1.0, dphi * lam / (2 * math.pi * spacing)))))
+        out.append({"t": t, "snr": 10 * math.log10(max(ratio, 1e-3)), "bearing": br, "dphi": dphi,
+                    "cross": cross, "p1": p1, "p2": p2, "coh": abs(cross) / ((p1 * p2) ** 0.5 + 1e-30)})
+    out.sort(key=lambda d: d["t"])
+    _nr_label_beams(out, band.rate)
+    return out
+
+
+def _nr_label_beams(bursts, rate):
+    """Name each block by its place in the 5 ms SSB burst set ("beam 1".."beam 8"): a gNB sends its blocks one
+    after another on different beams at fixed positions in the half frame, so the same position = the same beam
+    from one capture to the next. Positions are ordered starting after the largest empty gap."""
+    if not bursts:
+        return
+    hf = rate * 0.005
+    pos = [(b["t"] % hf) for b in bursts]
+    tol = rate * 60e-6                               # blocks are >= ~140 us apart; 60 us groups the same slot
+    centres = []
+    for p in sorted(pos):
+        for i, c in enumerate(centres):
+            if min(abs(p - c), hf - abs(p - c)) < tol:
+                break
+        else:
+            centres.append(p)
+    centres.sort()
+    if len(centres) > 1:
+        gaps = [((centres[(i + 1) % len(centres)] - centres[i]) % hf, i) for i in range(len(centres))]
+        start = (max(gaps)[1] + 1) % len(centres)
+        centres = centres[start:] + centres[:start]
+    for b, p in zip(bursts, pos):
+        k = min(range(len(centres)), key=lambda i: min(abs(p - centres[i]), hf - abs(p - centres[i])))
+        b["beam"] = k + 1
+
+
+def _write_nr_bursts(fh, nr_arfcn, pci, freq_mhz, bursts, t_first, rate):
+    if fh is None or t_first is None:
+        return
+    now = time.time()
+    lines = []
+    for b in bursts:
+        t_b = t_first + b["t"] / rate
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t_b)) + ".%06d" % int((t_b % 1) * 1e6)
+        dur = 4 * (256 + 18) / rate * 1e6
+        lines.append("%s,nr:%d:%d,NR,%d,SSB,beam %d,,%.0f,%.0f,%.1f,%.2f,%.2f,%.4f,%.0f,capture\n" % (
+            stamp, nr_arfcn, pci, nr_arfcn, b.get("beam", 1), (t_b % 1) * 1e6, dur, b["snr"], b["bearing"],
+            b["coh"], b["dphi"], (now - t_b) * 1e3))
+    fh.write("".join(lines))
+    fh.flush()
+
+
+def run_nr_gated(args):
+    """PCI-gated 5G DF: a bearing to ONE gNB (by PCI) on its SSB channel, from its own SS/PBCH blocks only."""
+    freq_mhz = nr_arfcn_to_mhz(args.nr_arfcn)
+    freq_hz = freq_mhz * 1e6
+    lam = C_LIGHT / freq_hz
+    pci = args.pci
+    scs, bname = _nr_scs_for(freq_mhz)
+    rate = 256 * scs * 1e3
+    _apply_cal(args, "nr:%d" % args.nr_arfcn)
+    if args.spacing > lam / 2 * 1.02:
+        C.warn("antenna spacing %.0f mm is more than half a wavelength (%.0f mm) at %.0f MHz - bearings will be "
+               "ambiguous. Move the antennas closer." % (args.spacing * 1000, lam / 2 * 1000, freq_mhz))
+    label = "5G NR-ARFCN %d PCI %d" % (args.nr_arfcn, pci)
+    C.info("PCI-gated 5G DF: bearing to %s (%.2f MHz%s, SSB %d kHz) from its own sync blocks only. Ctrl-C to stop."
+           % (label, freq_mhz, ", " + bname if bname else "", scs))
+    try:
+        L.RADIO[0] = L.LibRadio(True)
+    except Exception as e:                           # noqa: BLE001
+        C.warn("keeping the radio open failed (%s) - using bladeRF-cli (slower)" % e)
+        L.RADIO[0] = None
+    csv = None
+    if args.csv:
+        path = os.path.expanduser(args.csv)
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        new = not os.path.exists(path)
+        csv = open(path, "a")
+        if new:
+            csv.write("utc,target,mhz,bearing_deg,confidence,dphi_rad\n")
+    bursts_fh = _cell_bursts_writer(args)
+    from collections import deque
+    hist = deque(maxlen=max(1, args.average))
+    secs = max(args.secs, 0.045)                     # SSB bursts repeat every 20 ms: always catch two
+    timing = getattr(args, "timing", False)
+    stats = {"t0": time.time(), "readings": 0, "acquired": 0, "notseen": 0, "clone": 0,
+             "conf": [], "jitter": [], "last_beat": time.time()}
+    try:
+        while True:
+            t_cap = time.perf_counter()
+            raw = L.capture_raw(freq_hz, rate, secs, args.gain, True, args.gain)
+            t_cap = time.perf_counter() - t_cap
+            t_first = L.CAPTURE_T[0]
+            if raw is None:
+                time.sleep(0.2)
+                continue
+            x1 = L._to_iq(raw, 0).astype(np.complex128)
+            x2 = L._to_iq(raw, 2).astype(np.complex128)
+            stats["readings"] += 1
+            t_bear = time.perf_counter()
+            bs = _nr_ssb_bursts(x1, x2, pci, scs, freq_hz, args.spacing, lam, args.cal_phase)
+            C.clear_status()
+            if not bs:
+                stats["notseen"] += 1
+                hist.clear()
+                C.status("  %s  %s: no sync block from this PCI in %.0f ms" % (C.now_stamp(), label, secs * 1e3))
+            else:
+                if stats["acquired"] == 0:
+                    stats["acquired"] = 1
+                hist.append((sum(b["cross"] for b in bs), sum(b["p1"] for b in bs), sum(b["p2"] for b in bs)))
+                sc = sum(h[0] for h in hist)
+                s1 = sum(h[1] for h in hist)
+                s2 = sum(h[2] for h in hist)
+                mags = sum(abs(h[0]) for h in hist) + 1e-30
+                dphi = math.atan2(sc.imag, sc.real) - args.cal_phase
+                dphi = (dphi + math.pi) % (2 * math.pi) - math.pi
+                br = math.degrees(math.asin(max(-1.0, min(1.0, dphi * lam / (2 * math.pi * args.spacing)))))
+                coh = abs(sc) / ((s1 * s2) ** 0.5 + 1e-30)
+                r = abs(sc) / mags
+                jit = math.degrees((max(0.0, -2.0 * math.log(max(r, 1e-6)))) ** 0.5)
+                nbeam = len({b.get("beam") for b in bs})
+                col = "green" if coh > 0.6 else ("yellow" if coh > 0.3 else "grey")
+                print("  %s  %s  bearing %s %s  confidence %.2f  [%d sync blocks, %d beam%s]%s"
+                      % (C.now_stamp(), label, C.c("%+5.1f deg" % br, col + "+bold"), _dial(br), coh, len(bs),
+                         nbeam, "" if nbeam == 1 else "s",
+                         ("  avg %d, jitter +-%.0f deg" % (len(hist), jit)) if len(hist) > 1 else ""), flush=True)
+                if csv:
+                    csv.write("%s,%s,%.3f,%.2f,%.3f,%.4f\n" % (C.utc_iso(), label, freq_mhz, br, coh, dphi))
+                    csv.flush()
+                try:
+                    _write_nr_bursts(bursts_fh, args.nr_arfcn, pci, freq_mhz, bs, t_first, rate)
+                except Exception as e:               # noqa: BLE001
+                    C.warn("  could not write the per-burst rows: %s" % e)
+                stats["conf"].append(coh)
+                if len(hist) > 1:
+                    stats["jitter"].append(jit)
+            if timing:
+                t_bear = time.perf_counter() - t_bear
+                C.info("  timing: capture %.0f ms + acquire 0 ms + bearing %.0f ms = %.0f ms/reading "
+                       "(chunk %.0f ms at %.2f Msps)" % (t_cap * 1e3, t_bear * 1e3, (t_cap + t_bear) * 1e3,
+                                                        secs * 1e3, rate / 1e6))
+            if time.time() - stats["last_beat"] >= 60:
+                stats["last_beat"] = time.time()
+                _print_stats(stats, heartbeat=True)
+    except KeyboardInterrupt:
+        C.clear_status()
+        print("")
+        _print_stats(stats)
+    finally:
+        C.ignore_ctrl_c()
+        if bursts_fh is not None:
+            bursts_fh.close()
+        if L.RADIO[0] is not None:
+            try:
+                L.RADIO[0].close()
+            except Exception:
+                pass
+            L.RADIO[0] = None
+        if csv:
+            csv.close()
+    return 0
+
+
+def nr_gated_selftest():
+    """Two gNBs on one SSB channel sharing N_ID2 (PCI 32 and PCI 35) at different bearings, 4 beams each, noisy.
+    The gate must give the target's bearing only, and name its beams."""
+    import nr_decode as N
+    rng = np.random.default_rng(5)
+    ok = True
+    for scs, freq in ((30, 3420.48e6), (15, 949.25e6)):
+        rate = 256 * scs * 1e3
+        sp = 0.04 if scs == 30 else 0.15
+        lam = C_LIGHT / freq
+        n = int(rate * 0.045)
+        x1 = (rng.standard_normal(n) + 1j * rng.standard_normal(n)) * 0.5
+        x2 = (rng.standard_normal(n) + 1j * rng.standard_normal(n)) * 0.5
+        cp = 18
+        kk = np.arange(240) - 120
+
+        def block(pci):
+            g = np.zeros((4, 240), complex)
+            g[0, 56:183] = N.pss_seq(pci % 3)
+            g[2, 56:183] = N.sss_seq(pci // 3, pci % 3)
+            qp = (rng.choice([-1, 1], (3, 240)) + 1j * rng.choice([-1, 1], (3, 240))) / np.sqrt(2)
+            g[1], g[3] = qp[0], qp[1]
+            g[2, :48], g[2, 192:] = qp[2, :48], qp[2, 192:]
+            sig = []
+            for l in range(4):
+                spec = np.zeros(256, complex)
+                spec[kk % 256] = g[l]
+                s = np.fft.ifft(spec) * np.sqrt(256)
+                sig.append(np.concatenate([s[-cp:], s]))
+            return np.concatenate(sig)
+
+        truth = {32: 25.0, 35: -40.0}
+        hf = int(rate * 0.005)
+        for pci, ang, amp, off in ((32, truth[32], 1.0, 300), (35, truth[35], 1.2, 300 + int(rate * 0.0011))):
+            dphi = 2 * math.pi * sp * math.sin(math.radians(ang)) / lam
+            for period in range(0, n, int(rate * 0.02)):
+                for beam in range(4):
+                    pos = period + off + beam * int(rate * 0.00025) - cp
+                    blk = block(pci) * amp
+                    if pos + len(blk) <= n and hf:
+                        x1[pos:pos + len(blk)] += blk
+                        x2[pos:pos + len(blk)] += blk * np.exp(1j * dphi)
+        bs = _nr_ssb_bursts(x1, x2, 32, scs, freq, sp, lam, 0.0)
+        if bs:
+            sc = sum(b["cross"] for b in bs)
+            br = math.degrees(math.asin(max(-1, min(1, math.atan2(sc.imag, sc.real) * lam / (2 * math.pi * sp)))))
+        else:
+            br = float("nan")
+        beams = sorted({b["beam"] for b in bs})
+        good = len(bs) >= 6 and abs(br - truth[32]) < 3 and beams == [1, 2, 3, 4]
+        ok = ok and good
+        print("  %4.0f MHz SSB %d kHz: %d blocks of PCI 32 (PCI 35 at %+.0f deg on the same channel ignored), "
+              "beams %s -> bearing %+.1f deg (true %+.0f)  %s" % (freq / 1e6, scs, len(bs), truth[35], beams, br,
+                                                                  truth[32], "ok" if good else "FAIL"))
+    print("\n5G PCI-gated self-test %s" % ("passed" if ok else "FAILED"))
+    return 0 if ok else 1
+
+
 def cell_gated_selftest():
     """Two towers on the SAME EARFCN and SAME PCI (a clone) at different timings and bearings. The gate must
     report two instances at the two angles - the fake-cell giveaway."""
@@ -1695,6 +1968,8 @@ def main():
         print("")
         rc = cell_gated_selftest() or rc
         print("")
+        rc = nr_gated_selftest() or rc
+        print("")
         return crs_bearing_selftest() or rc
     C.stop_on_first_ctrl_c()
     args._fp = None
@@ -1725,6 +2000,8 @@ def main():
         return run_wifi_gated(args)
     if args.earfcn is not None and args.pci is not None:
         return run_cell_gated(args)
+    if args.nr_arfcn is not None and args.pci is not None:
+        return run_nr_gated(args)
     return run(args)
 
 
