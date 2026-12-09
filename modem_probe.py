@@ -34,8 +34,21 @@ def open_port(path):
 
 
 def command(fd, cmd, timeout=3.0):
-    """Send one AT command, return the reply text (up to OK / ERROR or the timeout)."""
-    os.write(fd, (cmd + "\r").encode())
+    """Send one AT command, return the reply text (up to OK / ERROR or the timeout). A port that will not take
+    the command (its send buffer is full - e.g. a modem's diagnostic port that is never read, or a port that
+    has just gone away) gives "" (no answer) instead of an error."""
+    data = (cmd + "\r").encode()
+    t_end = time.time() + min(timeout, 1.0)
+    while True:
+        try:
+            os.write(fd, data)
+            break
+        except BlockingIOError:
+            if time.time() > t_end:
+                return ""
+            select.select([], [fd], [], 0.2)
+        except OSError:
+            return ""
     out, end = b"", time.time() + timeout
     while time.time() < end:
         r, _, _ = select.select([fd], [], [], 0.2)
@@ -44,6 +57,8 @@ def command(fd, cmd, timeout=3.0):
                 chunk = os.read(fd, 4096)
             except BlockingIOError:
                 continue
+            except OSError:
+                break
             out += chunk
             text = out.decode(errors="replace")
             if "\r\nOK\r\n" in text or "ERROR" in text:
