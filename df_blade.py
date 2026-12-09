@@ -2607,14 +2607,82 @@ def _annotate(x1, x2, bursts):
     return bursts
 
 
-def _stream_block(raw, rate, band, target, want_iq):
+class _EnergyGate(object):
+    """"Skip empty air", step 1: before a block goes to the (expensive) decoders, look at its power in 16 us steps
+    on both antennas. If no step rises 3 dB over the channel's noise floor, nothing was transmitted in it - no
+    frame can be decoded from it - so it is counted as looked at and never decoded. The floor is learnt from the
+    quiet parts of the blocks (their 10th-percentile power), so it follows gain changes. Step 2 is in the worker
+    (_active_regions): of a block that does have something on air, only the busy parts are decoded."""
+
+    def __init__(self, rate, win_s=16e-6, over_db=3.0):
+        self.w = max(8, int(rate * win_s) // 2)          # samples per step after taking every 2nd sample
+        self.k = 10 ** (over_db / 10.0)
+        self.floor = None
+        self.empty = self.total = 0
+
+    def active(self, raw):
+        x = raw[::2].astype(np.float32)
+        p = (x * x).sum(axis=1)
+        m = len(p) // self.w
+        if m < 4:
+            return True
+        win = p[:m * self.w].reshape(m, self.w).mean(axis=1)
+        low = float(np.percentile(win, 10))
+        if self.floor is None:
+            self.floor = low
+        elif low < self.floor * 2.0:                     # a quiet part of the air: follow the floor (gain moves)
+            self.floor = 0.8 * self.floor + 0.2 * low
+        self.total += 1
+        if float(win.max()) > self.k * max(self.floor, 1.0):
+            return True
+        self.empty += 1
+        return False
+
+
+def _active_regions(x1, x2, rate, win_s=16e-6, over_db=3.0, pad_s=150e-6, max_frac=0.6):
+    """The parts of a block with something on air: 16 us steps whose power (both antennas) is 3 dB over the
+    block's quiet level, widened by 150 us each side (the decoders need a little air before a preamble) and
+    merged. When most of the block is busy, the whole block. -> [(start, end), ...] sample indices."""
+    n = len(x1)
+    w = max(16, int(rate * win_s))
+    m = n // w
+    if m < 8:
+        return [(0, n)]
+    p = (np.abs(x1[:m * w]) ** 2 + np.abs(x2[:m * w]) ** 2).reshape(m, w).mean(axis=1)
+    quiet = float(np.percentile(p, 10))
+    on = p > (10 ** (over_db / 10.0)) * max(quiet, 1e-12)
+    if not on.any():
+        return []
+    padw = int(math.ceil(pad_s * rate / w))
+    idx = np.nonzero(on)[0]
+    regions = []
+    for i in idx:
+        a, b = max(0, (i - padw) * w), min(n, (i + 1 + padw) * w)
+        if regions and a <= regions[-1][1]:
+            regions[-1][1] = max(regions[-1][1], b)
+        else:
+            regions.append([a, b])
+    if sum(b - a for a, b in regions) > max_frac * n:
+        return [(0, n)]
+    return [(a, b) for a, b in regions]
+
+
+def _stream_block(raw, rate, band, target, want_iq, gate=True):
     """One block of the continuous stream, in a worker process: decode, gate on the target MAC, and return only
     what the main process needs - the target's bursts with their cross-products, the count of other packets, and
     (if asked) the bursts' IQ slice. -> (bursts, others, (iq_raw, segs) or None, decode ms)."""
     import iq_stream as Q
     t = time.perf_counter()
     x1, x2 = Q.to_iq(raw)
-    bursts, others = wifi_target_bursts([x1, x2], rate, band, target)
+    regions = _active_regions(x1, x2, rate) if gate else [(0, len(x1))]
+    bursts, others = [], 0
+    for ra, rb in regions:                           # decode only where something was on air
+        bs, o = wifi_target_bursts([x1[ra:rb], x2[ra:rb]], rate, band, target)
+        for b in bs:
+            b["s"] += ra
+            b["e"] += ra
+        bursts += bs
+        others += o
     _annotate(x1, x2, bursts)
     iq = wifi_iq_slice(x1, x2, bursts) if (want_iq and bursts) else None
     return bursts, others, iq, (time.perf_counter() - t) * 1e3
@@ -2987,6 +3055,7 @@ def run_wifi_stream(args, stream=None, max_s=None):
     pos = ring.head                                  # start from "now"
     start_head = pos
     analysed = skipped = nblk = 0
+    gate = None if getattr(args, "no_energy_gate", False) else _EnergyGate(rate)
     last_end = -1                                    # absolute end of the last burst taken (de-duplicates overlap)
     gain = [args.gain, args.gain]
     inflight = deque()                               # (a, future-or-result) in block order
@@ -3023,10 +3092,15 @@ def run_wifi_stream(args, stream=None, max_s=None):
                         elif peak < 0.02 and gain[i] < 60:
                             gain[i] = min(60, gain[i] + 2)
                             stream.set_gain(*gain)
+                if gate is not None and not gate.active(raw):
+                    analysed += step                 # nothing on air in this block: looked at, nothing to decode
+                    pos = a + step
+                    busy = True
+                    continue
                 if pool is not None:
-                    inflight.append((a, pool.submit(_stream_block, raw, rate, band, target, want_iq)))
+                    inflight.append((a, pool.submit(_stream_block, raw, rate, band, target, want_iq, gate is not None)))
                 else:
-                    inflight.append((a, _stream_block(raw, rate, band, target, want_iq)))
+                    inflight.append((a, _stream_block(raw, rate, band, target, want_iq, gate is not None)))
                 pos = a + step
                 busy = True
             # take finished blocks in order
@@ -3062,11 +3136,12 @@ def run_wifi_stream(args, stream=None, max_s=None):
                 C.clear_status()
                 C.info("  stream: %.2f Msps  buffer %.1f s  behind %.0f ms  analysed %.0f%% of air time  "
                        "skipped %.1f s  gaps %d (%.0f ms)  block %.0f ms decoded in %.0f ms x %d workers  "
-                       "bursts %d  delay med %.0f ms  gain %d/%d"
+                       "bursts %d  delay med %.0f ms  gain %d/%d  empty blocks skipped %.0f%%"
                        % (rate / 1e6, stream.buffer_s, (ring.head - oldest) / rate * 1e3,
                           100.0 * analysed / total, skipped / rate, stream.overruns,
                           stream.gap_samples / rate * 1e3, step / rate * 1e3, pm[len(pm) // 2], workers,
-                          h.nburst, dl[len(dl) // 2], gain[0], gain[1]))
+                          h.nburst, dl[len(dl) // 2], gain[0], gain[1],
+                          100.0 * gate.empty / max(1, gate.total) if gate else 0.0))
             if not busy:
                 time.sleep(0.003)
     except KeyboardInterrupt:
@@ -3190,6 +3265,8 @@ def main():
     ap.add_argument("--workers", type=int, default=3,
                     help="with --stream: decode this many blocks in parallel processes (default 3; the mini PC has 4 "
                          "cores, one is left for the radio stream and the dashboard)")
+    ap.add_argument("--no-energy-gate", action="store_true",
+                    help="Wi-Fi --stream: decode every block, even ones with nothing above the noise floor")
     ap.add_argument("--reacquire", type=float, default=10.0,
                     help="2G/5G --stream: do the full search again every this many seconds while following the "
                          "cell (spots a second transmitter with the same ID, new beams; default 10)")
