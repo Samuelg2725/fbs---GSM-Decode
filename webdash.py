@@ -1531,13 +1531,14 @@ def _wifi_attempts(sup):
 # ---- LTE track carrier (camp on one EARFCN): one row per cell (PCI) on that carrier ----
 _RE_TRK_HEAD = re.compile(r"LTE tracking\s+EARFCN (\d+)\s+([\d.]+) MHz\s+band (\S+)")
 _RE_TRK_NEW = re.compile(r"NEW PCI (\d+) \(strength ([\d.]+), ([^)]+)\)")
-_RE_TRK_LINE = re.compile(r"^\s*PCI (\d+)\s+(.+?)\s+\[([^\]]+)\]\s*$")   # a not-decoded result_line: status + how
+_RE_TRK_LINE = re.compile(r"^\s*PCI (\d+)\s+(.+?)\s+\[([^\]]+)\]\s*(?:decode [\d.]+s)?\s*$")
+_RE_DEC_SECS = re.compile(r"\]\s+decode ([\d.]+)s\s*$")   # a not-decoded result_line: status + how
 _RE_TRK_CYCLE = re.compile(r"#(\d+)\s+([\d.]+)s\s+gain")
 
 
 _RE_TRK_HEADM = re.compile(r"LTE tracking\s+\d+ carriers: EARFCN ([\d ]+)")
 _RE_TRK_CYC = re.compile(r"^(\d\d:\d\d:\d\d)\S*\s+(?:E(\d+)\s+)?#(\d+)\s+([\d.]+)s\s+gain\s+(\S+)\s+(.*?dBFS(?: CLIPPING)?)\s+(.*?)\s*"
-                         r"(?:\(record ([\d.]+)s, (quick check|search) ([\d.]+)s(, full)?(?:, air covered (\d+)%)?\))?\s*$")
+                         r"(?:\(record ([\d.]+)s, (quick check|search) ([\d.]+)s(?:, decode ([\d.]+)s)?(, full)?(?:, air covered (\d+)%)?\))?\s*$")
 
 
 def _lte_mhz(earfcn):
@@ -1568,11 +1569,16 @@ def _lte_track_parse(sup):
             mhz, band = _lte_mhz(e)
             a = by[k] = {"earfcn": str(e), "mhz": mhz, "band": band, "pci": pci, "cat": "none",
                          "result": "not decoded", "cell_id": "", "operator": "", "enb": "", "sector": "",
-                         "tac": "", "strength": "", "how": "", "seen": 0}
+                         "tac": "", "strength": "", "how": "", "seen": 0, "dec_s": "",
+                         "chk_s": ""}
         return a
 
     def apply(e, ev):
-        kind, m = ev
+        kind, m, secs = ev
+        if kind in ("dec", "line") and secs:
+            a = row(e, int(m.group(1)))
+            if kind == "dec" or a["cat"] != "ok":         # keep the time of the decode that identified it
+                a["dec_s"] = secs
         if kind == "new":
             a = row(e, int(m.group(1)))
             a["strength"], a["how"] = m.group(2), m.group(3)
@@ -1614,23 +1620,28 @@ def _lte_track_parse(sup):
                 a["seen"] += 1
                 if st != "sector":
                     a["strength"] = st
+                if mc.group(9) == "quick check":
+                    a["chk_s"] = mc.group(4)
             cyc_rows.append({"cat": "ok" if heard else "empty", "t": mc.group(1), "earfcn": e, "cycle": mc.group(3),
                              "secs": mc.group(4), "gain": mc.group(5), "level": mc.group(6),
                              "cells": ", ".join("%s [%s]" % (p, st) for p, _l, st in heard) or "none heard",
-                             "mode": (mc.group(9) or "") + (" + decode" if mc.group(11) else ""),
-                             "air": (mc.group(12) + "%") if mc.group(12) else ""})
+                             "mode": (mc.group(9) or "") + (" + full recording" if mc.group(12) else ""),
+                             "rec_s": mc.group(8) or "", "chk_s": mc.group(10) or "", "dec_s": mc.group(11) or "",
+                             "air": (mc.group(13) + "%") if mc.group(13) else ""})
             continue
         m = _RE_TRK_NEW.search(line)
         if m:
-            pending.append(("new", m))
+            pending.append(("new", m, None))
             continue
+        ds = _RE_DEC_SECS.search(line)
+        ds = ds.group(1) if ds else None
         m = _RE_DECODED.search(line)
         if m:
-            pending.append(("dec", m))
+            pending.append(("dec", m, ds))
             continue
         m = _RE_TRK_LINE.search(line)
         if m and "decoded  Cell ID" not in line:
-            pending.append(("line", m))
+            pending.append(("line", m, ds))
     for ev in pending:                                     # output after the last cycle line
         apply(cur[0] or single[0] or (carriers[0] if carriers else "?"), ev)
     return by, cyc_rows, carriers, ncyc
@@ -1649,8 +1660,8 @@ def _lte_track_attempts(sup):
         " + ".join(str(ncyc.get(c, 0)) for c in carriers) or "0")
     cols = [("EARFCN", "earfcn"), ("MHz", "mhz"), ("Band", "band"), ("PCI", "pci"), ("Result", "result"),
             ("Cell ID", "cell_id"), ("Operator", "operator"), ("eNB", "enb"), ("Sector", "sector"),
-            ("TAC", "tac"), ("Strength", "strength"), ("Heard", "heard"),
-            ("Found by", "how")]
+            ("TAC", "tac"), ("Strength", "strength"), ("Heard", "heard"), ("Decode s", "dec_s"),
+            ("Still-there check s", "chk_s"), ("Found by", "how")]
     return _finish(atts[::-1], cols, label)
 
 
@@ -1658,8 +1669,9 @@ def _lte_track_log(sup):
     p = _lte_track_parse(sup)
     if not p or not p[1]:
         return None
-    cols = [("Time", "t"), ("EARFCN", "earfcn"), ("Cycle", "cycle"), ("Took s", "secs"), ("Gain", "gain"),
-            ("Level", "level"), ("How", "mode"), ("Air covered", "air"), ("Cells heard [strength]", "cells")]
+    cols = [("Time", "t"), ("EARFCN", "earfcn"), ("Cycle", "cycle"), ("Total s", "secs"), ("Record s", "rec_s"),
+            ("Check/search s", "chk_s"), ("Decode s", "dec_s"), ("Gain", "gain"), ("Level", "level"),
+            ("How", "mode"), ("Air covered", "air"), ("Cells heard [strength]", "cells")]
     return _log_table(p[1], cols, "LTE track carrier - every cycle (newest first)")
 
 
@@ -1702,11 +1714,12 @@ def _gsm_track_parse(sup):
                 ms.group(1), ms.group(2), ms.group(3), ms.group(4), ms.group(5))
         mv = _RE_GTRK_VISIT.search(line)
         if mv:
-            v = visits.setdefault(mv.group(3), {"n": 0, "sync": 0})
+            v = visits.setdefault(mv.group(3), {"n": 0, "sync": 0, "dec_s": "", "chk_s": ""})
             v["n"] = max(v["n"], int(mv.group(2)))
             res = mv.group(6).strip()
             if res != "NO SYNC":
                 v["sync"] += 1
+                v["dec_s" if mv.group(5) == "full decode" else "chk_s"] = mv.group(4)
             log.append({"t": mv.group(1), "arfcn": mv.group(3), "visit": mv.group(2), "secs": mv.group(4),
                         "how": mv.group(5), "result": res,
                         "cat": "ok" if res.startswith("Cell ID") else ("part" if res.startswith("synced") else "none")})
@@ -1748,10 +1761,12 @@ def _gsm_track_attempts(sup):
     for a in atts:
         v = visits.get(a["arfcn"])
         a["visits"] = "%d synced of %d" % (v["sync"], v["n"]) if v else ""
+        a["dec_s"], a["chk_s"] = (v["dec_s"], v["chk_s"]) if v else (a.get("gap", ""), "")
     label = "%s  (ARFCN %s%s)" % (TOOLBYK["gsm_track"]["label"], " + ".join(arfcns) or "?",
                                   " - " + stats if stats else "")
     cols = [("ARFCN", "arfcn"), ("MHz", "mhz"), ("Cell ID", "cell_id"), ("Operator", "operator"),
-            ("LAC", "lac"), ("Power", "power"), ("Decodes", "decodes"), ("Visits", "visits"), ("Last gap s", "gap")]
+            ("LAC", "lac"), ("Power", "power"), ("Decodes", "decodes"), ("Visits", "visits"),
+            ("Decode s", "dec_s"), ("Still-there check s", "chk_s"), ("Last gap s", "gap")]
     return _finish(sorted(atts, key=lambda a: int(a["arfcn"]) if a["arfcn"].isdigit() else 0)[::-1], cols, label)
 
 
@@ -1759,8 +1774,8 @@ def _gsm_track_log(sup):
     p = _gsm_track_parse(sup)
     if not p or not p[4]:
         return None
-    cols = [("Time", "t"), ("ARFCN", "arfcn"), ("Visit", "visit"), ("Took s", "secs"), ("How", "how"),
-            ("Result", "result")]
+    cols = [("Time", "t"), ("ARFCN", "arfcn"), ("Visit", "visit"), ("Took s (check or decode)", "secs"),
+            ("How", "how"), ("Result", "result")]
     return _log_table(p[4], cols, "GSM track cell - every visit / decode (newest first)")
 
 
@@ -1830,7 +1845,7 @@ def _wifi_watch_attempts(sup):
 
 _RE_NTRK_HEAD = re.compile(r"5G tracking\s+NR-ARFCN (\d+)\s+([\d.]+) MHz")
 _RE_NTRK_HEADM = re.compile(r"5G tracking\s+\d+ carriers: NR-ARFCN ([\d ]+)")
-_RE_NTRK_CYC = re.compile(r"^(\d\d:\d\d:\d\d)\S*\s+N(\d+)\s+#(\d+)\s+([\d.]+)s\s+gain\s+(\S+)\s+(quick check|full decode)\s+(.*)$")
+_RE_NTRK_CYC = re.compile(r"^(\d\d:\d\d:\d\d)\S*\s+N(\d+)\s+#(\d+)\s+([\d.]+)s\s+gain\s+(\S+)\s+(quick check|full decode)\s+(.*?)\s*(?:\((?:full decode ([\d.]+)s|record ([\d.]+)s, check ([\d.]+)s)\))?\s*$")
 
 
 def _nr_track_parse(sup):
@@ -1857,8 +1872,12 @@ def _nr_track_parse(sup):
             for pci, lab, info in heard:
                 k = (a_, int(pci))
                 r = by.setdefault(k, {"arfcn": a_, "pci": int(pci), "result": "", "beams": "", "snr": "", "seen": 0,
-                                      "cat": "part"})
+                                      "cat": "part", "dec_s": "", "chk_s": ""})
                 r["seen"] += 1
+                if m.group(6) == "full decode":
+                    r["dec_s"] = m.group(4)
+                else:
+                    r["chk_s"] = m.group(4)
                 if lab.startswith("NCI"):
                     r["result"], r["cat"] = lab, "ok"
                 elif not r["result"].startswith("NCI"):
@@ -1871,6 +1890,7 @@ def _nr_track_parse(sup):
                     r["snr"] = ms.group(1)
             log.append({"t": m.group(1), "arfcn": a_, "cycle": m.group(3), "secs": m.group(4), "gain": m.group(5),
                         "how": m.group(6), "cells": ", ".join("%s [%s]" % (p, i) for p, _l, i in heard) or "none heard",
+                        "rec_s": m.group(9) or "", "chk_s": m.group(10) or "", "dec_s": m.group(8) or "",
                         "cat": "ok" if heard else "empty"})
             continue
     return carriers, by, log, visits
@@ -1892,7 +1912,7 @@ def _nr_track_attempts(sup):
     label = "%s  (NR-ARFCN %s, %s visits)" % (TOOLBYK["nr_track"]["label"], " + ".join(carriers) or "?",
                                              " + ".join(str(visits.get(c, 0)) for c in carriers) or "0")
     cols = [("NR-ARFCN", "arfcn"), ("MHz", "mhz"), ("PCI", "pci"), ("Result", "result"), ("Beams", "beams"),
-            ("SNR", "snr"), ("Heard", "heard")]
+            ("SNR", "snr"), ("Heard", "heard"), ("Decode s", "dec_s"), ("Still-there check s", "chk_s")]
     return _finish(atts[::-1], cols, label)
 
 
@@ -1908,8 +1928,9 @@ def _nr_track_log(sup):
     p = _nr_track_parse(sup)
     if not p or not p[2]:
         return None
-    cols = [("Time", "t"), ("NR-ARFCN", "arfcn"), ("Cycle", "cycle"), ("Took s", "secs"), ("Gain", "gain"),
-            ("How", "how"), ("Cells heard [beams, SNR]", "cells")]
+    cols = [("Time", "t"), ("NR-ARFCN", "arfcn"), ("Cycle", "cycle"), ("Total s", "secs"), ("Record s", "rec_s"),
+            ("Check s", "chk_s"), ("Decode s", "dec_s"), ("Gain", "gain"), ("How", "how"),
+            ("Cells heard [beams, SNR]", "cells")]
     return _log_table(p[2], cols, "5G track - every cycle (newest first)")
 
 

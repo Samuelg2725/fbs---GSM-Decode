@@ -49,6 +49,7 @@ class Carrier(object):
         self.visits = 0
         self.cells = {}                  # pci -> dict
         self.gain = None
+        self.t_rec = 0.0
         for p in pcis:
             self.cell(p)
 
@@ -89,10 +90,12 @@ def quick_visit(args, car):
     """30 ms recording; each known PCI's own sync blocks -> {pci: bursts}."""
     keep = args.secs
     args.secs = QUICK_SECS
+    t0 = time.time()
     try:
         x_list = N.record(args, car.mhz * 1e6)
     finally:
         args.secs = keep
+    car.t_rec = time.time() - t0
     if x_list is None:
         return None
     rate = 256 * car.scs * 1e3
@@ -155,12 +158,14 @@ def track(args, cars):
                         else:
                             c["missing"] += 1
                     how = "quick check"
+                took = time.time() - t0
+                timing = ("(full decode %.1fs)" % took if full else
+                          "(record %.2fs, check %.2fs)" % (car.t_rec, max(0.0, took - car.t_rec)))
                 C.clear_status()
-                print("%s  %s  %s" % (
+                print("%s  %s  %s  %s" % (
                     C.c(C.now_stamp(), "grey"),
-                    C.c("N%d #%-4d %4.1fs  gain %2g  %s" % (car.arfcn, car.visits, time.time() - t0,
-                                                            args.gain_now, how), "grey"),
-                    "  ".join(parts) if parts else C.c("no 5G cell heard", "red")), flush=True)
+                    C.c("N%d #%-4d %4.1fs  gain %2g  %s" % (car.arfcn, car.visits, took, args.gain_now, how), "grey"),
+                    "  ".join(parts) if parts else C.c("no 5G cell heard", "red"), C.c(timing, "grey")), flush=True)
     except KeyboardInterrupt:
         C.clear_status()
         print("")

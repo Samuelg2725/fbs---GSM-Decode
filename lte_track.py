@@ -88,7 +88,7 @@ def colour_of(cell):
     return "yellow"
 
 
-def result_line(cell, extra=""):
+def result_line(cell, extra="", secs=None):
     if cell.ident:
         x = cell.ident
         text = "PCI %-3d %s  Cell ID %d (eNB %d, sector %d)  TAC %d  %s %s-%s" % (
@@ -96,7 +96,8 @@ def result_line(cell, extra=""):
             C.c(x["operator"] or "?", colour_of(cell)), x["mcc"], x["mnc"])
     else:
         text = "PCI %-3d %s" % (cell.pci, C.c(cell.status, "yellow" if "MIB only" in cell.status else "red"))
-    return "           " + text + C.c("   [%s%s]" % (cell.how, extra), "grey")
+    return "           " + text + C.c("   [%s%s]" % (cell.how, extra), "grey") + (
+        C.c("   decode %.1fs" % secs, "grey") if secs is not None else "")
 
 
 # ------------------------------------------------------------------------------------------ IQ files
@@ -551,6 +552,7 @@ def track(args):
 
                 # identify PCIs not decoded yet (first time at once, then every --retry-every cycles)
                 aligned = {}
+                t_dec = 0.0
                 want_rate = rate
                 # a PCI the search missed this time but heard in the last few cycles is tried too (with its
                 # last known frequency offset): the short search window misses weak cells that are still there
@@ -562,9 +564,12 @@ def track(args):
                         continue
                     C.status("  cycle %d: decoding PCI %d with srsRAN..." % (cycles, pci))
                     cell.last_try = cycles
+                    t_d = time.time()
                     r = L.decode_cell(signal_for(args, rate, x1, x2, pci, offset), rate,
                                       {"pci": pci, "pss_ratio": strength, "offset_hz": offset, "width": cell.width,
                                        "ports": cell.ports}, args, args.freq_mhz_now)
+                    t_d = time.time() - t_d
+                    t_dec += t_d
                     apply_result(cell, r)
                     if r.get("aligned") is not None:
                         aligned[pci] = r["aligned"]
@@ -572,7 +577,7 @@ def track(args):
                         cell.last = time.time()
                         heard[pci] = (cell, offset, None, cell.how)
                     C.clear_status()
-                    print(result_line(cell, ", try %d" % cell.tries if cell.tries > 1 else ""), flush=True)
+                    print(result_line(cell, ", try %d" % cell.tries if cell.tries > 1 else "", t_d), flush=True)
                     if cell.width:
                         want_rate = L.carrier_rate(cell.width)
 
@@ -602,8 +607,11 @@ def track(args):
                                                                parent, offset)
                             if aligned[parent] is None:
                                 continue
+                            t_d = time.time()
                             C.status("  cycle %d: trying PCI %d (sector of PCI %d's mast)..." % (cycles, sib, parent))
                             r = L.decode_cell(None, rate, {"pci": sib, "width": cells[parent].width, "ports": cells[parent].ports}, args, args.freq_mhz_now, aligned=aligned[parent])
+                            t_d = time.time() - t_d
+                            t_dec += t_d
                             if cell is None and not r["ident"]:
                                 continue
                             if cell is None:
@@ -624,7 +632,7 @@ def track(args):
                                     print("%s  %s" % (C.c(C.now_stamp(), "grey"), C.c(
                                         "NEW PCI %d (sector of PCI %d's mast)" % (sib, parent), "cyan+bold")),
                                           flush=True)
-                                    print(result_line(cell), flush=True)
+                                    print(result_line(cell, secs=t_d), flush=True)
                                     new_pcis.append(sib)
 
                 # save the raw IQ
@@ -658,8 +666,9 @@ def track(args):
                                                     "red" if peak >= 0.99 else "grey"),
                     "  ".join(parts) if parts else C.c("no LTE cell heard", "red"),
                     C.c("   IQ saved" if iq_file else "", "grey"),
-                    C.c("   (record %.1fs, %s %.1fs%s%s)" % (
-                        t_rec, "quick check" if quick else "search", t_search, ", full" if full else "",
+                    C.c("   (record %.1fs, %s %.1fs%s%s%s)" % (
+                        t_rec, "quick check" if quick else "search", t_search,
+                        ", decode %.1fs" % t_dec if t_dec else "", ", full" if full else "",
                         (", air covered %.0f%%" % (100 * L.RADIO[0].covered()))
                         if hasattr(L.RADIO[0], "covered") else ""), "grey")
                     ), flush=True)
