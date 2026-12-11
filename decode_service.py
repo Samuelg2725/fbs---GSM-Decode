@@ -267,6 +267,10 @@ class NrUnit(Unit):
             for p, c in car.cells.items():                     # decode the identities again and compare
                 before[p], c["ident"] = c.get("ident"), None
             heard = set(self.NT.full_visit(a, car))
+            missed = [p for p in car.cells if p not in heard]
+            if missed:                                         # sync heard but the MIB failed is still "there"
+                q = self.NT.quick_visit(a, car) or {}
+                heard |= {p for p in missed if q.get(p)}
             took = time.time() - t0
             out.update(how="full decode", took=took, record_s=None, check_s=None, decode_s=took)
             for p, c in car.cells.items():
@@ -423,6 +427,8 @@ class Service(object):
         self.nr_args = self._nr_args()
         self.logf = None
         self.errors = {}
+        self.fail_rounds = 0
+        self.radio_error = None
 
     # ---- set-up
     def _lte_args(self):
@@ -453,6 +459,15 @@ class Service(object):
         L.RADIO[0] = Q.StreamRadio(self.dual, buffer_s=max(2.6, self.settings["gsm_full_secs"] + 0.4))
         L.KEEP_RAW[0] = False
         L.SHOW_LEVELS[0] = False
+
+    def close_radio(self):
+        import lte_decode as L
+        if L.RADIO[0] is not None:
+            try:
+                L.RADIO[0].close()
+            except Exception:                                  # noqa: BLE001
+                pass
+            L.RADIO[0] = None
 
     # ---- the watch list
     def load_watch(self, force=False):
@@ -732,7 +747,7 @@ class Service(object):
         st = {"t": time.time(), "running": running, "pid": os.getpid(), "started": self.t0, "dual": self.dual,
               "settings": self.settings, "round_s": self.round_s, "visits": self.visit_n,
               "rows": [r.to_dict() for r in rows], "units": units, "alerts": self.alerts[-100:],
-              "errors": self.errors, "blade": C.blade_serial()}
+              "errors": self.errors, "blade": C.blade_serial(), "radio_error": self.radio_error}
         try:
             write_json(self.status_path, st)
         except OSError:
@@ -758,26 +773,36 @@ class Service(object):
                     continue
                 idle_said = False
                 t_round = time.time()
+                ok_any = False
                 for u in units:
                     if self.load_watch():
                         break                                    # the list changed: start the round again
-                    self.run_visit(u)
+                    ok_any = self.run_visit(u) or ok_any
                     self.write_status()
                     if max_visits is not None and self.visit_n >= max_visits:
                         break
                 self.round_s = time.time() - t_round
+                if ok_any:
+                    self.fail_rounds, self.radio_error = 0, None
+                else:
+                    # a whole round with no samples: the blade is missing, busy or unplugged - say so, restart the
+                    # radio and back off (2, 4 ... 30 s) so a blade plugged in later is picked up
+                    self.fail_rounds += 1
+                    self.radio_error = "the blade gave no samples (%s)" % (
+                        next(iter(self.errors.values()), "no detail") if self.errors else "no detail")
+                    wait = min(30, 2 ** min(self.fail_rounds, 5))
+                    C.warn("%s - trying again in %d s" % (self.radio_error, wait))
+                    self.write_status()
+                    self.close_radio()
+                    time.sleep(wait)
+                    self.open_radio()
         except KeyboardInterrupt:
             C.clear_status()
             print("")
         finally:
             C.ignore_ctrl_c()
             self.write_status(running=False)
-            import lte_decode as L
-            if L.RADIO[0] is not None:
-                try:
-                    L.RADIO[0].close()
-                except Exception:                              # noqa: BLE001
-                    pass
+            self.close_radio()
             if self.logf:
                 self.logf.close()
         self.summary()

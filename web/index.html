@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FBS rig</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='none' stroke='%2337b3ff' stroke-width='2'/%3E%3Cpath d='M8 8 L12 3' stroke='%2337b3ff' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div id="app">
+  <aside id="side">
+    <div class="brand"><span class="logo">&#9678;</span><span class="bname">FBS rig</span></div>
+    <nav id="nav"></nav>
+    <div class="side-foot">
+      <button id="side-toggle" class="ghost" title="Collapse the menu">&#8676;</button>
+    </div>
+  </aside>
+  <div id="main">
+    <header id="top">
+      <button id="menu-btn" class="ghost" title="Menu">&#9776;</button>
+      <h1 id="page-title">Overview</h1>
+      <div id="pills"></div>
+      <div class="top-right"><span id="host"></span> <span id="clock"></span> <span id="conn" class="dot"></span></div>
+    </header>
+    <section id="page"></section>
+  </div>
+</div>
+<div id="toasts"></div>
+<div id="modal" class="modal hidden"><div class="modal-box"><div class="modal-head"><b id="modal-title"></b><button class="ghost" id="modal-close">&#10005;</button></div><div id="modal-body"></div></div></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

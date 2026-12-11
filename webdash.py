@@ -43,7 +43,27 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import common as C                                      # noqa: E402
 import dashboard as DB                                  # noqa: E402  (reuse the file readers)
+import webapi as W                                      # noqa: E402  (the new page's API sections)
 
+
+
+class _ThisModule(object):
+    """webapi reads this module's live globals through this (webdash runs as __main__ or under another name)."""
+
+    def __getattr__(self, k):
+        try:
+            return globals()[k]
+        except KeyError:
+            raise AttributeError(k)
+
+
+W.WD = _ThisModule()
+WEB = os.path.join(HERE, "web")
+STATIC_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+                ".js": "application/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
+                ".ico": "image/x-icon", ".json": "application/json"}
+
+FIELD_DIR = None
 CLK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 
 
@@ -476,6 +496,9 @@ class Supervisor(object):
                     or 5), "--timing", "--save-iq", "lock"] + (
                     ["--bw-rb", str(opts["bw"])] if (opts or {}).get("bw") else []) + [
                     "--cal-file", self.cal_path()], None
+        cmd, err = W.spec_extra(self, name)
+        if cmd is not None or err is not None:
+            return cmd, err
         cmd, err = build_cmd(self, name, targets, opts)
         return cmd, err
 
@@ -487,9 +510,14 @@ class Supervisor(object):
             return err
         if cmd is None:
             return "unknown tool %s" % name
+        if name == "df":
+            cmd = cmd + W.df_gain_args(self, cmd)
         with self.lock:
             if self.running(name):
                 return "%s already running" % name
+            busy = W.blade_conflict(self, name)
+            if busy:
+                return "the blade is in use by %s - stop it first (or give each blade a role in Settings)" % busy
             logpath = os.path.join(self.logdir, "%s.log" % name)
             logf = open(logpath, "ab", buffering=0)
             logf.write(("\n=== %s  start: %s ===\n" % (C.utc_iso(), " ".join(cmd))).encode())
@@ -499,6 +527,9 @@ class Supervisor(object):
             # result tables stayed empty. Pin them to the same place.
             env = dict(os.environ, LD_LIBRARY_PATH=os.environ.get("LD_LIBRARY_PATH", "/usr/local/lib"),
                        HOME=C.user_home(), STATUS_LINES="1", PYTHONUNBUFFERED="1")  # flush lines for a live terminal
+            env.pop("FBS_BLADE", None)
+            if W.uses_blade(name) and W.blade_for(name):
+                env["FBS_BLADE"] = W.blade_for(name)                  # the blade picked for this role (Settings)
             try:
                 proc = subprocess.Popen(cmd, cwd=HERE, stdout=logf, stderr=subprocess.STDOUT, env=env,
                                         start_new_session=True)
@@ -551,7 +582,7 @@ class Supervisor(object):
 
     def status(self):
         out = {}
-        for name in [t["k"] for t in TOOLS] + ["df"]:
+        for name in [t["k"] for t in TOOLS] + ["df"] + W.extra_jobs():
             info = self.procs.get(name)
             if info and info["proc"].poll() is None:
                 out[name] = {"running": True, "uptime": round(time.time() - info["started"]),
@@ -706,7 +737,7 @@ class Supervisor(object):
     def clear_log(self, name=None):
         """Truncate one tool's output log (or all of them) so the live-output pane starts fresh. A running tool
         keeps writing to the same file, so new lines appear again straight away."""
-        names = [name] if name else ([t["k"] for t in TOOLS] + ["df"])
+        names = [name] if name else ([t["k"] for t in TOOLS] + ["df"] + W.extra_jobs())
         for n in names:
             p = os.path.join(self.logdir, "%s.log" % n)
             try:
@@ -824,32 +855,11 @@ def _spacing_check(t, spacing):
         t["spacing_ok"] = spacing <= half * 1.02
 
 
-def build_state(sup):
+def df_state(sup, tgt=None):
+    """What DF is pointed at, its latest bearing, bursts, stream figures and calibration."""
     field = sup.field
-    tgt = DB.read_target(sup.df_target_path())
-    jobs = sup.status()
-    # which running jobs hold the BladeRF (the SDR scans, Direction find, compare/sync) - used both to decide
-    # whether we can safely read the blade's temperature and to total the host CPU they are costing.
-    blade_keys = [t["k"] for t in TOOLS if t.get("sdr")] + ["df"]
-    blade_busy = any(jobs.get(k, {}).get("running") for k in blade_keys)
-    sdr_cpu = sum(jobs[k]["cpu"] for k in blade_keys if jobs.get(k, {}).get("cpu") is not None)
-    cores = os.cpu_count() or 1
-    wp = cpu_percent()                                  # whole-PC 0-100 (matches top's %Cpu(s) header)
-    sys_stats = {"cpu": wp, "cores": cores,
-                 # top-style total: busy summed across every core, so it can read up to cores*100 like top's
-                 # per-process %CPU (a scan pinning ~3 cores shows ~300%).
-                 "cpu_total": round(wp * cores) if wp is not None else None,
-                 "load": round(os.getloadavg()[0], 2) if hasattr(os, "getloadavg") else None,
-                 "temp": cpu_temp(), "blade_busy": blade_busy,
-                 "sdr_cpu": round(sdr_cpu, 1) if blade_busy else None}
-    total, used = mem_mb()
-    sys_stats["mem_total"], sys_stats["mem_used"] = total, used
-    try:
-        du = shutil.disk_usage(field)
-        sys_stats["disk_free_gb"] = round(du.free / 1e9, 1)
-        sys_stats["disk_pct"] = round(100.0 * du.used / du.total)
-    except OSError:
-        pass
+    if tgt is None:
+        tgt = DB.read_target(sup.df_target_path())
     df = None
     if sup.df_mode == "wifi" and sup.wifi_target:
         w = dict(sup.wifi_target, wifi=True)
@@ -877,6 +887,36 @@ def build_state(sup):
     if df is not None:
         ck, _bk = sup.cal_key()
         df["cal"] = dict(sup.cal_table().get(ck) or {}, key=ck) if ck else None
+    return df
+
+
+def build_state(sup):
+    field = sup.field
+    tgt = DB.read_target(sup.df_target_path())
+    jobs = sup.status()
+    # which running jobs hold the BladeRF (the SDR scans, Direction find, compare/sync) - used both to decide
+    # whether we can safely read the blade's temperature and to total the host CPU they are costing.
+    blade_keys = [t["k"] for t in TOOLS if t.get("sdr")] + ["df"]
+    blade_busy = any(jobs.get(k, {}).get("running") for k in blade_keys)
+    sdr_cpu = sum(jobs[k]["cpu"] for k in blade_keys if jobs.get(k, {}).get("cpu") is not None)
+    cores = os.cpu_count() or 1
+    wp = cpu_percent()                                  # whole-PC 0-100 (matches top's %Cpu(s) header)
+    sys_stats = {"cpu": wp, "cores": cores,
+                 # top-style total: busy summed across every core, so it can read up to cores*100 like top's
+                 # per-process %CPU (a scan pinning ~3 cores shows ~300%).
+                 "cpu_total": round(wp * cores) if wp is not None else None,
+                 "load": round(os.getloadavg()[0], 2) if hasattr(os, "getloadavg") else None,
+                 "temp": cpu_temp(), "blade_busy": blade_busy,
+                 "sdr_cpu": round(sdr_cpu, 1) if blade_busy else None}
+    total, used = mem_mb()
+    sys_stats["mem_total"], sys_stats["mem_used"] = total, used
+    try:
+        du = shutil.disk_usage(field)
+        sys_stats["disk_free_gb"] = round(du.free / 1e9, 1)
+        sys_stats["disk_pct"] = round(100.0 * du.used / du.total)
+    except OSError:
+        pass
+    df = df_state(sup, tgt)
     logs = {}
     for n in ["df"] + [t["k"] for t in TOOLS]:
         p = os.path.join(sup.logdir, "%s.log" % n)
@@ -2743,8 +2783,22 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self):
-        if self.path == "/" or self.path.startswith("/index"):
+        from urllib.parse import urlparse, parse_qs
+        u = urlparse(self.path)
+        if u.path in ("/", "/index.html"):
+            return self._static("index.html")
+        if u.path.startswith("/static/"):
+            return self._static(u.path[len("/static/"):])
+        if u.path in ("/classic", "/classic/"):
             return self._send(200, PAGE, "text/html; charset=utf-8")
+        if u.path == "/api/v2/live":
+            return self._send(200, json.dumps(W.live(self.sup), default=str))
+        if u.path.startswith("/api/v2/part/"):
+            return self._send(200, json.dumps(W.part(self.sup, u.path[len("/api/v2/part/"):], parse_qs(u.query)),
+                                              default=str))
+        if u.path == "/api/v2/file":
+            q = parse_qs(u.query)
+            return self._serve_file(W.file_path((q.get("kind") or [""])[0], (q.get("name") or [""])[0]))
         if self.path.startswith("/api/state"):
             return self._send(200, json.dumps(build_state(self.sup)))
         if self.path.startswith("/api/pcap?"):
@@ -2766,6 +2820,40 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         self._send(404, "{}")
+
+    def _static(self, rel):
+        """The new page's own files from web/ (no CDN - the rig is offline in the field)."""
+        p = os.path.abspath(os.path.join(WEB, rel))
+        if not p.startswith(os.path.abspath(WEB) + os.sep) or not os.path.isfile(p):
+            return self._send(404, "not found", "text/plain")
+        with open(p, "rb") as fh:
+            data = fh.read()
+        self.send_response(200)
+        self.send_header("Content-Type", STATIC_TYPES.get(os.path.splitext(p)[1], "application/octet-stream"))
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _serve_file(self, path):
+        if not path:
+            return self._send(404, "{}")
+        try:
+            size = os.path.getsize(path)
+            fh = open(path, "rb")
+        except OSError:
+            return self._send(404, "{}")
+        with fh:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", 'attachment; filename="%s"' % os.path.basename(path))
+            self.send_header("Content-Length", str(size))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                shutil.copyfileobj(fh, self.wfile, 65536)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
 
     def _serve_record_zip(self):
         """Download a whole capture session as one zip (stats.csv, results.jsonl, session.json, its pcaps and raw IQ)."""
@@ -2825,6 +2913,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         b = self._body()
+        if self.path.startswith("/api/v2/"):
+            try:
+                out = W.post(self.sup, self.path[len("/api/v2/"):], b)
+            except Exception as e:                           # noqa: BLE001 - say what went wrong on the page
+                out = {"msg": "error: %s" % e}
+            return self._send(200, json.dumps(out, default=str))
         if self.path == "/api/control":
             if b.get("spacing"):
                 self.sup.spacing = float(b["spacing"])
@@ -2908,8 +3002,12 @@ def main():
     args = ap.parse_args()
     field = os.path.expanduser(args.field) if args.field else C.field_dir()
     os.makedirs(field, exist_ok=True)
+    global FIELD_DIR
+    FIELD_DIR = field
     sup = Supervisor(field, args.spacing)
     Handler.sup = sup
+    W.MON.start()
+    W.start_auto_thread(sup)
     srv = ThreadingHTTPServer((args.bind, args.port), Handler)
     ips = []
     try:
@@ -2917,7 +3015,7 @@ def main():
         ips = [socket.gethostbyname(socket.gethostname())]
     except OSError:
         pass
-    C.info("field dashboard on http://%s:%d  (open it on the Mac; e.g. http://%s:%d)"
+    C.info("field dashboard on http://%s:%d  (open it on the Mac; e.g. http://%s:%d - the old page is at /classic)"
            % (args.bind, args.port, ips[0] if ips else "<mini-pc-ip>", args.port))
     C.info("reading %s   -   Ctrl-C to stop (also stops any tools it started)" % field)
     try:
