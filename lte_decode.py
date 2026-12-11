@@ -188,7 +188,8 @@ def _cli_raw(freq_hz, rate, secs, gain, dual, gain2=None):
             os.remove(SC16)
     except OSError:
         pass                                             # someone else's stale file - our name is unique, ignore it
-    cmd = ["bladeRF-cli", "-e", "set agc off" if dual else "set agc rx off",
+    cmd = ["bladeRF-cli"] + (["-d", C.blade_devstr()] if C.blade_devstr() else []) + [
+           "-e", "set agc off" if dual else "set agc rx off",
            "-e", "set frequency rx %d" % int(freq_hz),
            "-e", "set samplerate rx %d" % int(rate),
            "-e", "set bandwidth rx %d" % int(min(rate * 0.9, 56e6))]
@@ -247,7 +248,8 @@ class LibRadio(object):
         lib.bladerf_sync_rx.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p,
                                         ctypes.c_uint]
         self.dev = ctypes.c_void_p()
-        self._ok(lib.bladerf_open(ctypes.byref(self.dev), None), "open")
+        dev = C.blade_devstr()                                # FBS_BLADE: this tool's blade (several plugged in)
+        self._ok(lib.bladerf_open(ctypes.byref(self.dev), dev.encode() if dev else None), "open")
         self.chans = [0, 2] if dual else [0]                  # BLADERF_CHANNEL_RX(0), BLADERF_CHANNEL_RX(1)
         self.rate = self.freq = None
 

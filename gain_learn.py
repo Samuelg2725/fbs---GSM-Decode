@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Starting gain for the BladeRF from what the modems already measured - so a decode or DF on a cell the modem
+has reported starts at (nearly) the right gain instead of hunting for it over the first few recordings.
+
+Two things are kept in ~/field:
+
+  gain_book.json   the last GOOD gain per cell and per carrier (the blade's level was in range, nothing
+                   clipped). The quickest answer: the same cell from the same spot wants the same gain.
+  gain_pairs.csv   one row each time the blade settles on a good gain for a cell the modem also reports:
+                   utc, tech, band, chan, id, modem_dbm, gain, level_dbfs, peak
+                   From these, per band, the blade's level at 0 dB gain sits a steady amount above or below the
+                   modem's power ("offset"). The modem's antenna is not the blade's and other carriers in the
+                   blade's bandwidth add power, so the offset is learned per band from real pairs (median, so a
+                   few odd readings do not matter), not assumed.
+
+suggest() answers in this order: this cell's last good gain -> this carrier's -> the band model with the
+modem's current power (needs >= MIN_PAIRS pairs in that band) -> None (the caller's own default/auto gain).
+The automatic gain in the tools still fine-tunes from there.
+"""
+import csv
+import json
+import os
+import statistics
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import common as C                                   # noqa: E402
+
+TARGET_LEVEL = -22.0          # dBFS mean level the decoders like (OFDM peaks ~11 dB above: about half full scale)
+MIN_PAIRS = 3
+BOOK_MAX_AGE_S = 7 * 86400
+GAIN_MIN, GAIN_MAX = 0.0, 60.0
+_LOCK = threading.Lock()
+
+
+def field():
+    return C.field_dir()
+
+
+def book_path():
+    return os.path.join(field(), "gain_book.json")
+
+
+def pairs_path():
+    return os.path.join(field(), "gain_pairs.csv")
+
+
+def band_of(tech, chan):
+    """'LTE B20', 'NR n78', 'GSM 900' ... - the learning is per band."""
+    tech = (tech or "").upper()
+    try:
+        chan = int(chan)
+    except (TypeError, ValueError):
+        return "%s ?" % tech
+    if tech == "LTE":
+        try:
+            __import__("lte_decode")                  # puts the resolver on the path
+            from cellular_resolver import lte_carrier
+            return "LTE B%s" % lte_carrier(chan).band
+        except Exception:                             # noqa: BLE001
+            for lo, hi, b in ((0, 599, 1), (1200, 1949, 3), (2750, 3449, 7), (3450, 3799, 8), (6150, 6449, 20),
+                              (9210, 9659, 28), (37750, 38249, 38), (38650, 39649, 40)):
+                if lo <= chan <= hi:
+                    return "LTE B%d" % b
+            return "LTE ?"
+    if tech == "NR":
+        try:
+            import df_blade as D
+            import nr_decode as N
+            return "NR %s" % (N.band_of(D.nr_arfcn_to_mhz(chan)) or "?")
+        except Exception:                             # noqa: BLE001
+            return "NR ?"
+    if tech == "GSM":
+        return "GSM 1800" if 512 <= chan <= 885 else "GSM 900"
+    return "%s ?" % tech
+
+
+def _load_book():
+    try:
+        with open(book_path()) as fh:
+            b = json.load(fh)
+            return b if isinstance(b, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_book(b):
+    p = book_path()
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(b, fh, indent=1, sort_keys=True)
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def cell_key(tech, chan, cid=None):
+    return "%s:%s" % ((tech or "").upper(), chan) + ("" if cid in (None, "") else ":%s" % cid)
+
+
+def good(peak, level):
+    """A reading worth learning from: nothing clipped and the signal well clear of the floor."""
+    return peak is not None and 0.08 <= peak < 0.95 and level is not None and level > -60
+
+
+def remember(tech, chan, cid, gain, level, peak, gain2=None):
+    """Store this cell's (and its carrier's) good gain."""
+    if gain is None or not good(peak, level):
+        return False
+    with _LOCK:
+        b = _load_book()
+        rec = {"gain": float(gain), "level": round(float(level), 1), "t": int(time.time())}
+        if gain2 is not None:
+            rec["gain2"] = float(gain2)
+        b[cell_key(tech, chan, cid)] = rec
+        b[cell_key(tech, chan)] = rec
+        _save_book(b)
+    return True
+
+
+def record_pair(tech, chan, cid, modem_dbm, gain, level, peak):
+    """One (modem power, blade gain, blade level) pair for the band model."""
+    if modem_dbm in (None, "") or gain is None or not good(peak, level):
+        return False
+    try:
+        modem_dbm = float(modem_dbm)
+    except (TypeError, ValueError):
+        return False
+    p = pairs_path()
+    with _LOCK:
+        try:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            new = not os.path.exists(p)
+            with open(p, "a") as fh:
+                if new:
+                    fh.write("utc,tech,band,chan,id,modem_dbm,gain,level_dbfs,peak\n")
+                fh.write("%s,%s,%s,%s,%s,%.1f,%.1f,%.1f,%.3f\n" % (
+                    C.utc_iso(), (tech or "").upper(), band_of(tech, chan), chan, "" if cid is None else cid,
+                    modem_dbm, float(gain), float(level), float(peak)))
+        except OSError:
+            return False
+    return True
+
+
+def model(max_rows=4000):
+    """Per band: {"offset": median(level - gain - modem_dbm), "n": pairs, "spread": IQR/2, "last": utc}."""
+    rows = {}
+    p = pairs_path()
+    try:
+        with open(p) as fh:
+            all_rows = list(csv.DictReader(fh))[-max_rows:]
+    except OSError:
+        return {}
+    for r in all_rows:
+        try:
+            off = float(r["level_dbfs"]) - float(r["gain"]) - float(r["modem_dbm"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        rows.setdefault(r.get("band") or "?", []).append((off, r.get("utc", "")))
+    out = {}
+    for band, v in rows.items():
+        offs = sorted(o for o, _ in v[-200:])
+        q = statistics.quantiles(offs, n=4) if len(offs) >= 4 else [offs[0], offs[len(offs) // 2], offs[-1]]
+        out[band] = {"offset": round(statistics.median(offs), 1), "n": len(v), "spread": round((q[-1] - q[0]) / 2, 1),
+                     "last": v[-1][1]}
+    return out
+
+
+def suggest(tech, chan, cid=None, modem_dbm=None, target_level=TARGET_LEVEL, _model=None):
+    """-> (gain, how) or (None, None). how: 'this cell', 'this carrier', 'modem power (band ...)'."""
+    b = _load_book()
+    now = time.time()
+    for k, how in ((cell_key(tech, chan, cid), "this cell's last good gain"),
+                   (cell_key(tech, chan), "this carrier's last good gain")):
+        if cid is None and k != cell_key(tech, chan):
+            continue
+        r = b.get(k)
+        if r and now - r.get("t", 0) < BOOK_MAX_AGE_S:
+            return float(r["gain"]), how
+    if modem_dbm not in (None, ""):
+        try:
+            modem_dbm = float(modem_dbm)
+        except (TypeError, ValueError):
+            modem_dbm = None
+    if modem_dbm is not None:
+        m = (_model if _model is not None else model()).get(band_of(tech, chan))
+        if m and m["n"] >= MIN_PAIRS:
+            g = target_level - (modem_dbm + m["offset"])
+            g = max(GAIN_MIN, min(GAIN_MAX, round(g)))
+            return float(g), "modem power %.0f dBm (%s, %d pairs)" % (modem_dbm, band_of(tech, chan), m["n"])
+    return None, None
+
+
+def summary():
+    """For the dashboard's Settings page: the band model and how many cells are remembered."""
+    b = _load_book()
+    return {"bands": model(), "cells": sum(1 for k in b if k.count(":") >= 2), "carriers": sum(1 for k in b if k.count(":") == 1),
+            "target_level": TARGET_LEVEL, "min_pairs": MIN_PAIRS}
+
+
+def clear():
+    for p in (book_path(), pairs_path()):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    return "gain memory and modem-power pairs cleared"
+
+
+if __name__ == "__main__":
+    print(json.dumps(summary(), indent=1))

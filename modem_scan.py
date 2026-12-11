@@ -180,11 +180,14 @@ def _probe_ports(imei=None):
     on the USB (a second CALYX, the Quectel 5G one) only an ALA440 is taken - the Quectel answers AT too but has
     no AT^NETSCAN. imei (or its last digits, or env FBS_MODEM_IMEI) picks one CALYX when there are two."""
     imei = imei or os.environ.get("FBS_MODEM_IMEI") or None
+    usb = os.environ.get("FBS_MODEM_USB") or None    # one physical CALYX by its USB position (e.g. 3-4), from --usb
     ports = sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*"),
                    key=lambda p: (len(p), p))         # ttyUSB2 before ttyUSB10
     for p in ports:
         if usb_vendor(p) == "2c7c":
             continue                                 # the Quectel 5G modem: never touch it (the 5G scan owns it)
+        if usb and usb_device(p) != usb:
+            continue                                 # another CALYX: this scan is bound to the one at `usb`
         if not claim(p):
             continue                                 # another scan is using this modem: leave it alone
         found = False
@@ -492,6 +495,8 @@ def main():
     ap.add_argument("--port", help="modem AT port (default: find it, usually /dev/ttyUSB2)")
     ap.add_argument("--rat", choices=sorted(RAT), default="lte", help="what to scan (default lte)")
     ap.add_argument("--imei", help="use the CALYX with this IMEI (or its last digits) when two are plugged in")
+    ap.add_argument("--usb", help="use the CALYX plugged in at this USB position (e.g. 3-4; the dashboard's Modems page "
+                    "lists them) when two are plugged in")
     ap.add_argument("--earfcn", type=int, nargs="+",
                     help="only these LTE carriers (the modem scans their band; other carriers are left out)")
     ap.add_argument("--band", type=int, nargs="+", help="only these bands (LTE e.g. 20 3 1 8 7; GSM 1=900 2=1800)")
@@ -524,6 +529,8 @@ def main():
     if args.no_color:
         C.set_colour(False)
     os.makedirs(os.path.dirname(RAW), exist_ok=True)
+    if args.usb:
+        os.environ["FBS_MODEM_USB"] = args.usb
     port = find_port(args.port, args.imei)
     fd = open_port(port)
     C.info("modem on %s" % port)

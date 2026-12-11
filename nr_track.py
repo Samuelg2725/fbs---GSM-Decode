@@ -185,7 +185,7 @@ def track(args, cars):
     return 0
 
 
-def main():
+def build_parser():
     ap = argparse.ArgumentParser(description="Track 5G cells on one or more SSB frequencies.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     what = ap.add_mutually_exclusive_group(required=True)
@@ -207,6 +207,11 @@ def main():
     ap.add_argument("--debug", action="store_true", help=argparse.SUPPRESS)
     pcap_out.add_args(ap)
     ap.add_argument("--no-color", action="store_true", help="plain text output")
+    return ap
+
+
+def main():
+    ap = build_parser()
     args = ap.parse_args()
     if args.no_color:
         C.set_colour(False)

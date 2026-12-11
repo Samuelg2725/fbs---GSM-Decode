@@ -30,7 +30,7 @@ import pcap_out                        # noqa: E402
 from gnuradio import blocks, gr, gsm   # noqa: E402
 
 SAMPLE_RATE = 2e6
-SOAPY_DEV = "driver=bladerf"
+SOAPY_DEV = "driver=bladerf" + (",serial=%s" % C.blade_serial() if C.blade_serial() else "")
 if os.environ.get("SDR", "").strip().lower() in ("lime", "limesdr"):     # SDR=lime: LimeSDR instead of BladeRF
     import sdr_lime
     SOAPY_DEV = sdr_lime.device_args()

@@ -167,7 +167,7 @@ def cell_line(cell, gap=None):
 
 
 # ----------------------------------------------------------------------------------------- receiver
-SDR_ARGS = "bladerf=0"
+SDR_ARGS = "bladerf=%s" % (C.blade_serial() or "0")      # FBS_BLADE: this tool's blade by serial
 if os.environ.get("SDR", "").strip().lower() in ("lime", "limesdr"):     # SDR=lime: LimeSDR instead of BladeRF
     import sdr_lime
     SDR_ARGS = sdr_lime.osmosdr_args()
@@ -178,7 +178,7 @@ class Receiver(gr.top_block):
     def __init__(self, freq, gain=20.0, agc=False, bandwidth=None):
         gr.top_block.__init__(self, "gsm_receiver")
         self.src = osmosdr.source(args=SDR_ARGS)
-        if SDR_ARGS != "bladerf=0":               # LimeSDR: RX1_L below 2 GHz, RX1_H above
+        if not SDR_ARGS.startswith("bladerf="):   # LimeSDR: RX1_L below 2 GHz, RX1_H above
             import sdr_lime
             self.src.set_antenna(sdr_lime.antenna_for(freq), 0)
         self.src.set_sample_rate(SAMPLE_RATE)
@@ -259,6 +259,58 @@ class Radio(object):
             self._old = None
         import gc
         gc.collect()
+
+
+def decode_samples(x, fs, freq, arfcn):
+    """The same gr-gsm decoder chain as Receiver, fed from samples that were already recorded (by
+    decode_service.py, which shares one blade between 2G, 4G and 5G cells) instead of from the radio.
+    x: complex baseband with the carrier at 0 Hz, fs: its sample rate, freq: the carrier (Hz).
+    -> {"synced": bool, "messages": n, "cell": si3_cell dict or None}."""
+    import numpy as np
+    folder = "/dev/shm" if os.path.isdir("/dev/shm") else None
+    fd, path = tempfile.mkstemp(suffix=".cfile", dir=folder)
+    os.close(fd)
+    try:
+        np.asarray(x, dtype=np.complex64).tofile(path)
+        with C.quiet():
+            tb = gr.top_block("gsm_offline")
+            src = blocks.file_source(gr.sizeof_gr_complex, path, False)
+            gin = gsm.gsm_input(ppm=0, osr=4, fc=freq, samp_rate_in=fs)
+            rx = gsm.receiver(4, ([0]), ([]))
+            clock = gsm.clock_offset_control(freq, fs, osr=4)
+            demapper = gsm.gsm_bcch_ccch_demapper(0)
+            decoder = gsm.control_channels_decoder()
+            dbg = blocks.message_debug()
+            sync = blocks.message_debug()
+            tb.connect((src, 0), (gin, 0))
+            tb.connect((gin, 0), (rx, 0))
+            tb.msg_connect(clock, "ctrl", gin, "ctrl_in")
+            tb.msg_connect(rx, "C0", demapper, "bursts")
+            tb.msg_connect(rx, "measurements", clock, "measurements")
+            tb.msg_connect(demapper, "bursts", decoder, "bursts")
+            tb.msg_connect(decoder, "msgs", dbg, "store")
+            tb.msg_connect(rx, "C0", sync, "store")
+            tb.run()
+        n = dbg.num_messages()
+        cell = None
+        for i in range(n):
+            m = dbg.get_message(i)
+            raw = blob_of(m)
+            if PCAP[0] is not None:
+                PCAP[0].gsm(raw)
+            got = si3_cell(raw, arfcn, freq)
+            if got and cell is None:
+                cell = got
+        try:
+            synced = sync.num_messages() > 0
+        except Exception:
+            synced = n > 0
+        return {"synced": synced, "messages": n, "cell": cell}
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def downlink(arfcn):

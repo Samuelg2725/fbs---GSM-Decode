@@ -284,3 +284,39 @@ def be_nice():
 
 def rate_colour(pct):
     return "green" if pct >= 95 else ("yellow" if pct >= 70 else "red")
+
+
+# ------------------------------------------------------------------------------------- which BladeRF
+def blade_serial():
+    """The BladeRF this program should use, by serial number (env FBS_BLADE, set per tool by the dashboard when
+    several blades are plugged in: one for decoding, others for direction finding). None = the first one."""
+    s = (os.environ.get("FBS_BLADE") or "").strip()
+    return s or None
+
+
+def blade_devstr():
+    """libbladeRF device identifier for blade_serial() ("*:serial=..."), or None for the first blade."""
+    s = blade_serial()
+    return ("*:serial=%s" % s) if s else None
+
+
+def list_blades():
+    """Plugged-in BladeRFs from sysfs (no device is opened): [{"serial", "usb", "speed_mbps"}]."""
+    import glob
+    out = []
+    for d in sorted(glob.glob("/sys/bus/usb/devices/*")):
+        try:
+            if open(os.path.join(d, "idVendor")).read().strip().lower() != "2cf0":
+                continue
+        except OSError:
+            continue
+        def rd(name):
+            try:
+                return open(os.path.join(d, name)).read().strip()
+            except OSError:
+                return ""
+        sp = rd("speed")
+        out.append({"serial": rd("serial"), "usb": os.path.basename(d), "speed_mbps": int(sp) if sp.isdigit() else None,
+                    "product": rd("product")})
+    return out
+
