@@ -1489,6 +1489,16 @@ def post(sup, path, b):
     if path == "modems":                                     # all three at once: start / stop the split
         act = b.get("action")
         msgs = []
+        if act == "start" and b.get("default"):
+            # "Start all": back to the usual split (Calyx 1 = 2G, Calyx 2 = 4G, Quectel = 5G); a running modem
+            # on another role restarts on its default one
+            cur = settings()["modems"]
+            for slot in SLOTS:
+                want = DEFAULTS["modems"][slot]["role"]
+                if (cur.get(slot) or {}).get("role") != want:
+                    save_settings({"modems": {slot: {"role": want}}})
+                    if sup.running("m_" + slot):
+                        sup.stop("m_" + slot)
         for slot in SLOTS:
             name = "m_" + slot
             if act == "stop":

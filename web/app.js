@@ -461,6 +461,14 @@ function cellActions(r) {
     (r.watched ? `<button class="sm okb" data-a="unwatch" title="Stop decoding / watching this cell">Watching</button>` : `<button class="sm" data-a="decode" title="Add to the decode service's list">Decode</button>`) +
     `<button class="sm ghost" data-a="target" title="Make this cell a target">&#9873;</button>`;
 }
+// modem roles as on/off networks: a role key is the networks it scans ("2g", "2g3g", "5g4g"; "all" = 2G+3G+4G)
+const slotTechs = slot => slot === "quectel" ? ["5g", "4g"] : ["2g", "3g", "4g"];
+const roleTechs = role => role === "all" ? ["2g", "3g", "4g"] : (role.match(/\dg/g) || []);
+function techsRole(slot, on) {
+  const t = slotTechs(slot).filter(x => on.has(x));
+  return slot !== "quectel" && t.length === 3 ? "all" : t.join("");
+}
+function paintTechs(c) { const on = roleTechs(c._role || ""); $$("[data-tech]", c).forEach(b => b.classList.toggle("on", on.includes(b.dataset.tech))); }
 function cellAction(a, r) {
   if (a === "df") return v2("df_cell", {tech: r.tech, chan: r.chan, id: r.id, operator: r.operator, cell_id: r.cell_id});
   if (a === "decode") return v2("decode", {action: "add", tech: r.tech, chan: r.chan, id: r.id, modem_dbm: r.rsrp, label: r.operator || ""});
@@ -585,9 +593,9 @@ P.cells = {
 P.modems = {
   parts: ["modems"], every: 3000,
   mount(el) {
-    el.innerHTML = `<div class="row section"><button class="primary" id="m-start">Start all with their roles</button><button id="m-stop">Stop all</button><span class="spacer"></span><span class="hint" style="margin:0">Default split: Calyx 1 = 2G, Calyx 2 = 4G (also picks the DF cell for auto mode), Quectel = 5G. Change a role and a running modem restarts with it.</span></div>
+    el.innerHTML = `<div class="row section"><button class="primary" id="m-start" title="Calyx 1 = 2G, Calyx 2 = 4G, Quectel = 5G">Start all (2G &middot; 4G &middot; 5G)</button><button id="m-stop">Stop all</button><span class="spacer"></span><span class="hint" style="margin:0">Start all sets Calyx 1 = 2G, Calyx 2 = 4G (also picks the DF cell for auto mode), Quectel = 5G. Click networks on a modem to turn them on / off - it scans all the lit ones in turn and restarts with them.</span></div>
       <div id="m-pi"></div><div class="grid g3 section" id="m-slots"></div><div class="grid g2"><div id="m-res"></div><div id="m-log"></div></div><div id="m-dev"></div>`;
-    $("#m-start").onclick = () => v2("modems", {action: "start"});
+    $("#m-start").onclick = () => v2("modems", {action: "start", default: true});
     $("#m-stop").onclick = () => v2("modems", {action: "stop"});
     this.cards = {};
     this.logSlot = store.get("modem-log", "m_calyx1");
@@ -605,14 +613,23 @@ P.modems = {
       c = this.cards[s.slot] = document.createElement("div");
       c.className = "card slot";
       c.innerHTML = `<div class="head"><span class="dot" data-run></span><b>${esc(s.label)}</b><span class="muted" data-usb></span><span class="spacer"></span><button class="toggle" data-onoff title="On / off"></button></div>
-        <div class="row"><span class="muted">Role</span><div class="seg" data-roles>${s.roles.map(r => `<button data-role="${r[0]}">${esc(r[1])}</button>`).join("")}</div>
+        <div class="row"><span class="muted">Scans</span><div class="seg multi" data-roles>${slotTechs(s.slot).map(t => `<button data-tech="${t}" title="click to turn ${t.toUpperCase()} on / off">${t.toUpperCase()}</button>`).join("")}</div>
         ${s.slot === "quectel" ? `<label class="chk"><input type="checkbox" data-uk> UK bands only</label>` : `<span class="muted">USB</span><select data-bind></select>`}</div>
         <div class="kv"><span>Status</span><span data-st></span><span>CPU</span><span data-cpu class="mono"></span><span>Command</span><span data-cmd class="mono muted" style="word-break:break-all"></span></div>
         <div class="last" data-last></div><div class="row"><button class="sm ghost" data-showlog>show output &#8600;</button></div>`;
       c._nroles = (s.roles || []).length;
+      c._roleKeys = (s.roles || []).map(r => r[0]);
       $("#m-slots").appendChild(c);
       $("[data-onoff]", c).onclick = () => v2("modem", {slot: s.slot, action: c._run ? "stop" : "start"});
-      $$("[data-role]", c).forEach(b => b.onclick = () => v2("modem", {slot: s.slot, role: b.dataset.role}));
+      $$("[data-tech]", c).forEach(b => b.onclick = () => {
+        const on = new Set(roleTechs(c._role || ""));
+        if (on.has(b.dataset.tech)) on.delete(b.dataset.tech); else on.add(b.dataset.tech);
+        if (!on.size) return toast("leave at least one network on - use the switch to turn the modem off", true);
+        const role = techsRole(s.slot, on);
+        if (!c._roleKeys.includes(role)) return toast("that mix is not available on this modem", true);
+        c._role = role; paintTechs(c);
+        return v2("modem", {slot: s.slot, role});
+      });
       if ($("[data-uk]", c)) $("[data-uk]", c).onchange = e => v2("modem", {slot: s.slot, uk: e.target.checked});
       if ($("[data-bind]", c)) $("[data-bind]", c).onchange = e => v2("modem", {slot: s.slot, usb: e.target.value});
       $("[data-showlog]", c).onclick = () => { this.logSlot = "m_" + s.slot; store.set("modem-log", this.logSlot); this.log.setJob(this.logSlot, s.label + " output"); };
@@ -621,7 +638,7 @@ P.modems = {
     $("[data-run]", c).className = "dot " + (s.running ? "on" : s.error ? "warn" : "");
     $("[data-onoff]", c).classList.toggle("on", s.running);
     $("[data-usb]", c).textContent = (s.usb ? "USB " + s.usb : "") + (s.where ? " · on " + s.where : "");
-    $$("[data-role]", c).forEach(b => b.classList.toggle("on", b.dataset.role === s.role));
+    c._role = s.role; paintTechs(c);
     if ($("[data-uk]", c)) $("[data-uk]", c).checked = !!s.uk;
     const sel = $("[data-bind]", c);
     if (sel && document.activeElement !== sel) {
