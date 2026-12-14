@@ -145,7 +145,11 @@ def main():
         if sp and sp.isdigit() and int(sp) < 480:
             bad("%s at %s runs at %s Mbps (USB 1 speed) - bad cable / hub, try another cable or port"
                 % (d["kind"], d["usb"], sp))
-        if not d["ttys"]:
+        if not d["ttys"] and not glob.glob(os.path.join(d["path"], d["usb"] + ":*")):
+            bad("%s at %s is on the USB but the Pi cannot even set it up (no interfaces - kernel says \"can't set "
+                "config, error -71\"): a USB cable / socket / power fault. Move it to another socket and cable"
+                % (d["kind"], d["usb"]))
+        elif not d["ttys"]:
             bad("%s at %s has no serial ports - the driver is not bound%s" % (
                 d["kind"], d["usb"], " (needs: modprobe option + new_id 1d12 0101)" if d["vendor"] == "1d12" else ""))
             if FIX and d["vendor"] == "1d12":

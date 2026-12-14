@@ -311,6 +311,9 @@ def _usb_state(usb):
     if not os.path.exists(d):
         return "NOTHING on USB %s (unplugged, no power, or the modem is restarting)" % usb
     ttys = sorted({os.path.basename(t) for t in glob.glob(os.path.join(d, "*", "ttyUSB*"))}, key=lambda p: (len(p), p))
+    if not ttys and not glob.glob(os.path.join(d, usb + ":*")):
+        return ("the modem is on USB %s but the Pi cannot set it up (USB error) - move it to another socket / cable"
+                % usb)
     if not ttys:
         return "the modem is on USB %s but has no serial ports yet (still starting / driver)" % usb
     return "the modem is on USB %s (%s) but does not answer AT - if this lasts, unplug it for 10 s" % (
