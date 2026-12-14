@@ -1,0 +1,249 @@
+# FBS rig - handover notes (December 2026)
+
+Everything another assistant needs to carry on with this project. Read this first, then `README.md` (every
+tool and command) and `NOTES.md` (test findings). The 3-blade plan is in `docs/system_spec_3blade.md`.
+
+---
+
+## 1. What the rig is
+
+A **fake base station (FBS) detection and direction-finding rig**. It lists every 2G / 3G / 4G / 5G cell and
+Wi-Fi device around it, decodes each cell's identity itself with an SDR, compares that with what real modems
+report, and points a two-antenna direction finder at any one cell to get a bearing.
+
+It runs **offline in the field**: no internet, no CDN. Everything (web page, libraries) is local.
+
+### Hardware
+
+| Part | What it is | Where |
+|---|---|---|
+| Mini PC `revector-pc` | Ryzen 5 7430U, Ubuntu 26.04, Python 3.14, user `revector` | runs the dashboard and all SDR work |
+| BladeRF 2.0 micro x1 (in use) | SDR, 2 RX channels on one tuner (phase-coherent) | mini PC USB |
+| BladeRF 2.0 micro x2 (**just arrived, not set up yet**) | for the 3-blade plan (see section 9) | - |
+| Raspberry Pi 5 `fbs-pi` | "modem box", user `revector`, runs `pi_agent.py` as service `fbs-pi-agent` | network-linked to the mini PC |
+| 2x Calyx / Teltonika ALA440 | 2G/3G/4G modems, `AT^NETSCAN` cell scans, no SIM needed. USB ID 1d12:0101 (shows as 2ecc:3001 "WUKONG" while booting). **Both report the same serial**, so they are told apart by USB socket path (e.g. 3-1, 3-2) | Pi USB |
+| Quectel RG255C | 5G (and 4G) modem, USB ID 2c7c:0316 | Pi USB |
+
+Pi USB power: the Calyx modems failed to enumerate (dmesg `-71`) until `usb_max_current_enable=1` was added
+to `/boot/firmware/config.txt` on the official 27 W supply. If modems keep dropping, suspect power first
+(a powered USB hub is the next fix).
+
+### Access
+
+- Dashboard: `http://10.1.0.51:8000` from the Mac (the mini PC). The old page is at `/classic`.
+- Repo on the mini PC: `~/fbs-upload`. Results and logs: `~/field` (the real user's home, even under sudo).
+- GitHub: `samuelg2725/fbs---gsm-decode`, work branch **`claude/wifi-df-per-burst`**.
+- **Never ask for, repeat or store passwords.** (Passwords were pasted into an earlier chat; the user was told
+  to change the Pi password.)
+
+---
+
+## 2. How to update and run
+
+On the mini PC, after code is pushed:
+
+```bash
+cd ~/fbs-upload && git pull
+```
+
+The Pi has no git. The mini PC copies the code over and restarts the agent (asks for the Pi password):
+
+```bash
+sh update_pi.sh
+```
+
+Start the dashboard (Ctrl-C stops it and every tool it started):
+
+```bash
+sudo python3 webdash.py
+```
+
+If it says "Address already in use", an old copy is still running:
+
+```bash
+sudo fuser -k 8000/tcp
+```
+
+After a front-end change the browser needs a hard refresh: **Cmd + Shift + R**.
+
+Self-tests that need no radio:
+
+```bash
+sudo python3 umts_decode.py --selftest
+```
+
+```bash
+sudo python3 df_blade.py --selftest
+```
+
+---
+
+## 3. The dashboard (`webdash.py` + `webapi.py` + `web/`)
+
+`webdash.py` = server, tool registry (`TOOLS`), results tables (`RESULTS`), DF state, Supervisor (starts/stops
+tools as process groups, logs to `~/field/logs`). `webapi.py` = the new page's API (`/api/v2/...`): modems,
+cells, decode list, targets, settings, Pi link. `web/app.js`, `web/app.css`, `web/index.html` = the page
+(plain JS, no framework, no CDN).
+
+Pages:
+
+- **Overview** - counts, what is running, alerts.
+- **Cells** - one table of every cell the modems or the SDR hear (2G/3G/4G/5G filter buttons, "targets only",
+  "decoding only"). Each row has **DF**, **Decode** and a flag (make it a target). An SDR decode shows here
+  only while that cell (or its channel) is on the Decode list.
+- **Modems** - the three modem cards. Each Calyx has separate **2G / 3G / 4G** on-off buttons (any mix; several
+  are scanned one after the other each loop); the Quectel has **5G / 4G**. **Start all (2G · 4G · 5G)** resets
+  the usual split: Calyx 1 = 2G, Calyx 2 = 4G (also picks the DF cell in auto mode), Quectel = 5G. Each Calyx
+  card has a USB picker (auto, or a fixed socket like 3-1). Tables: 4G / 2G / 3G cells (Calyx), 5G/4G (Quectel).
+- **Targets** - cells you are hunting. Form (single row, or "add many at once" = repeated rows of the same
+  boxes), auto-decode / auto-DF per target, JSON import (e.g. from Kestral; a server can POST
+  `/api/v2/targets {"action":"replace","source":...}`).
+- **Decode** - the decode service (below): start/stop, settings, the list of cells being decoded, the channels
+  the blade hops, alerts, live output. Same form as Targets.
+- **DF** - compass needle, bearing, per-burst readings, zero/calibration, DF a cell form.
+- **Tools / scans** - every SDR scan tool with a target box and options (LTE 4G, GSM 2G, **UMTS 3G**, 5G NR,
+  Wi-Fi, track tools, compare/sync tools). Results tables per tool.
+- **Wi-Fi**, **System** (CPU, temperature, power, processes), **Files / logs**, **Settings** (region UK or
+  not, blade roles by serial, decode/DF/auto settings, Pi link).
+
+Form fields everywhere: Kind (any / 4G / 5G / 3G / 2G), Channel, **PCI / BSIC / PSC** (blank = every cell on
+the channel), Cell ID, TAC / LAC, Operator, Label. Cell ID / TAC / operator are what you *expect*: a decode
+that differs raises an alert. A cell nobody hears yet is saved as a target and acted on when a modem hears it.
+
+---
+
+## 4. Modem box (Pi) - `pi_agent.py`, `update_pi.sh`, `setup_pi.sh`
+
+The Pi runs the three modem scans and serves `/agent/status`, `/agent/modem`, `/agent/modems` on port 8010.
+The mini PC syncs from it every couple of seconds (`webapi.py` "pi" settings) and forwards modem actions.
+The Pi uses the same `webapi.py` code, so **both must be updated** after a change (`update_pi.sh`).
+
+- `modem_scan.py` - Calyx `AT^NETSCAN` scans. `--rat gsm|umts|lte|all`, and several at once
+  (`--rat gsm umts`). `--usb 3-1` binds to one socket. `--pick` hands the strongest 4G cell to DF auto mode.
+  A port lock (`/tmp/fbs_modem_<usb>.lock`) stops two scans sharing a modem.
+  **Fixed this session:** a port that hung up mid-scan (modem reset / USB drop) used to spin at 100% CPU with
+  the scan timer climbing forever; now it prints "the modem's port closed - waiting for the modem to come
+  back", waits up to 60 s, else exits and the watchdog restarts it after 20 s.
+- `quectel_scan.py` - Quectel 5G/4G scans (`--rat nr|lte|both`, `--uk`).
+- Results: `~/field/modem_cells.csv` (`utc,rat,freq,pci_or_bsic,plmn,tac_or_lac,cell_id,enb,sector,level_dbm,rsrq,barred`),
+  `~/field/modem5g_cells.csv`.
+- Watchdog (`webapi.watchdog_tick`): a wanted modem job that died restarts after 20 s, max 6 times in 30 min.
+
+---
+
+## 5. SDR decoders (one BladeRF)
+
+| Tech | Tool | Gives | CSV |
+|---|---|---|---|
+| 2G GSM | `gsm_arfcn_fast.py` (`--band 900/1800/all`, `--arfcn`) | BSIC, operator, LAC, Cell ID | `gsm_cells.csv` |
+| 3G UMTS | `umts_decode.py` (`--bands I VIII`, `--uarfcn`, `--loop`) | PSC, operator, LAC, RAC, Cell ID (RNC + C-ID), Ec/Io | `umts_cells.csv` |
+| 4G LTE | `lte_decode.py` (`--uk`, `--earfcn`, `--dual`) | PCI, operator, Cell ID, eNB/sector, TAC, bandwidth | `lte_cells.csv` |
+| 5G NR | `nr_decode.py` (`--bands n78 ...`) | PCI, beams, MIB, SIB1 (NCI, TAC) for standalone cells | `nr_cells.csv` |
+| Wi-Fi | `wifi_decode.py`, `wifi_watch.py` | APs / devices, MACs | `wifi_aps.csv` |
+
+LTE decoding uses a patched srsRAN (`pdsch_ue`, SIB1 soft combining, `sib1_regen`) built by `setup_ubuntu.sh`;
+5G uses a srsRAN-based `nr_decode` helper. Track tools (`lte_track.py`, `nr_track.py`, GSM track) stay on chosen
+channels: quick "still there" check each cycle, full decode every N cycles.
+
+### 3G (added this session) - `umts_phy.py`, `umts_rrc.py`, `umts_decode.py`, `third_party/pycrate`
+
+- Records each band at 30.72 Msps, finds 5 MHz carriers, P-SCH search (robust z-score), brute-force primary
+  scrambling code search on the CPICH (PSC 0-511), CFO + timing tracking, BCH (P-CCPCH, conv K=9 Viterbi +
+  CRC16), RRC MIB / SIB1 / SIB3 decoded with a **bundled slim pycrate** (LGPL, `third_party/pycrate`, no install
+  needed). Verified against OpenBTS-UMTS code (scrambling codes, PSC, BCH interleaving).
+- Self-test: 3 synthetic cells (2 on one carrier, CFO, clock error, 2-path channel) all decode with full identity.
+  Decodes down to about -9 dB wideband SNR (Ec/Io about -17 dB).
+- First real scan (UK, bands I and VIII): no 3G carriers found - expected, UK 3G is mostly switched off.
+
+---
+
+## 6. Direction finding - `df_blade.py`
+
+Two antennas on RX1/RX2 of one blade (same tuner = phase-coherent). Bearing = asin(dphi * lambda /
+(2 pi * spacing)); antenna spacing must be under half a wavelength (dashboard warns). Calibration ("zero"):
+point the array at the target, press Zero; stored per frequency in `~/field/df_cal.json`
+(keys `lte:<earfcn>`, `gsm:<arfcn>`, `nr:<arfcn>`, `umts:<uarfcn>`, `wifi:<band>:<ch>`).
+
+Gated modes (only the chosen cell's own signal feeds the bearing, so a clone or neighbour on the same channel
+does not pull it): LTE EARFCN+PCI, GSM ARFCN+BSIC (`--stream`), 5G NR-ARFCN+PCI (`--stream`), Wi-Fi MAC, and
+**3G UARFCN+PSC** (`df_blade.py --uarfcn 10737 --psc 123 --spacing 0.1`, CPICH-gated, added this session; self-
+test: 24.6 deg for an expected 25). Per-burst readings: `~/field/df_bursts.csv`; readings: `~/field/df.csv`.
+
+---
+
+## 7. Decode service and targets - `decode_service.py`, `gain_learn.py`
+
+The decode service hops the blade round every cell on the Decode list (`~/field/decode_watch.json`): first
+visit = full decode; later visits = quick check (0.2-0.5 s); full decode again every N seconds or when a cell
+goes missing; a changed identity raises an alert. Units for LTE, NR, GSM and **UMTS** (added). Status:
+`~/field/decode_status.json`, log `decode_log.csv`. `gain_learn.py` learns a starting gain per cell from
+modem power. Targets (`~/field/targets.json`) with auto-decode / auto-DF are acted on by `webapi.auto_tick`.
+
+---
+
+## 8. Everything changed in the last sessions (newest last)
+
+1. Second Calyx on the dashboard: USB slot binding so two Calyx with the same serial each keep their own
+   socket (`webapi.slot_device`); clearer "no free Calyx" message.
+2. All three modems on the Pi (power fix above).
+3. **SDR 3G decode** (section 5) + dashboard tool "UMTS 3G", results table, 3G rows in Cells with DF/Decode.
+4. **3G DF** per PSC (section 6), 3G in the DF form and Targets.
+5. Decode service handles 3G cells.
+6. Bundled pycrate fix (a missing `pycrate_asn1c` file made the 3G decoder fail on machines without pycrate).
+7. Calyx networks as on/off buttons (2G/3G/4G, any mix); Quectel 5G/4G; Start all = usual 2G/4G/5G split.
+8. Modem hang-up / 100% CPU fix (section 4).
+9. "3G cells (Calyx)" table on Modems.
+10. "Add many at once" = rows of the same boxes (+ add row, x remove) on Decode, DF and Targets; Targets keeps
+    the JSON import. Shorter help text.
+11. Cells page: an SDR decode only shows while the cell is on the Decode list (it used to stick forever from the
+    old status file). 3G filter button (3G rows were hidden before), 3G in header counts and Overview.
+
+---
+
+## 9. Next steps (agreed / proposed)
+
+1. **Set up the two new BladeRFs** (just arrived) - see the plan below.
+2. **Fake base station alarm** (proposed, top pick): save a baseline in a clean area, then alert on a new cell
+   not in the baseline, a known cell whose LAC/TAC or Cell ID changes, 4G vanishing while a strong 2G appears
+   (downgrade), a cell far louder than its site normally is, a cell no neighbour lists.
+3. Locate the transmitter: bearings + position (GPS or map pin) crossed on an offline map.
+4. Modem health: last scan time, USB drop count per Calyx, warning when one keeps resetting.
+5. Session report export (cells, alerts, bearings, decodes in one file).
+
+### 3-blade plan (from `docs/system_spec_3blade.md`)
+
+- Target: blade A = **decode** (identifies the cell, hands its fingerprint to DF); blades B + C = **one coherent
+  4-antenna DF array**.
+- A 4-antenna array across two blades needs **a shared reference clock and a sample-level trigger** cabled
+  between them (BladeRF 2.0 micro clock out/in + trigger pins - confirm with Nuand docs), otherwise each blade
+  only gives its own 2-antenna, mirror-ambiguous bearing. A GPSDO feeding all blades is the recommended clock
+  (also gives time and position). Validate this on the bench before anything else.
+- **USB bandwidth**: each blade wants its own USB3 controller; three blades on the mini PC's controller(s) may
+  drop samples. Check with `lsusb -t`.
+- Software today: blade roles are already set by serial in Settings (decode / df / spare); `df_blade.py` is
+  2-antenna only. Four-antenna DF (combining two blades) is new work.
+- Suggested order: (1) plug in, flash/update firmware, confirm each blade works alone (`bladeRF-cli -p`,
+  `bladeRF-cli -e info`); (2) give roles: one decode, one DF, so scans/decode and DF run at the same time with
+  no time-sharing; (3) the third blade either as a second decode blade (decode service + scans in parallel) or,
+  once clock/trigger cables are in, the second half of a 4-antenna DF array.
+
+---
+
+## 10. Gotchas
+
+- RX1 and RX2 on one blade share the tuner (same frequency/rate) but have independent gains.
+- `bladeRF-cli rx config n=` counts samples of both channels; set gains after `rx config`.
+- GSM gain 40 dB overloads at home; 20 dB default.
+- Two Calyx share one serial: bind by USB socket, not serial.
+- A Calyx shows as 2ecc:3001 "WUKONG" while booting; if it stays like that it is boot-looping (power).
+- `AT^NETSCAN=... -> ERROR` now and then is harmless (modem busy); every loop is not.
+- The "x clear" above each table only hides rows on screen; Remove / Clear the watch list changes real state.
+- Front-end changes need a hard refresh.
+
+## 11. How the user likes to work
+
+- Short, simple, practical answers. Plain language.
+- Commands to type on the rig: each in its own code block, ready to copy.
+- Test before saying it works; say plainly what was tested on real hardware vs simulated.
+- Commit to `claude/wifi-df-per-burst` and push; then give the update commands (git pull, update_pi.sh if the
+  Pi is affected, restart webdash, hard refresh).
