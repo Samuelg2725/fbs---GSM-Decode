@@ -58,6 +58,32 @@ def default_watch():
     return os.path.join(field(), "decode_watch.json")
 
 
+LOG_HEAD = ("utc,kind,unit,visit,how,took_s,record_s,check_s,decode_s,gain,level_dbfs,radio_restarted,heard,result,"
+            "air_s,msps,samples,captures,radio_s,proc_s\n")
+TALLY = []          # (sample rate, samples, seconds inside the radio call) for every recording of the current visit
+
+
+def _counted(raw):
+    """Wrap a radio's .raw() so every recording a visit makes is counted (how much air, at what rate)."""
+    def counted(freq_hz, rate, secs, gain, gain2=None):
+        t = time.time()
+        out = raw(freq_hz, rate, secs, gain, gain2)
+        TALLY.append((float(rate), 0 if out is None else len(out), time.time() - t))
+        return out
+    return counted
+
+
+def _air(took):
+    """This visit's recordings -> air_s (seconds of signal), msps, samples, captures, radio_s (time spent getting
+    the samples), proc_s (the rest of the visit: search + decode)."""
+    if not TALLY:
+        return {}
+    air = sum(n / r for r, n, _ in TALLY if r)
+    radio = sum(t for _, _, t in TALLY)
+    return {"air_s": air, "msps": round(max(r for r, _, _ in TALLY) / 1e6, 2), "samples": sum(n for _, n, _ in TALLY),
+            "captures": len(TALLY), "radio_s": radio, "proc_s": None if took is None else max(0.0, took - radio)}
+
+
 def entry_key(tech, chan, cid=None):
     return "%s:%s" % (tech, chan) + ("" if cid in (None, "") else ":%s" % cid)
 
@@ -549,6 +575,7 @@ class Service(object):
         import iq_stream as Q
         import lte_decode as L
         L.RADIO[0] = Q.StreamRadio(self.dual, buffer_s=max(2.6, self.settings["gsm_full_secs"] + 0.4))
+        L.RADIO[0].raw = _counted(L.RADIO[0].raw)          # count the air each visit takes (shown per visit)
         L.KEEP_RAW[0] = False
         L.SHOW_LEVELS[0] = False
 
@@ -681,6 +708,7 @@ class Service(object):
         sr = L.RADIO[0]
         st_before = getattr(sr, "st", None)
         C.status("  %s: %s..." % (u.key, "full decode" if full else "quick check"))
+        del TALLY[:]
         try:
             res = u.visit(full)
         except Exception as e:                                 # noqa: BLE001
@@ -695,6 +723,7 @@ class Service(object):
             time.sleep(0.3)
             return False
         self.errors.pop(u.key, None)
+        res.update(_air(res.get("took")))
         switched = getattr(sr, "st", None) is not st_before
         u.visits += 1
         self.visit_n += 1
@@ -733,6 +762,8 @@ class Service(object):
                                              "redecoded": False, "recheck_failed": False, "prev": None,
                                              "label": "", "extra": "", "strength": None})
         u.last = {"how": res["how"], "took": res["took"], "record_s": res.get("record_s"),
+                  "air_s": res.get("air_s"), "msps": res.get("msps"), "samples": res.get("samples"),
+                  "radio_s": res.get("radio_s"), "proc_s": res.get("proc_s"),
                   "check_s": res.get("check_s"), "decode_s": res.get("decode_s"), "gain": res.get("gain"),
                   "level": res.get("level"), "switched": switched, "t": now}
         print("%s  %s  %s  %s" % (
@@ -741,14 +772,16 @@ class Service(object):
                                                          "%g" % res["gain"] if res.get("gain") is not None else "-"),
                 "grey"),
             "  ".join(heard_txt) if heard_txt else C.c("nothing heard", "red"),
-            C.c("(record %s, check %s, decode %s%s)" % (
+            C.c("(air %s in %d recording(s) at %s Msps, record %s, check %s, decode %s%s)" % (
+                _s(res.get("air_s")), res.get("captures") or 0, "%g" % res["msps"] if res.get("msps") else "-",
                 _s(res.get("record_s")), _s(res.get("check_s")), _s(res.get("decode_s")),
                 ", radio restarted" if switched else ""), "grey")), flush=True)
         self._log({"kind": "visit", "unit": u.key, "visit": u.visits, "how": res["how"], "took": res["took"],
                    "record_s": res.get("record_s"), "check_s": res.get("check_s"), "decode_s": res.get("decode_s"),
                    "gain": res.get("gain"), "level": res.get("level"), "heard": " ".join(
                        str(c) for c, v in res["cells"].items() if v["heard"]), "switched": switched,
-                   "result": "; ".join(heard_txt) or "nothing heard"})
+                   "result": "; ".join(heard_txt) or "nothing heard",
+                   **{k: res.get(k) for k in ("air_s", "msps", "samples", "captures", "radio_s", "proc_s")}})
         if res.get("clone") and time.time() - getattr(u, "_clone_said", 0) > 60:
             u._clone_said = time.time()
             for r in rows_u:
@@ -831,14 +864,21 @@ class Service(object):
                 os.makedirs(os.path.dirname(self.log_path) or ".", exist_ok=True)
                 new = not os.path.exists(self.log_path)
                 self.logf = open(self.log_path, "a", buffering=1)
+                if not new:                                    # an older log without the air columns: start afresh
+                    with open(self.log_path) as fh:
+                        if "air_s" not in fh.readline():
+                            self.logf.close()
+                            os.replace(self.log_path, self.log_path + ".old")
+                            self.logf, new = open(self.log_path, "a", buffering=1), True
                 if new:
-                    self.logf.write("utc,kind,unit,visit,how,took_s,record_s,check_s,decode_s,gain,level_dbfs,"
-                                    "radio_restarted,heard,result\n")
+                    self.logf.write(LOG_HEAD)
             vals = [C.utc_iso(), d.get("kind", ""), d.get("unit", ""), d.get("visit", ""), d.get("how", ""),
                     _r(d.get("took")), _r(d.get("record_s")), _r(d.get("check_s")), _r(d.get("decode_s")),
                     "" if d.get("gain") is None else "%g" % d["gain"],
                     "" if d.get("level") is None else "%.1f" % d["level"], "1" if d.get("switched") else "",
-                    d.get("heard", ""), str(d.get("result", "")).replace(",", ";")]
+                    d.get("heard", ""), str(d.get("result", "")).replace(",", ";"),
+                    _r(d.get("air_s")), "" if not d.get("msps") else "%g" % d["msps"], d.get("samples") or "",
+                    d.get("captures") or "", _r(d.get("radio_s")), _r(d.get("proc_s"))]
             self.logf.write(",".join(str(v) for v in vals) + "\n")
         except OSError:
             pass

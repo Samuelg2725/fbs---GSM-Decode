@@ -646,7 +646,7 @@ def decode_status(raw=False):
     return s
 
 
-def decode_log(n=300):
+def decode_log(n=1500):
     out = []
     lines = DB.tail(fpath("decode_log.csv"), n + 1)
     for line in lines:
@@ -655,7 +655,10 @@ def decode_log(n=300):
             continue
         out.append({"utc": f[0][11:19] if len(f[0]) >= 19 else f[0], "kind": f[1], "unit": f[2], "visit": f[3],
                     "how": f[4], "took_s": f[5], "record_s": f[6], "check_s": f[7], "decode_s": f[8], "gain": f[9],
-                    "level": f[10], "restart": f[11], "heard": f[12], "result": f[13]})
+                    "level": f[10], "restart": f[11], "heard": f[12], "result": f[13],
+                    "air_s": f[14] if len(f) > 14 else "", "msps": f[15] if len(f) > 15 else "",
+                    "samples": f[16] if len(f) > 16 else "", "captures": f[17] if len(f) > 17 else "",
+                    "radio_s": f[18] if len(f) > 18 else "", "proc_s": f[19] if len(f) > 19 else ""})
     return out[::-1]
 
 

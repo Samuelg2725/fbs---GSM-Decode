@@ -719,21 +719,27 @@ P.decode = {
         {k: "how", l: "Last visit", v: r => (r.last || {}).how},
         {k: "took", l: "Took", num: 1, v: r => (r.last || {}).took, f: (v, r) => fs((r.last || {}).took)},
         {k: "rec", l: "Record", num: 1, v: r => (r.last || {}).record_s, f: (v, r) => fs((r.last || {}).record_s)},
+        {k: "air", l: "Air recorded", num: 1, v: r => (r.last || {}).air_s, f: (v, r) => airTxt(r.last), title: "seconds of signal the last visit recorded, at what sample rate"},
+        {k: "proc", l: "Processing", num: 1, v: r => (r.last || {}).proc_s, f: (v, r) => fs((r.last || {}).proc_s), title: "time spent searching / decoding (the visit minus getting the samples)"},
         {k: "chk", l: "Check / search", num: 1, v: r => (r.last || {}).check_s, f: (v, r) => fs((r.last || {}).check_s)},
         {k: "dec", l: "Decode", num: 1, v: r => (r.last || {}).decode_s, f: (v, r) => fs((r.last || {}).decode_s)},
         {k: "revisit_s", l: "Revisit", num: 1, f: v => fs(v)},
         {k: "next_full_s", l: "Next full in", num: 1, f: v => fs(v)},
         {k: "gain_how", l: "Starting gain from"},
-        {k: "sw", l: "Radio restarted", v: r => (r.last || {}).switched ? "yes" : ""}]});
+        {k: "sw", l: "Radio restarted", v: r => (r.last || {}).switched ? "yes" : ""}],
+      actions: r => `<button class="sm" data-a="hist" title="every visit to this channel: full decodes and quick checks, with times">History</button>`,
+      onAction: (a, r) => visitHistory(r.key, this.lastLog || [])});
     this.alerts = new Table($("#d-alerts"), {id: "dec-alerts", title: "Alerts", maxh: "40vh", empty: "no alerts", key: r => r.t + r.key + r.kind,
       onClear: () => v2("decode", {action: "clear_alerts"}),
       cols: [{k: "t", l: "Time", f: v => hms(v)}, {k: "key", l: "Cell"}, {k: "kind", l: "Kind", f: v => stTag(v)}, {k: "text", l: "What happened", wrap: 1}],
       rowCls: r => r.kind === "changed" || r.kind === "clone" ? "bad" : ""});
     this.log = new LogView($("#d-log"), "decode", "Decode service output");
-    this.visits = new Table($("#d-visits"), {id: "dec-visits", title: "Every visit (cycle log)", maxh: "45vh", collapsed: true, key: r => r.utc + r.unit + r.visit + r.kind,
+    this.visits = new Table($("#d-visits"), {id: "dec-visits", title: "Every visit (cycle log)", maxh: "45vh", collapsed: false, key: r => r.utc + r.unit + r.visit + r.kind,
       onClear: () => v2("decode", {action: "clear_log"}),
       cols: [{k: "utc", l: "UTC"}, {k: "unit", l: "Channel"}, {k: "visit", l: "#", num: 1}, {k: "how", l: "Kind", f: (v, r) => r.kind === "alert" ? stTag("alert") : esc(v)},
-        {k: "took_s", l: "Took s", num: 1}, {k: "record_s", l: "Record s", num: 1}, {k: "check_s", l: "Check s", num: 1}, {k: "decode_s", l: "Decode s", num: 1},
+        {k: "took_s", l: "Took s", num: 1, title: "the whole visit"}, {k: "air_s", l: "Air s", num: 1, title: "seconds of signal recorded"}, {k: "msps", l: "Msps", num: 1, title: "sample rate"},
+        {k: "samples", l: "Samples", num: 1}, {k: "captures", l: "Recordings", num: 1, hide: 1}, {k: "radio_s", l: "Getting samples s", num: 1, title: "time spent waiting for / reading the samples"},
+        {k: "proc_s", l: "Processing s", num: 1, title: "search + decode time"}, {k: "record_s", l: "Record s", num: 1, hide: 1}, {k: "check_s", l: "Check s", num: 1}, {k: "decode_s", l: "Decode s", num: 1},
         {k: "gain", l: "Gain", num: 1}, {k: "level", l: "Level", num: 1}, {k: "restart", l: "Radio restart"}, {k: "heard", l: "Heard"}, {k: "result", l: "Result", wrap: 1}]});
     this.formSet = false;
   },
@@ -763,8 +769,26 @@ P.decode = {
     this.units.set(s.units || []);
     this.alerts.set(alerts.slice().reverse());
     this.visits.set(j.log || []);
+    this.lastLog = j.log || [];
   },
 };
+function airTxt(l) {
+  l = l || {};
+  return isNum(l.air_s) ? `${fs(l.air_s)}${l.msps ? ` @ ${l.msps} Msps` : ""}` : "";
+}
+// every visit to one channel (from the decode log): full decodes and quick checks, with averages
+function visitHistory(unit, log) {
+  const v = log.filter(r => r.unit === unit && r.kind === "visit");
+  const n = x => (isNum(x) && x !== "") ? Number(x) : null;
+  const avg = (rows, k) => { const a = rows.map(r => n(r[k])).filter(x => x !== null); return a.length ? a.reduce((p, q) => p + q, 0) / a.length : null; };
+  const sum = (how) => { const rs = v.filter(r => r.how === how); return rs.length ? `<tr><td>${how}</td><td class="num">${rs.length}</td><td class="num">${fs(avg(rs, "took_s"))}</td><td class="num">${fs(avg(rs, "air_s"))}</td><td class="num">${fs(avg(rs, "radio_s"))}</td><td class="num">${fs(avg(rs, "proc_s"))}</td><td class="num">${fs(avg(rs, how === "full decode" ? "decode_s" : "check_s"))}</td></tr>` : ""; };
+  const row = r => `<tr class="${r.how === "full decode" ? "watch" : ""}"><td>${esc(r.utc)}</td><td class="num">${esc(r.visit)}</td><td>${esc(r.how || r.result)}</td><td class="num">${fs(n(r.took_s))}</td><td class="num">${fs(n(r.air_s))}</td><td class="num">${esc(r.msps)}</td><td class="num">${esc(r.samples)}</td><td class="num">${fs(n(r.radio_s))}</td><td class="num">${fs(n(r.proc_s))}</td><td class="num">${fs(n(r.check_s))}</td><td class="num">${fs(n(r.decode_s))}</td><td>${esc(r.result)}</td></tr>`;
+  modal(`${unit} - every visit`, v.length ? `
+    <h3>Averages</h3><div class="tbl"><table><thead><tr><th>Kind</th><th>Visits</th><th>Whole visit</th><th>Air recorded</th><th>Getting samples</th><th>Processing</th><th>Check / decode</th></tr></thead><tbody>${sum("full decode")}${sum("quick check")}</tbody></table></div>
+    <h3 style="margin-top:12px">Each visit (newest first)</h3><div style="max-height:60vh;overflow:auto"><div class="tbl"><table><thead><tr><th>UTC</th><th>#</th><th>Kind</th><th>Whole visit</th><th>Air</th><th>Msps</th><th>Samples</th><th>Getting samples</th><th>Processing</th><th>Check</th><th>Decode</th><th>Result</th></tr></thead><tbody>${v.map(row).join("")}</tbody></table></div></div>
+    <p class="hint">Whole visit = getting samples + processing. Air = seconds of signal recorded (samples / sample rate). A full decode records more air and decodes the identity; a quick check only looks for which cells are there.</p>`
+    : `<p class="muted">no visits logged for ${esc(unit)} yet - start the decode service</p>`);
+}
 function identText(r) {
   const x = r.ident;
   if (!x) return "";
