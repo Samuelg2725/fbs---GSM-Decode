@@ -344,3 +344,6 @@ A Calyx that resets / drops off the USB used to make modem_scan exit after 60 s 
 
 ## Pi agent: modems stay off at boot
 pi_agent.py no longer starts the modems when it starts (Pi power-on / agent restart / update_pi.sh). The Pi still links to the mini PC by itself; start modems from the Modems page (switch or Start all). `--start` brings back the old behaviour. Mini PC: one link every time, http://revector-pc.local:8000 (avahi); dashboard is a service (setup_dashboard_service.sh, once).
+
+## Faulty Calyx found (14 Dec) + auto slot moves
+Doctor runs proved one Calyx is faulty: "device descriptor read/64, error -71" followed that modem across sockets, cables and with the Quectel unplugged; the other Calyx works on the same cable/socket. Try flipping its USB-C plug / cleaning the socket, else replace it. Code: a slot with USB "auto" passes `--usb X --usb-auto`; if nothing answers at X for 60 s, the scan takes any other free Calyx (port lock prevents sharing).
