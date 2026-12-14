@@ -1196,12 +1196,14 @@ def watchdog_tick(sup, now=None):
         if now - t_down < 20:
             continue
         recent = [t for t in WATCH["restarts"].get(name, []) if now - t < 1800]
-        if len(recent) >= 6:
-            if len(recent) == 6:
-                _auto_note("watchdog: %s keeps stopping - gave up after 6 restarts in 30 min (see its log)" % name)
-                recent.append(now)
-            WATCH["restarts"][name] = recent
+        if len(recent) >= 6 and now - recent[-1] < 300:
+            # keeps stopping: slow down to one try every 5 min - but never give up for good (a modem that was
+            # off the USB for a while used to stay stopped until someone noticed)
+            if not WATCH.setdefault("slow", {}).get(name):
+                WATCH["slow"][name] = True
+                _auto_note("watchdog: %s keeps stopping - now trying again every 5 min (see its log)" % name)
             continue
+        WATCH.setdefault("slow", {}).pop(name, None)
         WATCH["healing"] = True
         try:
             msg = sup.start(name)

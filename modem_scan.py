@@ -285,28 +285,64 @@ def _unstick(fd, n):
     command(fd, "ATE0", 2)
 
 
+def usb_rebind(usb):
+    """Soft unplug / replug of one USB device (root): what pulling the cable out and in again does, without
+    touching it. Used when a modem is on the USB but has stopped answering."""
+    path = "/sys/bus/usb/devices/%s/authorized" % usb
+    if not usb or os.geteuid() != 0 or not os.path.exists(path):
+        return False
+    try:
+        with open(path, "w") as fh:
+            fh.write("0")
+        time.sleep(2)
+        with open(path, "w") as fh:
+            fh.write("1")
+    except OSError:
+        return False
+    C.warn("  re-plugged the modem at USB %s in software (it was not answering)" % usb)
+    return True
+
+
+def wait_for_modem(args, why):
+    """Wait - for as long as it takes - until this scan's modem answers again; -> (fd, port). Calyx modems take
+    30-90 s to boot after a reset. Every few minutes a software re-plug of its USB socket and a driver reload.
+    Never exits: the scan keeps going as soon as the modem is back (it used to give up after 60 s and stay off)."""
+    usb = args.usb or os.environ.get("FBS_MODEM_USB") or ""
+    C.warn("  %s - waiting for the modem to come back..." % why)
+    t0, next_kick, last_note = time.time(), time.time() + 120, 0
+    while True:
+        time.sleep(5)
+        p = (args.port if args.port and os.path.exists(args.port) else None) if args.port else _probe_ports(args.imei)
+        if p:
+            try:
+                fd = open_port(p)
+                command(fd, "ATE0", 2)
+                C.info("modem is back on %s after %.0f s" % (p, time.time() - t0))
+                return fd, p
+            except OSError:
+                pass
+        waited = time.time() - t0
+        if time.time() >= next_kick:
+            load_driver()
+            on_usb = bool(usb) and os.path.exists("/sys/bus/usb/devices/%s" % usb)
+            if on_usb:
+                usb_rebind(usb)
+            else:
+                C.warn("  no modem at USB %s at all after %.0f s - check its cable / power" % (usb or "?", waited))
+            next_kick = time.time() + (300 if waited > 600 else 120)
+        if time.time() - last_note > 30:
+            last_note = time.time()
+            C.status("  waiting for the modem: %.0f s" % waited)
+
+
 def _reconnect(fd, port, args, err):
-    """The modem's port went away mid-scan (a reset, or a USB drop - often power). Wait for it to come back and
-    carry on; if it does not, stop with a clear message (the dashboard's watchdog starts the scan again)."""
-    C.warn("  %s - waiting for the modem to come back..." % err)
+    """The modem's port went away mid-scan (a reset, or a USB drop - often power). Wait for it and carry on."""
     try:
         os.close(fd)
     except OSError:
         pass
     release(port)
-    for _ in range(12):                                  # ~60 s
-        time.sleep(5)
-        p = args.port if args.port and os.path.exists(args.port) else (None if args.port else _probe_ports(args.imei))
-        if p:
-            try:
-                fd = open_port(p)
-            except OSError:
-                continue
-            command(fd, "ATE0", 2)
-            C.info("modem is back on %s" % p)
-            return fd
-    sys.exit("the modem did not come back within 60 s - check its USB cable / power (dmesg shows -71 errors "
-             "when the USB supply is short)")
+    return wait_for_modem(args, err)
 
 
 def umts_cell(text, plmn):
@@ -616,10 +652,19 @@ def main():
     os.makedirs(os.path.dirname(RAW), exist_ok=True)
     if args.usb:
         os.environ["FBS_MODEM_USB"] = args.usb
-    port = find_port(args.port, args.imei)
-    fd = open_port(port)
+    if args.loop and not args.port:
+        port = _probe_ports(args.imei)
+        if port:
+            fd = open_port(port)
+            command(fd, "ATE0", 2)
+        else:
+            load_driver()
+            fd, port = wait_for_modem(args, "no modem answering yet%s" % (" at USB %s" % args.usb if args.usb else ""))
+    else:
+        port = find_port(args.port, args.imei)
+        fd = open_port(port)
+        command(fd, "ATE0", 2)
     C.info("modem on %s" % port)
-    command(fd, "ATE0", 2)
     fun = command(fd, "AT+CFUN?", 3)
     if "+CFUN: 1" not in fun:                         # radio off (flight mode): the scan needs it on
         C.info("radio was off (%s) - switching it on" % " ".join(fun.split()))
@@ -647,14 +692,19 @@ def main():
                 try:
                     lines = scan(fd, RAT[rat], band, args.timeout)
                 except OSError as e:
-                    fd = _reconnect(fd, port, args, e)
+                    fd, port = _reconnect(fd, port, args, e)
                     continue
                 if not any(l.strip() in ("OK", "ERROR") or "CME ERROR" in l for l in lines):
                     stuck += 1                           # no answer at all: the modem hung on this scan
-                    _unstick(fd, stuck)
+                    try:
+                        _unstick(fd, stuck)
+                    except OSError:
+                        pass
                     if stuck >= 3:
-                        sys.exit("the modem hung on %d scans in a row - stopping (the dashboard restarts it); if "
-                                 "it keeps happening, power-cycle the modem / check its USB power" % stuck)
+                        stuck = 0
+                        C.warn("  the modem hung on 3 scans in a row - re-plugging it")
+                        usb_rebind(args.usb or usb_device(port))
+                        fd, port = _reconnect(fd, port, args, "re-plugged after 3 hung scans")
                     continue
                 stuck = 0
                 if args.raw:
@@ -674,7 +724,12 @@ def main():
                         if c["level"] < old["level"]:
                             c["level"], c["rsrq"] = old["level"], old.get("rsrq")
                     seen[key] = c
-            for c in (neighbours(fd) if "lte" in rats or "all" in rats else []):
+            try:
+                nb = neighbours(fd) if "lte" in rats or "all" in rats else []
+            except OSError as e:
+                nb = []
+                fd, port = _reconnect(fd, port, args, e)
+            for c in nb:
                 key = (c["freq"], c["pci"])
                 if key not in neigh or c["rsrp"] > neigh[key]["rsrp"]:
                     neigh[key] = c
