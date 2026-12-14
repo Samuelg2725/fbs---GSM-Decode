@@ -654,7 +654,7 @@ P.modems = {
   update(j) {
     const pi = j.pi;
     $("#m-pi").innerHTML = pi ? `<div class="card section"><div class="row"><span class="dot ${pi.ok ? "on" : "bad"}"></span><b>Modems run on the modem box ${esc(pi.pi_host || pi.host)}</b>
-      ${pi.ok ? `<span class="st ok">linked</span> <span class="muted">synced ${pi.age_s}s ago &middot; ${pi.rtt_ms} ms${isNum(pi.pi_temp) ? ` &middot; Pi ${fx(pi.pi_temp, 0)}&deg;C` : ""}</span>` : `<span class="st bad">not reachable</span> <span class="muted">${esc(pi.err || "")}${isNum(pi.age_s) ? ` - last heard ${pi.age_s}s ago` : ""}</span>`}
+      ${pi.ok ? `<span class="st ok">linked</span> <span class="muted">${pi.addr ? `at ${esc(pi.addr)} &middot; ` : ""}synced ${pi.age_s}s ago &middot; ${pi.rtt_ms} ms${isNum(pi.pi_temp) ? ` &middot; Pi ${fx(pi.pi_temp, 0)}&deg;C` : ""}</span>` : `<span class="st bad">not reachable</span> <span class="muted">${esc(pi.err || "")}${isNum(pi.age_s) ? ` - last heard ${pi.age_s}s ago` : ""}</span>`}
       ${isNum(pi.offset_s) && Math.abs(pi.offset_s) > 2 ? `<span class="st warn">clocks differ by ${fx(pi.offset_s, 1)} s - set up the time sync (setup_pi.sh)</span>` : ""}
       <span class="spacer"></span><a href="#settings">change</a></div></div>` : "";
     for (const s of j.slots || []) this.card(s, j);

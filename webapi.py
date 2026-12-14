@@ -304,7 +304,7 @@ def df_gain_args(sup, cmd):
 
 # ------------------------------------------------------------------------------- modem box (Pi running pi_agent)
 REMOTE = {"ok": False, "status": None, "t_ok": 0.0, "err": "", "offset_s": None, "target_mtime": None,
-          "offsets": None, "rtt_ms": None}
+          "offsets": None, "rtt_ms": None, "addr": None}
 PI_FILES = ("modem_cells.csv", "modem5g_cells.csv")
 
 
@@ -312,10 +312,58 @@ def pi_on():
     return bool(settings()["pi"].get("enabled"))
 
 
+PI_ADDR = [None]          # the modem box's IP once found (looked up again when it stops answering)
+PI_NAMES = ("fbs-pi.local", "fbs-pi", "10.1.0.52")
+
+
+def _pi_find():
+    """Find the modem box without being told where it is: the address in Settings first, then its usual names
+    (fbs-pi.local over mDNS, fbs-pi, 10.1.0.52), then avahi. -> its IP, or None. Each candidate must answer as a
+    pi_agent, so another machine with the name is not taken."""
+    import socket
+    import subprocess
+    import urllib.request
+    cfg = settings()["pi"]
+    port = int(cfg.get("port") or 8010)
+    names = [cfg.get("host")] + list(PI_NAMES)
+    try:
+        out = subprocess.run(["avahi-resolve", "-4", "-n", "fbs-pi.local"], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, text=True, timeout=4).stdout.split()
+        if len(out) >= 2:
+            names.append(out[1])
+    except (OSError, subprocess.SubprocessError):
+        pass
+    tried = set()
+    for n in names:
+        if not n:
+            continue
+        try:
+            ips = [ai[4][0] for ai in socket.getaddrinfo(n, port, socket.AF_INET, socket.SOCK_STREAM)]
+        except OSError:
+            continue
+        for ip in ips:
+            if ip in tried or ip.startswith("127."):
+                continue
+            tried.add(ip)
+            try:
+                with urllib.request.urlopen("http://%s:%d/agent/status" % (ip, port), timeout=1.5) as r:
+                    if "agent" in json.loads(r.read().decode()):
+                        return ip
+            except Exception:                            # noqa: BLE001
+                continue
+    return None
+
+
 def _pi(path, body=None, timeout=4.0):
     import urllib.request
     cfg = settings()["pi"]
-    url = "http://%s:%s/agent/%s" % (cfg.get("host") or "fbs-pi.local", int(cfg.get("port") or 8010), path)
+    if not PI_ADDR[0]:
+        PI_ADDR[0] = _pi_find()
+        if not PI_ADDR[0]:
+            raise OSError("modem box not found (tried %s)" % ", ".join(
+                x for x in dict.fromkeys([cfg.get("host")] + list(PI_NAMES)) if x))
+        REMOTE["addr"] = PI_ADDR[0]
+    url = "http://%s:%s/agent/%s" % (PI_ADDR[0], int(cfg.get("port") or 8010), path)
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -368,7 +416,7 @@ def pi_state():
             "ok": REMOTE["ok"] and age is not None and age < 10, "age_s": round(age) if age is not None else None,
             "err": REMOTE["err"], "offset_s": REMOTE["offset_s"], "rtt_ms": REMOTE["rtt_ms"],
             "pi_host": st.get("host"), "pi_temp": st.get("temp"), "pi_load": (st.get("load") or [None])[0],
-            "pi_uptime": st.get("uptime"), "pi_auto": st.get("auto") or []}
+            "pi_uptime": st.get("uptime"), "pi_auto": st.get("auto") or [], "addr": REMOTE.get("addr")}
 
 
 def _remote_modems():
@@ -1167,14 +1215,28 @@ def start_auto_thread(sup):
     _track_wanted(sup)
 
     def pi_loop():
+        fails, last_look = 0, 0.0
         while True:
             if pi_on():
                 try:
                     pi_sync_once()
+                    fails = 0
                 except Exception as e:                   # noqa: BLE001
                     REMOTE.update(ok=False, err=str(getattr(e, "reason", e))[:120])
+                    fails += 1
+                    if fails >= 2:
+                        PI_ADDR[0] = None                # look for it again (new address after a replug)
                 time.sleep(2)
             else:
+                # not linked: if the modem box is on the network, link to it by itself - unless you turned the
+                # link off on purpose in Settings
+                if not settings()["pi"].get("manual_off") and time.time() - last_look > 15:
+                    last_look = time.time()
+                    ip = _pi_find()
+                    if ip:
+                        PI_ADDR[0] = REMOTE["addr"] = ip
+                        save_settings({"pi": {"enabled": True}})
+                        _auto_note("found the modem box at %s - linked to it" % ip)
                 time.sleep(3)
     threading.Thread(target=pi_loop, daemon=True).start()
 
@@ -1434,7 +1496,10 @@ def post(sup, path, b):
         patch = {k: b[k] for k in ("enabled", "host", "port") if k in b}
         if "port" in patch:
             patch["port"] = int(patch["port"] or 8010)
+        if "enabled" in patch:
+            patch["manual_off"] = not patch["enabled"]      # off on purpose: do not link again by itself
         save_settings({"pi": patch})
+        PI_ADDR[0] = None
         REMOTE.update(ok=False, status=None, err="", offsets=None, t_ok=0.0)
         if not pi_on():
             return {"msg": "modems are run by this computer again"}
