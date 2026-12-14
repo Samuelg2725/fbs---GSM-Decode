@@ -397,28 +397,53 @@ function renderPills(d) {
 }
 
 // ------------------------------------------------------------------------------------------------ shared bits
-// one form for Decode, DF and Targets: Kind, Channel, PCI/BSIC, Cell ID, TAC/LAC, Operator, Label - or many lines
-function cellForm(to) {
-  const btn = {decode: "Decode it", df: "DF it", target: "Add target"}[to];
-  const kinds = [["", "any"], ["LTE", "4G"], ["NR", "5G"], ["UMTS", "3G"], ["GSM", "2G"]];
-  const inp = (f, l, w, ph) => `<label class="field"><span>${l}</span><input class="${w}" data-f="${f}" placeholder="${ph || ""}"></label>`;
-  return `<div class="row end"><label class="field"><span>Kind</span><select data-f="tech">${kinds.map(k => `<option value="${k[0]}" ${k[0] === (to === "target" ? "" : "LTE") ? "selected" : ""}>${k[1]}</option>`).join("")}</select></label>
+// one form for Decode, DF and Targets: Kind, Channel, PCI/BSIC/PSC, Cell ID, TAC/LAC, Operator, Label. "Add many"
+// repeats the same row of boxes, as many rows as you like, and sends them all at once.
+const CELL_KINDS = [["", "any"], ["LTE", "4G"], ["NR", "5G"], ["UMTS", "3G"], ["GSM", "2G"]];
+function cellRow(to, attr, many) {
+  const inp = (f, l, w, ph) => `<label class="field"><span>${l}</span><input class="${w}" ${attr}="${f}" placeholder="${ph || ""}"></label>`;
+  const dflt = to === "target" ? "" : "LTE";
+  return `<div class="row end" ${many ? `data-mrow style="border-top:1px solid var(--line);padding-top:6px;margin-top:6px"` : ""}><label class="field"><span>Kind</span><select ${attr}="tech">${CELL_KINDS.map(k => `<option value="${k[0]}" ${k[0] === dflt ? "selected" : ""}>${k[1]}</option>`).join("")}</select></label>
     ${inp("chan", "Channel", "w90", "6400")}${inp("cid", "PCI / BSIC / PSC", "w70", "blank = all")}${inp("cell_id", "Cell ID", "w90")}${inp("tac", "TAC / LAC", "w70")}${inp("operator", "Operator", "w90", "O2")}${inp("label", "Label", "w120")}
-    ${to === "target" ? `<label class="chk"><input type="checkbox" data-f="auto_decode"> auto-decode</label><label class="chk"><input type="checkbox" data-f="auto_df"> auto-DF</label>` : ""}
-    <button class="primary" data-go>${btn}</button></div>
-    <details style="margin-top:6px"><summary class="muted" style="cursor:pointer">add many at once - one cell per line</summary>
-    <textarea data-f="text" rows="5" style="width:100%;margin-top:6px" placeholder="4G 6400 268 op=O2 label=mast A&#10;4G 6300 cell=30802306 tac=49920&#10;2G 13 bsic=21 lac=1234&#10;3G 10737 psc=123&#10;5G 627264 394&#10;cell=30802306"></textarea>
-    <div class="row"><button class="primary" data-many>Add all</button><span class="hint" style="margin:0">Kind, then channel, then PCI / BSIC; or name them: chan= pci= bsic= cell= tac= lac= op= label=. A line with no channel is looked up in the cells the modems hear.</span></div></details>`;
+    ${to === "target" ? `<label class="chk"><input type="checkbox" ${attr}="auto_decode"> auto-decode</label><label class="chk"><input type="checkbox" ${attr}="auto_df"> auto-DF</label>` : ""}
+    ${many ? `<button class="sm ghost" data-mdel title="Remove this row">&#10005;</button>` : `<button class="primary" data-go>${{decode: "Decode it", df: "DF it", target: "Add target"}[to]}</button>`}</div>`;
+}
+function cellForm(to) {
+  return cellRow(to, "data-f", false) +
+    `<details style="margin-top:8px"><summary class="muted" style="cursor:pointer">add many at once</summary>
+    <div data-mrows>${cellRow(to, "data-m", true).repeat(3)}</div>
+    <div class="row" style="margin-top:6px"><button data-madd>+ add row</button><button class="primary" data-many>${{decode: "Decode all", df: "DF the first heard", target: "Add all targets"}[to]}</button><span class="hint" style="margin:0">Empty rows are skipped.</span></div></details>`;
 }
 function bindCellForm(box, to) {
-  const val = f => { const e = $(`[data-f="${f}"]`, box); return !e ? undefined : e.type === "checkbox" ? e.checked : e.value.trim(); };
+  const get = (e) => !e ? undefined : e.type === "checkbox" ? e.checked : e.value.trim();
+  const val = f => get($(`[data-f="${f}"]`, box));
   const flags = () => to === "target" ? {auto_decode: val("auto_decode"), auto_df: val("auto_df")} : {};
   const one = () => ({tech: val("tech"), chan: val("chan"), cid: val("cid"), cell_id: val("cell_id"), tac: val("tac"), operator: val("operator"), label: val("label")});
   $("[data-go]", box).onclick = () => {
     if (box.dataset.edit) { const id = box.dataset.edit, fields = Object.assign(one(), flags()); editCellForm(box, null); return v2("targets", {action: "set", id, fields}); }
     return v2("spec", Object.assign({to, specs: [one()]}, flags()));
   };
-  $("[data-many]", box).onclick = () => v2("spec", Object.assign({to, text: val("text"), tech: val("tech")}, flags()));
+  const rows = $("[data-mrows]", box);
+  const wire = () => { for (const b of $$("[data-mdel]", rows)) b.onclick = () => { b.closest("[data-mrow]").remove(); if (!$("[data-mrow]", rows)) rows.insertAdjacentHTML("beforeend", cellRow(to, "data-m", true)); wire(); }; };
+  wire();
+  $("[data-madd]", box).onclick = () => {
+    const last = $$("[data-mrow]", rows).pop();
+    rows.insertAdjacentHTML("beforeend", cellRow(to, "data-m", true));
+    if (last) $(`[data-m="tech"]`, $$("[data-mrow]", rows).pop()).value = $(`[data-m="tech"]`, last).value;   // same kind as the row above
+    wire();
+  };
+  $("[data-many]", box).onclick = () => {
+    const specs = [];
+    $$("[data-mrow]", rows).forEach((r, n) => {
+      const g = f => get($(`[data-m="${f}"]`, r));
+      const sp = {tech: g("tech"), chan: g("chan"), cid: g("cid"), cell_id: g("cell_id"), tac: g("tac"), operator: g("operator"), label: g("label"), _line: n + 1};
+      if (!["chan", "cid", "cell_id", "tac", "operator", "label"].some(k => sp[k])) return;    // empty row
+      if (to === "target") { sp.auto_decode = g("auto_decode"); sp.auto_df = g("auto_df"); }
+      specs.push(sp);
+    });
+    if (!specs.length) return toast("fill in at least one row", true);
+    return v2("spec", {to, specs});
+  };
 }
 function editCellForm(box, t) {
   const btn = $("[data-go]", box);
@@ -567,7 +592,7 @@ P.modems = {
     this.cards = {};
     this.logSlot = store.get("modem-log", "m_calyx1");
     this.res = {};
-    for (const [k, l] of [["modem", "4G cells (Calyx)"], ["modem2g", "2G cells (Calyx)"], ["modem5g", "5G / 4G cells (Quectel)"]]) this.res[k] = genericTable($("#m-res"), "mres-" + k, l, {maxh: "40vh"});
+    for (const [k, l] of [["modem", "4G cells (Calyx)"], ["modem2g", "2G cells (Calyx)"], ["modem3g", "3G cells (Calyx)"], ["modem5g", "5G / 4G cells (Quectel)"]]) this.res[k] = genericTable($("#m-res"), "mres-" + k, l, {maxh: "40vh"});
     this.log = new LogView($("#m-log"), this.logSlot, "Modem output");
     this.dev = new Table($("#m-dev"), {id: "m-dev", title: "Modems plugged in (USB)", collapsed: true, key: r => r.usb,
       cols: [{k: "kind", l: "Kind"}, {k: "usb", l: "USB position"}, {k: "product", l: "Product"}, {k: "serial", l: "Serial"}, {k: "ports", l: "Serial ports", v: r => (r.ports || []).join(" ")}, {k: "speed_mbps", l: "USB Mbps", num: 1}]});
@@ -637,7 +662,7 @@ P.decode = {
           <button id="d-save">Save</button></div>
         <div class="hint">First visit to a channel = full decode (identity). Then quick "still there" checks (0.2-0.5 s). Every <i>N</i> seconds - sooner if a cell goes missing - a full decode again; a changed identity raises an alert.</div></div>
       <div class="card"><h3>Add cells to decode</h3><div id="a-form">${cellForm("decode")}</div>
-        <div class="hint">Kind + channel + PCI / BSIC = that cell (blank PCI = every cell on the channel). Cell ID / TAC / operator: with a channel they are what the cell should be (an alert if it decodes as something else); without a channel the cell is found among those the modems hear. Not heard yet = saved as an auto-decode target. Or press <b>Decode</b> on a row in Cells.</div>
+        <div class="hint">Blank PCI / BSIC / PSC = every cell on that channel. Cell ID / TAC / operator are what you expect - you get an alert if it decodes as something else. Not heard yet = saved as a target and decoded when a modem hears it.</div>
         <div class="row" style="margin-top:6px"><button class="danger sm" id="d-clear">Clear the watch list</button></div></div></div>
       <div id="d-rows"></div><div id="d-units"></div><div class="grid g2"><div id="d-alerts"></div><div id="d-log"></div></div><div id="d-visits"></div>`;
     bindCellForm($("#a-form"), "decode");
@@ -746,7 +771,7 @@ P.df = {
         <div class="kv" id="f-cal" style="margin-top:10px"></div>
         <div class="hint">Pick the cell to DF on the Cells page (one at a time), with the form below, or a Wi-Fi device on the Wi-Fi page.</div></div></div>
       <div class="card section"><h3>DF a cell</h3><div id="f-form">${cellForm("df")}</div>
-        <div class="hint">Give the cell any way you know it. With a channel and PCI / BSIC DF starts straight away; otherwise the strongest heard cell that fits is used. 4G needs a PCI (typed, or found from the modems). Not heard yet = saved as an auto-DF target.</div></div>
+        <div class="hint">Channel + PCI / BSIC / PSC starts DF straight away. Anything less: the strongest heard cell that fits is used. Not heard yet = saved as a target and DF starts when a modem hears it.</div></div>
       <div class="card section"><h3>Bearing per burst (newest right)</h3><canvas class="chart" id="f-chart"></canvas></div>
       <div class="grid g2"><div id="f-tim"></div><div id="f-log"></div></div><div id="f-bursts"></div>`;
     let svg = `<circle class="ring" r="92"/>`;
@@ -1022,7 +1047,7 @@ P.targets = {
       cols: [
         {k: "heard", l: "Heard", f: (v, r) => v ? `<span class="st bad">heard ${r.n_cells > 1 ? "x" + r.n_cells : ""}</span>` : `<span class="faint">not heard</span>`, v: r => r.heard ? 1 : 0},
         {k: "label", l: "Label"}, {k: "tech", l: "Kind", f: v => v ? techTag(v) : "any", v: r => TECH[r.tech] || "any"},
-        {k: "chan", l: "Channel", num: 1}, {k: "cid", l: "PCI / BSIC", num: 1}, {k: "cell_id", l: "Cell ID", num: 1}, {k: "tac", l: "TAC / LAC", num: 1}, {k: "operator", l: "Operator"},
+        {k: "chan", l: "Channel", num: 1}, {k: "cid", l: "PCI / BSIC / PSC", num: 1}, {k: "cell_id", l: "Cell ID", num: 1}, {k: "tac", l: "TAC / LAC", num: 1}, {k: "operator", l: "Operator"},
         {k: "cells", l: "Matched cells", title: "the cells heard now that fit this target"},
         {k: "best_level", l: "Best dBm", num: 1}, {k: "by", l: "Heard by", hide: 1},
         {k: "last_heard", l: "Last heard", f: (v, r) => v ? `${hms(v)} <span class="faint">${fage(r.ago_s)} ago</span>` : "", v: r => r.last_heard},

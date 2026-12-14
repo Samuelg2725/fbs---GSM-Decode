@@ -1226,6 +1226,10 @@ RESULTS = {
               "cols": [("EARFCN", "freq"), ("PCI", "pci_or_bsic"), ("Operator", "plmn"), ("TAC", "tac_or_lac"),
                        ("Cell ID", "cell_id"), ("eNB", "enb"), ("Sector", "sector"), ("RSRP", "level_dbm"),
                        ("RSRQ", "rsrq"), ("Barred", "barred"), ("Last seen", "utc")]},
+    "modem3g": {"csv": "modem_cells.csv", "key": ("freq", "pci_or_bsic"), "where": ("rat", "UMTS"), "extra": False,
+                "label": "3G cells (Calyx)",
+                "cols": [("UARFCN", "freq"), ("PSC", "pci_or_bsic"), ("Operator", "plmn"), ("LAC", "tac_or_lac"),
+                         ("Cell ID", "cell_id"), ("RSCP", "level_dbm"), ("Ec/Io", "rsrq"), ("Last seen", "utc")]},
     "modem2g": {"csv": "modem_cells.csv", "key": ("freq", "pci_or_bsic"), "where": ("rat", "GSM"), "extra": False,
                 "cols": [("ARFCN", "freq"), ("BSIC", "pci_or_bsic"), ("Operator", "plmn"), ("LAC", "tac_or_lac"),
                          ("Cell ID", "cell_id"), ("RSSI", "level_dbm"), ("Last seen", "utc")]},
@@ -1268,7 +1272,7 @@ def _results(sup, since):
         if not (sup.running(tool) or recent):                # running now, or wrote results in the last ~15 min
             continue
         if not os.path.exists(path):
-            out[tool] = {"label": TOOLBYK[tool]["label"], "cols": [c[0] for c in cfg["cols"]], "rows": [],
+            out[tool] = {"label": cfg.get("label") or TOOLBYK[tool]["label"], "cols": [c[0] for c in cfg["cols"]], "rows": [],
                          "note": "no results yet"}
             continue
         utc_col = cfg.get("utc", "utc")
@@ -1306,7 +1310,7 @@ def _results(sup, since):
                     row.append(rx.get(k, ""))
                 row.append(ms.get(k, ""))
             rows.append(row)
-        out[tool] = {"label": TOOLBYK[tool]["label"], "cols": cols, "rows": rows}
+        out[tool] = {"label": cfg.get("label") or TOOLBYK[tool]["label"], "cols": cols, "rows": rows}
     return out
 
 

@@ -253,9 +253,12 @@ def scan(fd, rat, band, timeout, quiet=False):
         if not r:
             continue
         try:
-            buf += os.read(fd, 65536)
+            chunk = os.read(fd, 65536)
         except BlockingIOError:
             continue
+        if not chunk:                                # readable but empty = the port hung up (modem reset / unplugged)
+            raise OSError("the modem's port closed (it reset or dropped off the USB)")
+        buf += chunk
         text = buf.decode(errors="replace")
         if re.search(r"\r\n(OK|ERROR|\+CME ERROR:[^\r]*)\r\n", text):
             break
@@ -268,6 +271,30 @@ def scan(fd, rat, band, timeout, quiet=False):
         err = re.search(r"(\+CME ERROR:[^\r\n]*|ERROR)", text)
         C.warn("  %s -> %s" % (cmd, err.group(1) if err else "no answer in %d s" % timeout))
     return text.splitlines()
+
+
+def _reconnect(fd, port, args, err):
+    """The modem's port went away mid-scan (a reset, or a USB drop - often power). Wait for it to come back and
+    carry on; if it does not, stop with a clear message (the dashboard's watchdog starts the scan again)."""
+    C.warn("  %s - waiting for the modem to come back..." % err)
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    release(port)
+    for _ in range(12):                                  # ~60 s
+        time.sleep(5)
+        p = args.port if args.port and os.path.exists(args.port) else (None if args.port else _probe_ports(args.imei))
+        if p:
+            try:
+                fd = open_port(p)
+            except OSError:
+                continue
+            command(fd, "ATE0", 2)
+            C.info("modem is back on %s" % p)
+            return fd
+    sys.exit("the modem did not come back within 60 s - check its USB cable / power (dmesg shows -71 errors "
+             "when the USB supply is short)")
 
 
 def umts_cell(text, plmn):
@@ -535,7 +562,9 @@ def main():
     ap = argparse.ArgumentParser(description="Reference cell scan with the CALYX / ALA440 modem (AT^NETSCAN).",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     ap.add_argument("--port", help="modem AT port (default: find it, usually /dev/ttyUSB2)")
-    ap.add_argument("--rat", choices=sorted(RAT), default="lte", help="what to scan (default lte)")
+    ap.add_argument("--rat", nargs="+", choices=sorted(RAT), default=["lte"],
+                    help="what to scan: gsm, umts, lte or all; several (e.g. --rat gsm umts) are scanned one "
+                         "after the other each loop (default lte)")
     ap.add_argument("--imei", help="use the CALYX with this IMEI (or its last digits) when two are plugged in")
     ap.add_argument("--usb", help="use the CALYX plugged in at this USB position (e.g. 3-4; the dashboard's Modems page "
                     "lists them) when two are plugged in")
@@ -589,12 +618,22 @@ def main():
         args.band = sorted(set(args.band or []) | set(bands))
         C.info("EARFCN %s -> scanning band %s" % (" ".join(map(str, args.earfcn)), " ".join(map(str, args.band))))
     keep = (lambda f: f in args.earfcn) if args.earfcn else (lambda f: True)
+    rats = list(dict.fromkeys(args.rat))                 # "--rat gsm umts" -> one scan of each, every loop
+    if "all" in rats:
+        rats = ["all"]
+    if len(rats) > 1:
+        C.info("scanning %s one after the other each loop" % " + ".join(r.upper() for r in rats))
     seen, neigh, n, pick_state = {}, {}, 0, {}
     try:
         while True:
             n += 1
-            for band in (args.band or [None]):
-                lines = scan(fd, RAT[args.rat], band, args.timeout)
+            jobs = [(rat, band) for rat in rats for band in (args.band or [None])]
+            for rat, band in jobs:
+                try:
+                    lines = scan(fd, RAT[rat], band, args.timeout)
+                except OSError as e:
+                    fd = _reconnect(fd, port, args, e)
+                    continue
                 if args.raw:
                     print("\n".join("   | " + l for l in lines if l.strip()), flush=True)
                 cells = parse(lines)
@@ -612,7 +651,7 @@ def main():
                         if c["level"] < old["level"]:
                             c["level"], c["rsrq"] = old["level"], old.get("rsrq")
                     seen[key] = c
-            for c in neighbours(fd):
+            for c in (neighbours(fd) if "lte" in rats or "all" in rats else []):
                 key = (c["freq"], c["pci"])
                 if key not in neigh or c["rsrp"] > neigh[key]["rsrp"]:
                     neigh[key] = c

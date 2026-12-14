@@ -42,7 +42,10 @@ QUECTEL_VENDOR = "2c7c"
 SLOTS = ("calyx1", "calyx2", "quectel")
 CALYX_ROLES = {"2g": ("2G", ["--rat", "gsm"]), "3g": ("3G", ["--rat", "umts"]),
                "4g": ("4G", ["--rat", "lte", "--pick"]),
-               "2g4g": ("2G + 3G + 4G (all)", ["--rat", "all", "--pick"])}
+               "2g3g": ("2G + 3G", ["--rat", "gsm", "umts"]),
+               "2g4g": ("2G + 4G", ["--rat", "gsm", "lte", "--pick"]),
+               "3g4g": ("3G + 4G", ["--rat", "umts", "lte", "--pick"]),
+               "all": ("2G + 3G + 4G (all)", ["--rat", "all", "--pick"])}
 QUECTEL_ROLES = {"5g": ("5G", ["--rat", "nr"]), "4g": ("4G", ["--rat", "lte"]), "5g4g": ("5G + 4G", ["--rat", "both"])}
 DEFAULTS = {
     "modems": {"calyx1": {"role": "2g", "usb": ""}, "calyx2": {"role": "4g", "usb": ""},
@@ -1367,7 +1370,7 @@ def part(sup, name, q):
         return {"rows": cells_rows(sup), "targets": read_targets()}
     if name == "modems":
         st = modems_state(sup)
-        st["results"] = {k: v for k, v in WD._results(sup, None).items() if k in ("modem", "modem2g", "modem5g")}
+        st["results"] = {k: v for k, v in WD._results(sup, None).items() if k in ("modem", "modem2g", "modem3g", "modem5g")}
         return st
     if name == "decode":
         return decode_state(sup)
