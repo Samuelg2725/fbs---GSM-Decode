@@ -340,6 +340,7 @@ def _quectel_lte(path, fresh_s):
 
 
 _CELL_CACHE = {"t": 0.0, "rows": []}
+TSEEN = {}                                               # target id -> when a cell matching it was last heard
 
 
 def _ident_text(tech, x):
@@ -459,6 +460,9 @@ def cells_rows(sup, light=False):
         r["alerts"] = len([a for a in dec.get("alerts", []) if a.get("key") == dk])
         r["df"] = dk == df_key
         m = match_targets(r, targets)
+        for t in m:
+            if r["t"] and r["t"] > TSEEN.get(t["id"], 0):
+                TSEEN[t["id"]] = r["t"]
         r["target"] = ", ".join(t.get("label") or t["id"] for t in m)
         r["target_ids"] = [t["id"] for t in m]
         if model is not None and tech != "UMTS":
@@ -641,6 +645,9 @@ def read_targets():
     return _read_json(fpath("targets.json"), {}).get("targets", [])
 
 
+_ID = [0]
+
+
 def _norm_target(t, source):
     def num(v):
         if v in (None, ""):
@@ -650,7 +657,8 @@ def _norm_target(t, source):
         except ValueError:
             return None
     tech = _TECH_WORDS.get(str(t.get("tech") or "").upper(), "")
-    out = {"id": str(t.get("id") or "t%d" % int(time.time() * 1000 % 1e10)),
+    _ID[0] += 1
+    out = {"id": str(t.get("id") or "t%d%03d" % (int(time.time() * 1000 % 1e10), _ID[0] % 1000)),
            "tech": tech,
            "chan": num(t.get("chan")), "cid": num(t.get("cid", t.get("pci", t.get("bsic")))),
            "cell_id": num(t.get("cell_id")), "tac": num(t.get("tac", t.get("lac"))),
@@ -697,6 +705,16 @@ def targets_action(sup, b):
                 ts = [x for x in ts if x["id"] != t["id"]] + [t]
                 n += 1
             msg = "%d target(s) saved" % n
+        elif act == "set":                                    # change some fields of one target
+            old = next((x for x in ts if x["id"] == b.get("id")), None)
+            if not old:
+                return {"msg": "no such target"}
+            t, err = _norm_target(dict(old, **(b.get("fields") or {})), old.get("source") or "manual")
+            if err:
+                return {"msg": err}
+            t["added"] = old.get("added")
+            ts = [t if x["id"] == t["id"] else x for x in ts]
+            msg = "target %s saved" % (t.get("label") or t["id"])
         elif act == "remove":
             ids = set(b.get("ids") or [b.get("id")])
             ts = [x for x in ts if x["id"] not in ids]
@@ -715,11 +733,64 @@ def targets_action(sup, b):
                     new.append(t)
             ts = keep + new
             msg = "%d target(s) from %s" % (len(new), src)
+            feeds = _read_json(fpath("targets.json"), {}).get("feeds", {})
+            feeds[src] = {"t": time.time(), "n": len(new), "from": b.get("from") or ""}
         else:
             return {"msg": "unknown action"}
-        _write_json(fpath("targets.json"), {"targets": ts, "updated": C.utc_iso()})
+        doc = _read_json(fpath("targets.json"), {})
+        if act == "replace":
+            doc["feeds"] = feeds
+        doc.update(targets=ts, updated=C.utc_iso())
+        _write_json(fpath("targets.json"), doc)
     _CELL_CACHE["t"] = 0
     return {"msg": msg, "targets": ts}
+
+
+def targets_state(sup):
+    """Every target with what it matches now: heard?, which cells, best level, decode / DF / alerts."""
+    rows = cells_rows(sup)
+    dec = decode_status()
+    alerts = dec.get("alerts") or []
+    drows = {d.get("key"): d for d in dec.get("rows") or []}
+    out = []
+    now = time.time()
+    for t in read_targets():
+        hits = [r for r in rows if t["id"] in r.get("target_ids", [])]
+        keys = [r["key"] for r in hits]
+        best = max((r for r in hits if r.get("rsrp") is not None), key=lambda r: r["rsrp"], default=None)
+        al = [a for a in alerts if a.get("key") in keys or any(a.get("key") == "%s:%s" % (r["tech"], r["chan"])
+                                                                for r in hits)]
+        dstat = sorted({r.get("decode") for r in hits if r.get("decode")})
+        mism = [drows[k].get("mismatch") for k in keys if drows.get(k, {}).get("mismatch")]
+        seen = TSEEN.get(t["id"])
+        x = dict(t)
+        x.update(heard=bool(hits), n_cells=len(hits), cells=", ".join(keys[:6]) + (" ..." if len(keys) > 6 else ""),
+                 best_key=best["key"] if best else (keys[0] if keys else ""),
+                 best_level=best["rsrp"] if best else None, by=", ".join(sorted({r["source"] for r in hits})),
+                 last_heard=seen, ago_s=round(now - seen) if seen else None,
+                 decode=", ".join(dstat), df=any(r.get("df") for r in hits), n_alerts=len(al),
+                 last_alert=("%s: %s" % (al[-1]["kind"], al[-1]["text"])) if al else "",
+                 mismatch="; ".join(mism))
+        out.append(x)
+    out.sort(key=lambda x: (not x["heard"], -(x.get("priority") or 0), x.get("label") or ""))
+    doc = _read_json(fpath("targets.json"), {})
+    feeds = [dict(v, source=k) for k, v in (doc.get("feeds") or {}).items()]
+    srcs = {}
+    for t in out:
+        srcs[t.get("source") or "manual"] = srcs.get(t.get("source") or "manual", 0) + 1
+    return {"targets": out, "rows": [r for r in rows if r.get("target_ids")], "feeds": feeds, "sources": srcs,
+            "auto": AUTO["log"][::-1], "auto_enabled": settings()["auto"].get("enabled", True),
+            "updated": doc.get("updated"), "heard": sum(1 for t in out if t["heard"]), "total": len(out)}
+
+
+def target_now(sup, b):
+    """Decode now / DF now for one target, with the same rules as the form."""
+    t = next((x for x in read_targets() if x["id"] == b.get("id")), None)
+    if not t:
+        return {"msg": "no such target"}
+    spec = {k: t.get(k) for k in ("tech", "chan", "cid", "cell_id", "tac", "operator", "label")}
+    return spec_action(sup, {"to": "df" if b.get("what") == "df" else "decode", "specs": [spec],
+                             "save_unheard": False})
 
 
 # ------------------------------------------------------------------------------------- cell specs (one form)
@@ -919,10 +990,65 @@ def df_cell(sup, r):
                                 "cell_id": r.get("cell_id")})
 
 
+WATCH = {"want": set(), "down": {}, "restarts": {}}       # jobs you started that should keep running
+WATCHED = ("m_calyx1", "m_calyx2", "m_quectel", "decode")
+
+
+def _track_wanted(sup):
+    """Remember which modem / decode jobs were started (wanted) and which were stopped on purpose."""
+    start0, stop0 = sup.start, sup.stop
+
+    def start(name, *a, **k):
+        r = start0(name, *a, **k)
+        if name in WATCHED and sup.running(name):
+            WATCH["want"].add(name)
+        return r
+
+    def stop(name, *a, **k):
+        if not WATCH.get("healing"):
+            WATCH["want"].discard(name)
+        return stop0(name, *a, **k)
+    sup.start, sup.stop = start, stop
+
+
+def watchdog_tick(sup, now=None):
+    """A wanted job that died is started again after 20 s; at most 6 times in 30 min, then left for you."""
+    now = now or time.time()
+    for name in sorted(WATCH["want"]):
+        if sup.running(name):
+            WATCH["down"].pop(name, None)
+            continue
+        t_down = WATCH["down"].setdefault(name, now)
+        if now - t_down < 20:
+            continue
+        recent = [t for t in WATCH["restarts"].get(name, []) if now - t < 1800]
+        if len(recent) >= 6:
+            if len(recent) == 6:
+                _auto_note("watchdog: %s keeps stopping - gave up after 6 restarts in 30 min (see its log)" % name)
+                recent.append(now)
+            WATCH["restarts"][name] = recent
+            continue
+        WATCH["healing"] = True
+        try:
+            msg = sup.start(name)
+        finally:
+            WATCH["healing"] = False
+        recent.append(now)
+        WATCH["restarts"][name] = recent
+        WATCH["down"].pop(name, None)
+        _auto_note("watchdog: %s had stopped - restarted (%s)" % (name, msg))
+
+
 def start_auto_thread(sup):
+    _track_wanted(sup)
+
     def loop():
         while True:
             time.sleep(5)
+            try:
+                watchdog_tick(sup)
+            except Exception as e:                       # noqa: BLE001
+                _auto_note("watchdog error: %s" % e)
             try:
                 auto_tick(sup)
             except Exception as e:                       # noqa: BLE001
@@ -1099,7 +1225,7 @@ def live(sup):
                        "alerts": len(alerts), "last_alert": alerts[-1] if alerts else None,
                        "round_s": dec.get("round_s"), "stale": dec.get("stale", False)},
             "cells": counts, "targets": len(read_targets()),
-            "targets_hit": sum(1 for r in rows if r.get("target_ids")),
+            "targets_hit": len({i for r in rows for i in r.get("target_ids", [])}),
             "rec": {"on": WD.REC["on"], "label": WD.REC["label"], "rows": WD.REC["rows"]},
             "hw": WD.hw_present(), "blades": len(C.list_blades()), "auto": AUTO["log"][-5:]}
 
@@ -1136,6 +1262,8 @@ def part(sup, name, q):
         return {"settings": settings(), "blades": blades(), "calyx": calyx_devices(), "quectel": quectel_devices(),
                 "gain": G.summary(), "targets": read_targets(), "spacing": sup.spacing, "auto": AUTO["log"],
                 "field": field()}
+    if name == "targets":
+        return targets_state(sup)
     if name == "log":
         return {"lines": log_lines(sup, (q.get("job") or [""])[0], int((q.get("n") or ["400"])[0]))}
     return {"error": "unknown part %s" % name}
@@ -1149,6 +1277,8 @@ def post(sup, path, b):
         return targets_action(sup, b)
     if path == "spec":
         return spec_action(sup, b)
+    if path == "target_now":
+        return target_now(sup, b)
     if path == "settings":
         patch = {k: v for k, v in b.items() if k in ("modems", "blades", "decode", "df", "auto", "region")}
         if b.get("spacing"):

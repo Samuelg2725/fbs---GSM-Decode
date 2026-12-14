@@ -145,6 +145,86 @@ def usb_reset_quectel():
     return n
 
 
+def quectel_on_usb():
+    """Is a Quectel (vendor 2c7c) on the USB bus at all?"""
+    for d in glob.glob("/sys/bus/usb/devices/*"):
+        try:
+            if open(os.path.join(d, "idVendor")).read().strip().lower() == "2c7c":
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def usb_kernel_notes(n=8):
+    """The kernel's last USB messages about the modem (disconnects, resets, over-current) - the usual 'why'."""
+    try:
+        out = subprocess.run(["dmesg", "--ctime"], capture_output=True, text=True, timeout=5).stdout
+    except Exception:                                # noqa: BLE001
+        return []
+    keep = re.compile(r"2c7c|disconnect|over-current|reset (high|super)speed|option1|qmi_wwan|ttyUSB|cdc_wdm|"
+                      r"device descriptor read|unable to enumerate", re.I)
+    return [l for l in out.splitlines() if keep.search(l)][-n:]
+
+
+def diagnose(port):
+    """-> (why, at_ok). Why a sweep got no answer: the modem left the USB, its AT port is dead, or it answers AT
+    but the sweep itself hangs inside the modem."""
+    if not quectel_on_usb():
+        return "the Quectel has dropped off the USB (power, cable, hub or heat) - it is not on the bus", False
+    if not port or not os.path.exists(port):
+        return "the Quectel is on the USB but its AT port %s has gone (it re-enumerated)" % port, False
+    if modemmanager_running() and not os.path.exists("/etc/udev/rules.d/77-fbs-modem-ignore.rules"):
+        return "ModemManager is running and may be taking the modem's replies", False
+    try:
+        fd = open_port(port)
+    except OSError as e:
+        return "cannot open %s (%s)" % (port, e), False
+    try:
+        os.write(fd, b"AT\r")                          # any character aborts a sweep still running
+        time.sleep(0.3)
+        ok = "OK" in command(fd, "AT", 3)
+    except OSError:
+        ok = False
+    finally:
+        os.close(fd)
+    if ok:
+        return "the modem answers AT but the sweep never finished (its scanner hung)", True
+    return "the modem is on the USB but does not answer AT (firmware hung)", False
+
+
+def heal(port, step, bands):
+    """Try to bring a stuck Quectel back. step 1: abort + retry (done by diagnose); 2: reboot the modem
+    (AT+CFUN=1,1); 3+: USB reset (like unplugging it). Returns the AT port to use next (may change), or None."""
+    if step >= 2:
+        did = False
+        if step == 2 and port and os.path.exists(port):
+            try:
+                fd = open_port(port)
+                try:
+                    did = "OK" in command(fd, "AT+CFUN=1,1", 5)
+                finally:
+                    os.close(fd)
+            except OSError:
+                did = False
+            if did:
+                C.warn("  self-heal: rebooting the modem (AT+CFUN=1,1) - back in about 30 s")
+        if not did:
+            C.warn("  self-heal: resetting the Quectel's USB (like unplugging and replugging it)")
+            usb_reset_quectel()
+        time.sleep(20)
+        release(port)
+        port = find_port(None, wait_s=120, reset_after_s=10 ** 6)
+        if port:
+            C.info("  self-heal: the Quectel is back on %s" % port)
+            if bands:
+                try:
+                    set_bands(port, bands, quiet=True)
+                except Exception:                    # noqa: BLE001
+                    pass
+    return port
+
+
 def find_port(given, wait_s=180, reset_after_s=100):
     """The Quectel's AT port. A modem still finishing a sweep from a scan that was just stopped answers nothing
     for up to ~2 min, so if a Quectel is plugged in (USB vendor 2c7c) but silent, keep asking until it answers.
@@ -380,6 +460,7 @@ def main():
     C.info("Quectel on %s - %s sweeps with %s. Ctrl-C to stop." % (port, {"nr": "5G", "lte": "4G",
                                                                           "both": "5G + 4G"}[args.rat], cmd))
     npass = 0
+    fails = 0
     try:
         while True:
             npass += 1
@@ -389,8 +470,15 @@ def main():
                 what = ("only band(s) %s (full sweep every %d)" % (focus, args.full_every) if use_focus
                         else "full sweep %s" % full)
                 C.info("  pass %d: %s" % (npass, what))
-            fd = open_port(port)
+            text, secs = "", 0.0
             try:
+                fd = open_port(port)
+            except OSError as e:
+                C.warn("  pass %d: cannot open %s (%s)" % (npass, port, e))
+                fd = None
+            try:
+                if fd is None:
+                    raise OSError("no port")
                 command(fd, "ATE0", 2)
                 t0 = time.time()
                 C.status("  pass %d: modem sweeping (usually 30 s - 2 min)..." % npass)
@@ -406,19 +494,39 @@ def main():
                         pass
                     raise
                 secs = time.time() - t0
+            except OSError:
+                pass
             finally:
-                os.close(fd)
+                if fd is not None:
+                    os.close(fd)
             C.clear_status()
             with open(RAW, "a") as fh:
                 fh.write("=== %s pass %d %s (%.1f s)\n%s\n" % (C.utc_iso(), npass, cmd, secs, text))
             if "ERROR" in text or not text.strip():
                 C.warn("  pass %d: %s after %.0f s%s" % (
-                    npass, "modem said ERROR" if "ERROR" in text else "no answer", secs,
-                    " - is ModemManager running? sudo systemctl stop ModemManager" if not text.strip() else ""))
+                    npass, "modem said ERROR" if "ERROR" in text else "no answer", secs, ""))
                 if not args.loop:
                     return 1
-                time.sleep(5)
+                fails += 1
+                why, at_ok = diagnose(port)
+                C.warn("  self-heal %d: %s" % (fails, why))
+                for line in usb_kernel_notes():
+                    print("     kernel: " + line, flush=True)
+                with open(RAW, "a") as fh:
+                    fh.write("=== %s self-heal %d: %s\n" % (C.utc_iso(), fails, why))
+                step = 1 if (fails == 1 and at_ok) else (2 if fails <= 2 and at_ok else 3)
+                if step == 1:
+                    C.info("  self-heal: sweep aborted, trying again")
+                    time.sleep(5)
+                    continue
+                if fails > 6:
+                    sys.exit("the Quectel did not recover after %d tries - unplug and replug it (or power-cycle the "
+                             "EBD070); the dashboard will try again later" % fails)
+                port = heal(port, step, full) or port
                 continue
+            if fails:
+                C.info("  self-heal: the Quectel is working again after %d failed pass(es)" % fails)
+            fails = 0
             cells = parse(text)
             if focus_on and (not focus or (npass - 1) % max(1, args.full_every) == 0):
                 seen = sorted({int(str(c["band"]).lstrip("nN")) for c in cells
