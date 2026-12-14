@@ -216,7 +216,8 @@ def slot_cmd(slot):
     if not usb and len(calyx_devices()) >= 1:
         other = "Calyx 2" if slot == "calyx1" else "Calyx 1"
         return None, "no free Calyx on the USB - the one plugged in is used by %s" % other
-    return [sys.executable, "modem_scan.py", "--loop"] + CALYX_ROLES[role][1] + (["--usb", usb] if usb else []), None
+    auto = [] if s.get("usb") else ["--usb-auto"]          # not bound by you: the scan may move to another Calyx
+    return [sys.executable, "modem_scan.py", "--loop"] + CALYX_ROLES[role][1] + (["--usb", usb] + auto if usb else []), None
 
 
 def decode_cmd():

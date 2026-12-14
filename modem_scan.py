@@ -339,6 +339,19 @@ def wait_for_modem(args, why):
             except OSError:
                 pass
         waited = time.time() - t0
+        if getattr(args, "usb_auto", False) and usb and waited > 60:
+            # not bound to this socket by you: take any other free Calyx (the lock stops us taking one in use)
+            os.environ.pop("FBS_MODEM_USB", None)
+            p = _probe_ports(args.imei)
+            if p:
+                new = usb_device(p)
+                C.warn("  nothing answers at USB %s - using the free Calyx at USB %s instead" % (usb, new))
+                args.usb = new
+                os.environ["FBS_MODEM_USB"] = new
+                fd = open_port(p)
+                command(fd, "ATE0", 2)
+                return fd, p
+            os.environ["FBS_MODEM_USB"] = usb
         if time.time() >= next_kick:
             load_driver()
             on_usb = bool(usb) and os.path.exists("/sys/bus/usb/devices/%s" % usb)
@@ -633,6 +646,9 @@ def main():
     ap.add_argument("--imei", help="use the CALYX with this IMEI (or its last digits) when two are plugged in")
     ap.add_argument("--usb", help="use the CALYX plugged in at this USB position (e.g. 3-4; the dashboard's Modems page "
                     "lists them) when two are plugged in")
+    ap.add_argument("--usb-auto", dest="usb_auto", action="store_true",
+                    help="the --usb socket was only the first free Calyx (not bound by you): if nothing answers there "
+                         "for a minute, use any other free Calyx instead")
     ap.add_argument("--earfcn", type=int, nargs="+",
                     help="only these LTE carriers (the modem scans their band; other carriers are left out)")
     ap.add_argument("--band", type=int, nargs="+", help="only these bands (LTE e.g. 20 3 1 8 7; GSM 1=900 2=1800)")
