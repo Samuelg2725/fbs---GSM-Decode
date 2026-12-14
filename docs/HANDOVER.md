@@ -124,6 +124,8 @@ The Pi uses the same `webapi.py` code, so **both must be updated** after a chang
   **Fixed this session:** a port that hung up mid-scan (modem reset / USB drop) used to spin at 100% CPU with
   the scan timer climbing forever; now it prints "the modem's port closed - waiting for the modem to come
   back", waits up to 60 s, else exits and the watchdog restarts it after 20 s.
+  **Hung scans:** a scan with no answer after `--timeout` (now 180 s, was 600 s) counts as a hang: the modem's
+  radio is restarted (AT+CFUN=0 / 1) and the loop carries on; 3 hangs in a row -> exit, the watchdog restarts it.
 - `quectel_scan.py` - Quectel 5G/4G scans (`--rat nr|lte|both`, `--uk`).
 - Results: `~/field/modem_cells.csv` (`utc,rat,freq,pci_or_bsic,plmn,tac_or_lac,cell_id,enb,sector,level_dbm,rsrq,barred`),
   `~/field/modem5g_cells.csv`.

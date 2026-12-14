@@ -273,6 +273,18 @@ def scan(fd, rat, band, timeout, quiet=False):
     return text.splitlines()
 
 
+def _unstick(fd, n):
+    """A scan got no answer before the timeout: stop it and restart the modem's radio (AT+CFUN=0 then 1) so the
+    next scan starts clean, instead of waiting on a modem that has hung."""
+    C.warn("  the modem did not finish the scan - restarting its radio (%d in a row)" % n)
+    command(fd, "AT", 3)                                 # any character aborts a running AT command
+    command(fd, "AT+CFUN=0", 15)
+    time.sleep(2)
+    command(fd, "AT+CFUN=1", 15)
+    time.sleep(3)
+    command(fd, "ATE0", 2)
+
+
 def _reconnect(fd, port, args, err):
     """The modem's port went away mid-scan (a reset, or a USB drop - often power). Wait for it to come back and
     carry on; if it does not, stop with a clear message (the dashboard's watchdog starts the scan again)."""
@@ -571,7 +583,9 @@ def main():
     ap.add_argument("--earfcn", type=int, nargs="+",
                     help="only these LTE carriers (the modem scans their band; other carriers are left out)")
     ap.add_argument("--band", type=int, nargs="+", help="only these bands (LTE e.g. 20 3 1 8 7; GSM 1=900 2=1800)")
-    ap.add_argument("--timeout", type=float, default=600, help="seconds to wait per scan (default 600)")
+    ap.add_argument("--timeout", type=float, default=180,
+                    help="seconds to wait per scan before the modem counts as stuck and its radio is restarted "
+                         "(default 180)")
     ap.add_argument("--loop", action="store_true", help="scan again and again; the table keeps every cell seen")
     ap.add_argument("--raw", action="store_true", help="also print the modem's raw answer")
     ap.add_argument("--sdr", action="store_true",
@@ -624,6 +638,7 @@ def main():
     if len(rats) > 1:
         C.info("scanning %s one after the other each loop" % " + ".join(r.upper() for r in rats))
     seen, neigh, n, pick_state = {}, {}, 0, {}
+    stuck = 0
     try:
         while True:
             n += 1
@@ -634,6 +649,14 @@ def main():
                 except OSError as e:
                     fd = _reconnect(fd, port, args, e)
                     continue
+                if not any(l.strip() in ("OK", "ERROR") or "CME ERROR" in l for l in lines):
+                    stuck += 1                           # no answer at all: the modem hung on this scan
+                    _unstick(fd, stuck)
+                    if stuck >= 3:
+                        sys.exit("the modem hung on %d scans in a row - stopping (the dashboard restarts it); if "
+                                 "it keeps happening, power-cycle the modem / check its USB power" % stuck)
+                    continue
+                stuck = 0
                 if args.raw:
                     print("\n".join("   | " + l for l in lines if l.strip()), flush=True)
                 cells = parse(lines)
