@@ -204,7 +204,7 @@ def slot_cmd(slot):
         return None, "%s has no role set" % slot
     usb = slot_device(slot)
     if not usb and len(calyx_devices()) >= 1:
-        return None, "only one Calyx is plugged in - it is used by the other slot"
+        return None, "no second Calyx on the USB - the one plugged in is used by Calyx 1"
     return [sys.executable, "modem_scan.py", "--loop"] + CALYX_ROLES[role][1] + (["--usb", usb] if usb else []), None
 
 
