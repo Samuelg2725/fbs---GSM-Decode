@@ -376,7 +376,7 @@ function renderPills(d) {
   const c = d.cells || {};
   const s = d.sys || {};
   const pills = [];
-  pills.push(`<span class="pill link ${mods ? "ok" : ""}" data-go="modems"><span class="dot ${mods ? "on" : ""}"></span>Modems <b>${mods}/3</b> &middot; 2G <b>${c.GSM || 0}</b> 4G <b>${c.LTE || 0}</b> 5G <b>${c.NR || 0}</b></span>`);
+  pills.push(`<span class="pill link ${mods ? "ok" : ""}" data-go="modems"><span class="dot ${mods ? "on" : ""}"></span>Modems <b>${mods}/3</b> &middot; 2G <b>${c.GSM || 0}</b> 3G <b>${c.UMTS || 0}</b> 4G <b>${c.LTE || 0}</b> 5G <b>${c.NR || 0}</b></span>`);
   const dc = d.decode || {};
   pills.push(`<span class="pill link ${dc.running ? "ok" : ""} ${dc.stale ? "warn" : ""}" data-go="decode"><span class="dot ${dc.running ? "on" : ""}"></span>Decode <b>${dc.rows || 0}</b>${dc.alerts ? ` <span class="badge bad">${dc.alerts}</span>` : ""}${dc.round_s ? ` <span class="faint">${fx(dc.round_s, 1)}s/round</span>` : ""}</span>`);
   const df = d.df || {};
@@ -390,7 +390,7 @@ function renderPills(d) {
   $$("#pills [data-go]").forEach(p => p.onclick = () => { location.hash = p.dataset.go; });
   const nb = (k, v, cls) => { const e = $("#nb-" + k); if (!e) return; e.style.display = v ? "" : "none"; e.textContent = v || ""; e.className = "badge " + (cls || ""); };
   nb("decode", dc.alerts, "bad");
-  nb("cells", (c.GSM || 0) + (c.LTE || 0) + (c.NR || 0));
+  nb("cells", (c.GSM || 0) + (c.UMTS || 0) + (c.LTE || 0) + (c.NR || 0));
   nb("modems", mods ? mods + "/3" : "", "ok");
   nb("df", df.running ? "on" : "", "ok");
   nb("targets", d.targets ? `${d.targets_hit}/${d.targets}` : "", d.targets_hit ? "bad" : "");
@@ -546,7 +546,7 @@ P.overview = {
     const slotLine = m.map(x => `<div class="row"><span class="dot ${x.running ? "on" : ""}"></span>${esc(x.label)} <span class="muted">${esc((x.roles.find(r => r[0] === x.role) || ["", "off"])[1])}</span>${x.present ? "" : ` <span class="st warn">not plugged in</span>`}</div>`).join("");
     const b = df.bearing;
     $("#ov-cards").innerHTML = `
-      <div class="card click" onclick="location.hash='cells'"><h3>Cells heard</h3><div class="big">${(c.GSM || 0) + (c.LTE || 0) + (c.NR || 0)}</div><div class="sub">2G ${c.GSM || 0} &middot; 4G ${c.LTE || 0} &middot; 5G ${c.NR || 0}${d.targets ? ` &middot; <span class="${d.targets_hit ? "err" : ""}">targets heard ${d.targets_hit}/${d.targets}</span>` : ""}</div></div>
+      <div class="card click" onclick="location.hash='cells'"><h3>Cells heard</h3><div class="big">${(c.GSM || 0) + (c.UMTS || 0) + (c.LTE || 0) + (c.NR || 0)}</div><div class="sub">2G ${c.GSM || 0} &middot; 3G ${c.UMTS || 0} &middot; 4G ${c.LTE || 0} &middot; 5G ${c.NR || 0}${d.targets ? ` &middot; <span class="${d.targets_hit ? "err" : ""}">targets heard ${d.targets_hit}/${d.targets}</span>` : ""}</div></div>
       <div class="card click" onclick="location.hash='modems'"><h3>Modems</h3>${slotLine || `<div class="sub">loading...</div>`}</div>
       <div class="card click" onclick="location.hash='decode'"><h3><span class="dot ${dc.running ? "on" : ""}"></span>Decode service</h3><div class="big">${dc.rows || 0} <span class="sub">cells</span></div><div class="sub">${dc.running ? "running" : "stopped"}${dc.round_s ? ` &middot; ${fx(dc.round_s, 1)} s a round` : ""}${dc.alerts ? ` &middot; <span class="err">${dc.alerts} alerts</span>` : ""}</div></div>
       <div class="card click" onclick="location.hash='df'"><h3><span class="dot ${df.running ? "on" : ""}"></span>Direction finding</h3><div class="big">${b && isNum(b.bearing) && df.running ? fx(b.bearing, 0) + "&deg;" : "&ndash;"}</div><div class="sub">${esc(df.key || df.mode)}${b && isNum(b.conf) ? ` &middot; confidence ${fx(b.conf, 2)}` : ""}</div></div>
@@ -564,11 +564,11 @@ P.overview = {
 P.cells = {
   parts: ["cells"], every: 3000,
   mount(el) {
-    const f = store.get("cells-filter", {GSM: true, LTE: true, NR: true, targets: false, watched: false});
+    const f = Object.assign({UMTS: true}, store.get("cells-filter", {GSM: true, LTE: true, NR: true, targets: false, watched: false}));
     this.f = f;
-    el.innerHTML = `<div class="row section"><div class="seg" id="cf">${["GSM", "LTE", "NR"].map(t => `<button data-t="${t}" class="${f[t] ? "on" : ""}">${TECH[t]}</button>`).join("")}</div>
+    el.innerHTML = `<div class="row section"><div class="seg" id="cf">${["GSM", "UMTS", "LTE", "NR"].map(t => `<button data-t="${t}" class="${f[t] ? "on" : ""}">${TECH[t]}</button>`).join("")}</div>
       <div class="seg"><button data-x="targets" class="${f.targets ? "on" : ""}">&#9873; targets only</button><button data-x="watched" class="${f.watched ? "on" : ""}">decoding only</button></div>
-      <span class="spacer"></span><span class="hint" style="margin:0">Every 2G / 4G / 5G cell the modems hear. <b>DF</b> points the DF blade at one cell; <b>Decode</b> adds it to the decode service (any number).</span></div><div id="cells-t"></div>`;
+      <span class="spacer"></span><span class="hint" style="margin:0">Every 2G / 3G / 4G / 5G cell the modems or SDR hear. <b>DF</b> points the DF blade at one cell; <b>Decode</b> adds it to the decode service (any number).</span></div><div id="cells-t"></div>`;
     $$("#cf button, .seg [data-x]", el).forEach(b => b.onclick = () => {
       const k = b.dataset.t || b.dataset.x; f[k] = !f[k]; b.classList.toggle("on", f[k]); store.set("cells-filter", f); this.show();
     });

@@ -632,10 +632,17 @@ def _wkey(e):
     return "%s:%s" % (e.get("tech"), e.get("chan")) + ("" if e.get("id") in (None, "") else ":%s" % e["id"])
 
 
-def decode_status():
+def decode_status(raw=False):
+    """The decode service's last status. Its rows are kept only for cells still on the decode list (the cell, or
+    its whole channel): a cell you removed or cleared from Decode stops showing as "SDR decoded" straight away,
+    even while the service is stopped and its status file still holds the old row."""
     s = _read_json(fpath("decode_status.json"), {})
     if s and s.get("running") and time.time() - s.get("t", 0) > 60:
         s["stale"] = True
+    if s and not raw and s.get("rows"):
+        watch = {_wkey(e) for e in read_watch()["entries"]}
+        s["rows"] = [r for r in s["rows"] if r.get("key") in watch or
+                     "%s:%s" % (r.get("tech"), r.get("chan")) in watch]
     return s
 
 
@@ -709,7 +716,7 @@ def decode_action(sup, b):
             w["entries"] = []
             msg = "watch list cleared"
         elif act == "clear_alerts":
-            s = decode_status()
+            s = decode_status(raw=True)
             if s:
                 s["alerts"] = []
                 _write_json(fpath("decode_status.json"), s)
