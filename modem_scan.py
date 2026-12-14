@@ -303,6 +303,20 @@ def usb_rebind(usb):
     return True
 
 
+def _usb_state(usb):
+    """One line on what the USB socket shows: nothing / the modem without serial ports / ports that do not answer."""
+    if not usb:
+        return "looking on every USB socket"
+    d = "/sys/bus/usb/devices/%s" % usb
+    if not os.path.exists(d):
+        return "NOTHING on USB %s (unplugged, no power, or the modem is restarting)" % usb
+    ttys = sorted({os.path.basename(t) for t in glob.glob(os.path.join(d, "*", "ttyUSB*"))}, key=lambda p: (len(p), p))
+    if not ttys:
+        return "the modem is on USB %s but has no serial ports yet (still starting / driver)" % usb
+    return "the modem is on USB %s (%s) but does not answer AT - if this lasts, unplug it for 10 s" % (
+        usb, " ".join(ttys))
+
+
 def wait_for_modem(args, why):
     """Wait - for as long as it takes - until this scan's modem answers again; -> (fd, port). Calyx modems take
     30-90 s to boot after a reset. Every few minutes a software re-plug of its USB socket and a driver reload.
@@ -332,7 +346,7 @@ def wait_for_modem(args, why):
             next_kick = time.time() + (300 if waited > 600 else 120)
         if time.time() - last_note > 30:
             last_note = time.time()
-            C.status("  waiting for the modem: %.0f s" % waited)
+            C.status("  waiting for the modem: %.0f s - %s" % (waited, _usb_state(usb)))
 
 
 def _reconnect(fd, port, args, err):
