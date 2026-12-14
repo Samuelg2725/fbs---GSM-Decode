@@ -736,8 +736,75 @@ class Supervisor(object):
         return "DF idle (auto); start it to follow the modem's pick"
 
     def stop_all(self):
+        """Stop every tool at once (Ctrl-C to all, then TERM / KILL whatever is left after ~8 s)."""
+        with self.lock:
+            procs = [i["proc"] for i in self.procs.values()]
+        for sig, wait in ((signal.SIGINT, 80), (signal.SIGTERM, 20), (signal.SIGKILL, 20)):
+            left = [p for p in procs if p.poll() is None]
+            if not left:
+                break
+            for p in left:
+                try:
+                    os.killpg(os.getpgid(p.pid), sig)
+                except (OSError, ProcessLookupError):
+                    pass
+            for _ in range(wait):
+                if all(p.poll() is not None for p in left):
+                    break
+                time.sleep(0.1)
         for name in list(self.procs):
             self.stop(name)
+
+
+def kill_leftovers():
+    """Tools a previous dashboard started and never stopped (it was killed without Ctrl-C): they keep the modems
+    and the blade busy and write into the same logs. A dashboard tool is a session leader (start_new_session)
+    running a script from this folder whose parent is gone (adopted by init) - a tool you started yourself in a
+    terminal is not, so it is left alone. Returns what was stopped."""
+    me, found = os.getpid(), []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit() or int(pid) == me:
+            continue
+        pid = int(pid)
+        try:
+            stat = open("/proc/%d/stat" % pid).read()
+            fields = stat[stat.rindex(")") + 2:].split()
+            ppid, sid = int(fields[1]), int(fields[3])
+            cwd = os.path.realpath("/proc/%d/cwd" % pid)
+            cmd = open("/proc/%d/cmdline" % pid, "rb").read().replace(b"\0", b" ").decode(errors="replace")
+        except (OSError, ValueError, IndexError):
+            continue
+        if sid != pid or cwd != os.path.realpath(HERE) or ".py" not in cmd or "webdash.py" in cmd:
+            continue
+        try:
+            pcomm = open("/proc/%d/comm" % ppid).read().strip() if ppid > 1 else "init"
+        except OSError:
+            pcomm = "?"
+        if ppid != 1 and pcomm not in ("systemd", "init", "?"):
+            continue
+        found.append((pid, cmd.strip()[:90]))
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+        alive = []
+        for pid, _ in found:
+            try:
+                os.killpg(pid, sig)
+                alive.append(pid)
+            except (OSError, ProcessLookupError):
+                pass
+        if not alive:
+            break
+        for _ in range(40):
+            if not any(os.path.exists("/proc/%d" % p) and "zombie" not in _state(p) for p in alive):
+                break
+            time.sleep(0.1)
+    return found
+
+
+def _state(pid):
+    try:
+        return open("/proc/%d/status" % pid).read().split("State:")[1].split("\n")[0].lower()
+    except (OSError, IndexError):
+        return "zombie"
 
     def clear_log(self, name=None):
         """Truncate one tool's output log (or all of them) so the live-output pane starts fresh. A running tool
@@ -3011,6 +3078,13 @@ def main():
     FIELD_DIR = field
     sup = Supervisor(field, args.spacing)
     Handler.sup = sup
+    for pid, cmd in kill_leftovers():
+        C.warn("stopped a tool left running by an earlier dashboard: pid %d  %s" % (pid, cmd))
+
+    def on_term(signum, frame):                          # pkill / systemctl stop: stop the tools too
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGHUP, on_term)
     W.MON.start()
     W.start_auto_thread(sup)
     srv = ThreadingHTTPServer((args.bind, args.port), Handler)
