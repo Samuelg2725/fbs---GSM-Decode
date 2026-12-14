@@ -19,6 +19,10 @@ REPO="$(cd "$(dirname "$0")" && pwd)"
 RUSER="${SUDO_USER:-$(logname 2>/dev/null || echo pi)}"
 RHOME="$(getent passwd "$RUSER" | cut -d: -f6)"
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+if ! grep -qs "Raspberry Pi" /proc/device-tree/model && [ "$FBS_FORCE_PI" != 1 ]; then
+    echo "this is not a Raspberry Pi - setup_pi.sh is for the MODEM BOX only. On the mini PC run setup_timeserver.sh."
+    exit 1
+fi
 
 echo "== 1/5 name and network (fbs-pi, $PI_IP)"
 hostnamectl set-hostname fbs-pi || true
