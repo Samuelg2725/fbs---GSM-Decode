@@ -168,13 +168,30 @@ def main():
             "over-current": r"over-current|overcurrent", "under-voltage": r"[Uu]ndervoltage|under-voltage",
             "reset": r"reset (high|full|super)-speed", "port converter gone": r"converter now disconnected",
             "cannot enumerate": r"unable to enumerate|device descriptor read"}
+    up = float(rd("/proc/uptime").split()[0] or 0)
+    print("   up for %.0f min" % (up / 60))
     for name, p in pats.items():
-        n = len(re.findall(p, klog))
-        print("   %-26s %d" % (name, n))
-        if n and name != "reset":
-            bad("kernel log: %d x %s - the modems are dropping off the USB (power or cable)" % (n, name))
-        elif name == "reset" and n > 6:
-            bad("kernel log: %d USB resets - a modem keeps restarting / the hub is struggling" % n)
+        print("   %-26s %d" % (name, len(re.findall(p, klog))))
+    drops = {}                                       # usb position -> [seconds since boot of each disconnect]
+    for m in re.finditer(r"\[\s*([\d.]+)\][^\n]*usb ([\d-]+[\d.]*): USB disconnect", klog):
+        drops.setdefault(m.group(2), []).append(float(m.group(1)))
+    kinds = {d["usb"]: d["kind"] for d in devs}
+    for usb, ts in sorted(drops.items()):
+        late = [t for t in ts if t > 60]             # the first minute after boot is the modems starting up
+        print("   USB %-6s (%s) dropped off %d x, last %.0f min ago" % (
+            usb, kinds.get(usb, "gone now"), len(ts), (up - ts[-1]) / 60))
+        if late:
+            bad("%s at USB %s dropped off the USB %d x since boot (last %.0f min ago)%s" % (
+                kinds.get(usb, "a device"), usb, len(late), (up - late[-1]) / 60,
+                " and could not come back at first (error -71: power or cable)" if re.search(
+                    r"usb %s:[^\n]*error -71" % re.escape(usb), klog) else ""))
+    q = [l for l in klog.splitlines() if re.search(r"2c7c|Quectel|RG255", l, re.I)]
+    if not any(d["vendor"] == "2c7c" for d in devs):
+        bad("the Quectel (5G) is NOT on the USB at all%s - check its power and cable (it needs the most current of the three)" % (
+            " (it was seen earlier this boot, then dropped)" if q else " (never seen this boot)"))
+    print("   Quectel in the kernel log: %d lines" % len(q))
+    for l in q[-5:]:
+        print("   | " + l[:150])
     lines = [l for l in klog.splitlines() if re.search("|".join(pats.values()), l)]
     for l in lines[-12:]:
         print("   | " + l[:150])
@@ -278,8 +295,41 @@ def main():
                 % os.path.basename(f))
 
     # ------------------------------------------------------------------ network to the mini PC
-    head("8. link to the mini PC")
+    head("8. network (the Calyx are also USB network cards: usb0 / usb1)")
     print("   " + " | ".join(l.strip() for l in sh("ip -4 -o addr show | awk '{print $2, $4}'").splitlines()))
+    routes = sh("ip route show default").strip().splitlines()
+    for r in routes:
+        print("   default route: " + r)
+    modem_if = []
+    for n in sorted(glob.glob("/sys/class/net/*")):
+        v = ""
+        d = os.path.realpath(os.path.join(n, "device"))
+        for _ in range(6):
+            v = rd(os.path.join(d, "idVendor")).lower()
+            if v:
+                break
+            d = os.path.dirname(d)
+        if v in VENDORS:
+            modem_if.append(os.path.basename(n))
+    nm = sh("nmcli -t -f DEVICE,STATE dev 2>/dev/null")
+    managed = [i for i in modem_if if re.search(r"^%s:(connected|connecting)" % re.escape(i), nm, re.M)]
+    print("   modem network cards: %s (NetworkManager using: %s)" % (" ".join(modem_if) or "none",
+                                                                    " ".join(managed) or "none"))
+    if managed:
+        bad("NetworkManager runs the modems' own network cards (%s) - every time a modem resets it re-does the "
+            "Pi's network and routes, which can drop SSH and the link to the mini PC" % " ".join(managed))
+    if any(re.search(r"dev (%s)\b" % "|".join(map(re.escape, modem_if)), r) for r in routes) and modem_if:
+        bad("a default route goes out through a modem's network card - traffic meant for the mini PC / your "
+            "laptop can leave the wrong way")
+    if managed and FIX:
+        with open("/etc/udev/rules.d/79-fbs-modem-nonet.rules", "w") as fh:
+            fh.write("# FBS rig: the modems are used over AT only - keep NetworkManager off their USB network cards\n"
+                     'SUBSYSTEM=="net", ACTION=="add", ATTRS{idVendor}=="1d12", ENV{NM_UNMANAGED}="1"\n'
+                     'SUBSYSTEM=="net", ACTION=="add", ATTRS{idVendor}=="2c7c", ENV{NM_UNMANAGED}="1"\n')
+        sh("udevadm control --reload")
+        for i in managed:
+            sh("nmcli dev disconnect %s; nmcli dev set %s managed no" % (i, i), 20)
+        FIXED.append("NetworkManager no longer runs the modems' network cards (%s)" % " ".join(managed))
 
     # ------------------------------------------------------------------ summary
     head("SUMMARY")
