@@ -5,6 +5,9 @@
 # from its own clock when it has no internet ("local stratum"). Safe to run again.
 set -e
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+if [ -f /etc/systemd/system/fbs-pi-agent.service ]; then
+    echo "this is the modem box (Pi) - run setup_timeserver.sh on the MINI PC. (The Pi takes its time from it.)"; exit 1
+fi
 if ! command -v chronyd >/dev/null 2>&1; then
     apt-get install -y chrony || { echo "!! chrony is not installed and could not be installed (needs internet once)"; exit 1; }
 fi

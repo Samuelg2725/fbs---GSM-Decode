@@ -35,6 +35,13 @@ else
 fi
 
 echo "== 2/5 clock from the mini PC ($PC_IP)"
+if command -v chronyd >/dev/null 2>&1; then
+    D=/etc/chrony/conf.d; mkdir -p "$D"
+    printf '# FBS modem box: time from the mini PC\nserver %s iburst prefer minpoll 4 maxpoll 6\n' "$PC_IP" > "$D/fbs.conf"
+    grep -q "conf.d" /etc/chrony/chrony.conf || echo "confdir /etc/chrony/conf.d" >> /etc/chrony/chrony.conf
+    systemctl restart chrony
+    echo "   chrony: server $PC_IP"
+fi
 mkdir -p /etc/systemd/timesyncd.conf.d
 printf '[Time]\nNTP=%s\nFallbackNTP=pool.ntp.org\nPollIntervalMinSec=32\n' "$PC_IP" > /etc/systemd/timesyncd.conf.d/fbs.conf
 timedatectl set-ntp true 2>/dev/null || true
