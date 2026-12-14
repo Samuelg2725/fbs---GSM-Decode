@@ -389,7 +389,8 @@ class Supervisor(object):
         os.makedirs(self.logdir, exist_ok=True)
         self.auto_target = os.path.join(field, "df_target.json")       # written by modem --pick
         self.manual_target = os.path.join(field, "df_target_manual.json")
-        self.df_mode = "auto"                                          # "auto" or "manual"
+        self.df_mode = "auto"                                          # "auto", "manual" (a cell) or "wifi"
+        self.wifi_target = None                                        # {"mac", "channel", "band", "ssid"}
         self.procs = {}                                                # name -> {proc, started, log}
         self.lock = threading.Lock()
         self.t0 = time.time()                                          # session start - older SDR decodes don't count
@@ -400,6 +401,13 @@ class Supervisor(object):
     def spec(self, name, targets="", opts=None):
         """The command for each tool. DF follows the current target file; everything else is built from the tool
         registry (base + the target box + the option tick boxes). Returns (cmd, error)."""
+        if name == "df" and self.df_mode == "wifi" and self.wifi_target:
+            # MAC-gated Wi-Fi DF: decode the channel, take the bearing only from the target MAC's frames
+            # (802.11b beacons + OFDM on 2.4 GHz, OFDM on 5 GHz), save its bursts' IQ on lock for the recording.
+            w = self.wifi_target
+            return [sys.executable, "df_blade.py", "--channel", str(w["channel"]), "--band", w["band"],
+                    "--mac", w["mac"], "--spacing", str(self.spacing), "--secs", "0.1",
+                    "--average", str((opts or {}).get("average") or 5), "--timing", "--save-iq", "lock"], None
         if name == "df":
             # save the target's raw IQ on lock (rate-limited, pruned) so a recording always carries the
             # ground-truth samples for the cell being direction-found - the evidence for a congested-channel hit.
@@ -504,6 +512,25 @@ class Supervisor(object):
             self.stop("df")
         return self.start("df")
 
+    def set_wifi_target(self, b):
+        """Point DF at one Wi-Fi device (MAC-gated): validate, switch DF to Wi-Fi mode and (re)start it."""
+        mac = str(b.get("mac") or "").strip().lower().replace("-", ":")
+        if not re.match(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$", mac):
+            return "need a MAC like aa:bb:cc:dd:ee:ff (got %r)" % (b.get("mac") or "")
+        band = str(b.get("band") or "").strip()
+        band = "2.4" if band.startswith("2") else ("6" if band.startswith("6") else ("5" if band else ""))
+        try:
+            ch = int(str(b.get("channel") or "").strip())
+        except ValueError:
+            return "need a Wi-Fi channel number (e.g. 6 or 36)"
+        if not band:
+            band = "2.4" if ch <= 14 else "5"
+        self.wifi_target = {"mac": mac, "channel": ch, "band": band, "ssid": str(b.get("ssid") or "")[:64]}
+        self.df_mode = "wifi"
+        if self.running("df"):
+            self.stop("df")
+        return self.start("df", opts={"average": b.get("average")})
+
     def set_auto(self):
         self.df_mode = "auto"
         if self.running("df"):
@@ -575,7 +602,13 @@ def build_state(sup):
     except OSError:
         pass
     df = None
-    if tgt and tgt.get("earfcn") is not None and tgt.get("pci") is not None:
+    if sup.df_mode == "wifi" and sup.wifi_target:
+        w = dict(sup.wifi_target, wifi=True)
+        lam_half_m = 299792458.0 / (_wifi_mhz(w["band"], w["channel"]) * 1e6) / 2
+        w["half_wave_mm"] = round(lam_half_m * 1000)
+        w["spacing_ok"] = sup.spacing <= lam_half_m * 1.02
+        df = {"target": w, "bearing": _latest_wifi_bearing(os.path.join(field, "df.csv"), w["mac"])}
+    elif tgt and tgt.get("earfcn") is not None and tgt.get("pci") is not None:
         b = DB.latest_bearing(os.path.join(field, "df.csv"), tgt["earfcn"], tgt["pci"])
         df = {"target": tgt, "bearing": b}
     logs = {}
@@ -601,6 +634,29 @@ def build_state(sup):
     if REC["on"] and REC["dir"]:
         _record_snapshot(state, field)
     return state
+
+
+def _wifi_mhz(band, ch):
+    """Wi-Fi channel centre in MHz (2.4 / 5 / 6 GHz)."""
+    if band == "2.4":
+        return 2484 if ch == 14 else 2407 + 5 * ch
+    if band == "6":
+        return 5950 + 5 * ch
+    return 5000 + 5 * ch
+
+
+def _latest_wifi_bearing(path, mac):
+    """The most recent MAC-gated Wi-Fi DF reading for this MAC from df.csv (target column 'AP <mac> (gated)')."""
+    want = "ap %s" % mac.lower()
+    for line in reversed(DB.tail(path, 3000)):
+        f = line.split(",")
+        if len(f) < 5 or want not in f[1].lower():
+            continue
+        try:
+            return {"utc": f[0], "target": f[1], "bearing": float(f[3]), "conf": float(f[4]), "clone": False}
+        except ValueError:
+            continue
+    return None
 
 
 _RE_DFT = re.compile(r"capture ([\d.]+) ms \+ acquire ([\d.]+) ms \+ bearing ([\d.]+) ms = "
@@ -1292,7 +1348,9 @@ def _wifi_watch_attempts(sup):
                                       ", %s GHz" % band[0] if band[0] else "", " - " + count[0] if count[0] else "")
     colz = [("MAC", "mac"), ("Role", "role"), ("Talks to", "who"), ("Sent", "sent"), ("Recv", "recv"),
             ("SNR", "snr"), ("On network", "net"), ("Result", "result")]
-    return _finish(atts, colz, label)
+    out = _finish(atts, colz, label)
+    out["wifi_ch"], out["wifi_band"] = chan[0], band[0]        # so each device row can get a DF button
+    return out
 
 
 # ---- Modem + SDR compare: one row per cell either side found, from the "found by either" tables ----
@@ -1647,7 +1705,13 @@ h2.toggle{cursor:pointer;user-select:none}h2.toggle #termcar{color:#8b949e;font-
      <small id=dfstat class=grey></small>
      <span title="how many captures are averaged into one bearing: low = reacts fast while you move, high = steadier when standing still">steadiness <input id=dfavg size=3 value="5"> <small class=grey>1 fast · 8 steady</small></span>
      <span title="how wide a slice of the cell to capture; auto uses the cell's own bandwidth">capture width <input id=dfbw size=4 placeholder="auto"> <small class=grey>auto is fine</small></span></div>
-   <div style="margin-bottom:6px"><small class=grey>Points at the target shown here. <b>AUTO</b> = the modem's strongest pick; or click <b>DF</b> on any cell in the list below to aim at that one.</small></div>
+   <div class=row style="margin-bottom:8px"><b>Wi-Fi target</b>
+     <span>MAC <input id=wfmac size=17 placeholder="aa:bb:cc:dd:ee:ff"></span>
+     <span>channel <input id=wfch size=3 placeholder="6"></span>
+     <span>band <select id=wfband><option value="2.4">2.4 GHz</option><option value="5">5 GHz</option><option value="6">6 GHz</option></select></span>
+     <button class=df onclick="dfwifi(document.getElementById('wfch').value,document.getElementById('wfband').value,document.getElementById('wfmac').value,'')">DF this Wi-Fi device</button>
+     <small class=grey>or click <b>DF</b> on a row of the Wi-Fi tables in Results</small></div>
+   <div style="margin-bottom:6px"><small class=grey>Points at the target shown here. <b>AUTO</b> = the modem's strongest pick; click <b>DF</b> on any cell in the list below to aim at that one; or give a Wi-Fi MAC above - the bearing then uses <b>only that MAC's frames</b> (802.11b beacons + OFDM on 2.4 GHz, OFDM on 5 GHz), ignoring every other device on the channel. Wi-Fi needs the antennas closer than for cells: at most half a wavelength, ~61 mm at 2.4 GHz, ~29 mm at 5 GHz - set <b>spacing</b> to match.</small></div>
    <div id=df>no target</div>
    <h3 style="margin:14px 0 4px;color:#58a6ff;font-size:12px;text-transform:uppercase;letter-spacing:.03em">Target list - cells around you (modem + SDR)</h3>
    <div id=cellnote style="margin-bottom:6px"></div>
@@ -1710,6 +1774,13 @@ function dfctl(){let on=CUR&&CUR.jobs&&CUR.jobs.df&&CUR.jobs.df.running;
     bw:document.getElementById('dfbw').value.trim()})}
 function dfcell(e,p,op,cid){fetch('/api/target',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({earfcn:e,pci:p,operator:op,cell_id:cid,spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(poll)}
+function dfwifi(ch,band,mac,ssid){if(!mac||!ch){alert('give the Wi-Fi MAC and its channel');return}
+  band=String(band||'');band=band.startsWith('2')?'2.4':band.startsWith('6')?'6':band?'5':(parseInt(ch)<=14?'2.4':'5');
+  fetch('/api/wifi_target',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({mac:mac,channel:ch,band:band,ssid:ssid||'',average:parseInt(document.getElementById('dfavg').value)||5,
+    spacing:parseFloat(document.getElementById('sp').value)||0.18})}).then(r=>r.json()).then(r=>{if(r&&r.msg&&/need|could not|no blade/i.test(r.msg))alert(r.msg);poll()})}
+function wfbtn(ch,band,mac,ssid){if(!mac||!ch||!/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(mac))return '';
+  return `<button class=df onclick="dfwifi('${esc(ch)}','${esc(band)}','${esc(mac)}','${esc(String(ssid||'').replace(/'/g,''))}')">DF</button>`}
 function pcapDel(n){if(confirm('Delete '+n+'?'))fetch('/api/pcap_delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})}).then(r=>r.json()).then(poll)}
 function recDel(n){if(confirm('Delete capture '+n+' (the whole folder)?'))fetch('/api/record_delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})}).then(r=>r.json()).then(poll)}
 function pcapClear(){if(confirm('Delete ALL pcap files in ~/field/pcap? (files already saved inside a capture folder are kept)'))fetch('/api/pcap_clear',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.json()).then(poll)}
@@ -1724,11 +1795,13 @@ const RORDER=['lte','lte_track','nr','gsm','gsm_track','wifi','wifi_watch','comp
 function setFilter(f){FILTER=f;renderResults(CUR)}
 function cell(v){return (v===''||v==null)?'<span class=grey>-</span>':v}
 function attTable(k,tb,run){let ri=tb.cols.indexOf('Result'),unit=RUNIT[k]||'row';
+ let mi=k==='wifi_watch'?tb.cols.indexOf('MAC'):-1,dfc=mi>=0&&tb.wifi_ch;
  let rows=tb.rows.filter(r=>FILTER==='all'||r.cat===FILTER),h='';
  h+=`<div class=rtab><div class=rh><b>${tb.label}</b><small class=grey>${rows.length} of ${tb.rows.length} ${unit}${run?' · running':' · stopped'}</small></div>`;
  if(!rows.length)h+=`<small class=grey>nothing matches this filter yet</small>`;
- else h+=`<div style="overflow:auto"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`</tr></thead><tbody>`+
-   rows.map(r=>`<tr>`+r.vals.map((v,i)=>i===ri?`<td><span class="pill ${r.cat}">${cell(v)}</span>`:`<td>${cell(v)}`).join('')+`</tr>`).join('')+`</tbody></table></div>`;
+ else h+=`<div style="overflow:auto"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+(dfc?'<th>':'')+`</tr></thead><tbody>`+
+   rows.map(r=>`<tr>`+r.vals.map((v,i)=>i===ri?`<td><span class="pill ${r.cat}">${cell(v)}</span>`:`<td>${cell(v)}`).join('')+
+     (dfc?`<td>${wfbtn(tb.wifi_ch,tb.wifi_band,r.vals[mi],'')}`:'')+`</tr>`).join('')+`</tbody></table></div>`;
  return h+`</div>`}
 function renderResults(s){if(!s)return;let at=s.attempts||{},rs=s.results||{},rh='';
  document.getElementById('rfilter').innerHTML = Object.keys(at).length
@@ -1744,8 +1817,9 @@ function renderResults(s){if(!s)return;let at=s.attempts||{},rs=s.results||{},rh
  for(const k in rs){if(k!=='wifi')continue;let tb=rs[k],run=s.jobs[k]&&s.jobs[k].running;
    rh+=`<div class=rtab><div class=rh><b>${tb.label} — access points</b><small class=grey>${tb.rows.length} AP(s)${run?' · running':' · stopped'}</small></div>`;
    if(!tb.rows||!tb.rows.length){rh+=`<small class=grey>${tb.note||'no APs yet'}</small></div>`;continue}
-   rh+=`<div style="overflow:auto"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`</tr></thead><tbody>`+
-     tb.rows.map(r=>`<tr>`+r.map(v=>`<td>${cell(v)}`).join('')+`</tr>`).join('')+`</tbody></table></div></div>`}
+   let bi=tb.cols.indexOf('BSSID'),ci=tb.cols.indexOf('Ch'),gi=tb.cols.indexOf('Band'),ni=tb.cols.indexOf('SSID');
+   rh+=`<div style="overflow:auto"><table><thead><tr>`+tb.cols.map(c=>`<th>${c}`).join('')+`<th></tr></thead><tbody>`+
+     tb.rows.map(r=>`<tr>`+r.map(v=>`<td>${cell(v)}`).join('')+`<td>${wfbtn(r[ci],r[gi],r[bi],r[ni])}</tr>`).join('')+`</tbody></table></div></div>`}
  document.getElementById('results').innerHTML=rh||'<small class=grey>start a scan (LTE 4G / 5G NR / GSM 2G / Wi-Fi) to see its results table here</small>';}
 function renderLatency(s){let el=document.getElementById('latency');if(!el)return;
  let at=(s&&s.attempts)||{},d=s&&s.timings&&s.timings.df,rows=[];
@@ -1807,11 +1881,13 @@ function load(s){if(!s||!s.sys){return}
  document.getElementById('sys').innerHTML=h;
  let d=s.df,dh='no target - start the modem (--pick) or click a cell below';
  if(d&&d.target){let t=d.target,b=d.bearing;
-   dh=`<div class=row><b>EARFCN ${t.earfcn} PCI ${t.pci}</b> ${t.operator||''} ${t.cell_id!=null?'Cell ID '+t.cell_id:''}</div>`;
+   dh=t.wifi?`<div class=row><b>Wi-Fi ${t.mac}</b> ${t.ssid||''} channel ${t.channel} (${t.band} GHz) <small class=grey>MAC-gated: only this device's frames</small></div>`+
+       (t.spacing_ok?'':`<div class=yellow>spacing is wider than half a wavelength (${t.half_wave_mm} mm here) - bearings will be ambiguous; move the antennas closer and set spacing</div>`)
+     :`<div class=row><b>EARFCN ${t.earfcn} PCI ${t.pci}</b> ${t.operator||''} ${t.cell_id!=null?'Cell ID '+t.cell_id:''}</div>`;
    if(b){let col=b.conf>0.6?'green':b.conf>0.3?'yellow':'grey';
      dh+=`<div class=row><span class="big ${col}">${b.bearing.toFixed(1)}°</span><span class=dial>${dial(b.bearing)}</span><span>confidence <b class="${col}">${b.conf.toFixed(2)}</b></span></div>`;
      if(b.clone)dh+=`<div class=red><b>PCI seen from more than one direction - possible clone / fake cell</b></div>`}
-   else dh+=`<div class=grey>waiting for a bearing (start Direction find)</div>`}
+   else dh+=`<div class=grey>${t.wifi?'waiting for frames from this MAC (start Direction find; is it on this channel and active?)':'waiting for a bearing (start Direction find)'}</div>`}
  document.getElementById('df').innerHTML=dh;
  renderTimings(s.timings);
  let c='';for(const r of s.cells){let t=s.df&&s.df.target&&s.df.target.earfcn==r.earfcn&&s.df.target.pci==r.pci;
@@ -1968,6 +2044,10 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 msg = "unknown action"
             return self._send(200, json.dumps({"msg": msg}))
+        if self.path == "/api/wifi_target":
+            if b.get("spacing"):
+                self.sup.spacing = float(b["spacing"])
+            return self._send(200, json.dumps({"msg": self.sup.set_wifi_target(b)}))
         if self.path == "/api/target":
             if b.get("spacing"):
                 self.sup.spacing = float(b["spacing"])

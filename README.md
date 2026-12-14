@@ -104,6 +104,7 @@ Add `--selftest` to most tools to check the processing on synthetic signals with
 | Stress/stability stats (readings, re-acquires, jitter) | printed every minute and on exit (no flag) |
 | Point at a Wi-Fi AP by frequency + MAC | `sudo python3 df_blade.py --mhz 2437 --mac AA:BB:CC:DD:EE:FF --spacing 0.06` |
 | MAC-gated: only one Wi-Fi device on a channel | `sudo python3 df_blade.py --channel 6 --mac AA:BB:CC:DD:EE:FF --spacing 0.06` |
+| …5 GHz, saving the target's frames as IQ on lock | `sudo python3 df_blade.py --channel 36 --band 5 --mac AA:BB:CC:DD:EE:FF --spacing 0.025 --save-iq lock` |
 | Calibrate the cable phase offset on a known source | `sudo python3 df_blade.py --mhz 942.6 --cal 0` then reuse `--cal-phase <rad>` |
 
 ### Live field survey (modem → SDR → DF, three terminals)
@@ -140,6 +141,7 @@ sudo python3 webdash.py            # then open http://<mini-pc-ip>:8000 on the M
 | Option tick-boxes | both antennas (`--dual`), neighbours, no-cancel, save IQ, raster-only, per-band, follow, 5 GHz / BSSID for the Wi-Fi watch, `--secs` |
 | **STOP ALL** | stop every running tool at once; each tool button is also a start/stop toggle |
 | **Direction finding** | start/stop the DF, set **average** and **bw-rb**; **DF** on a cell points the blade at it (manual), **back to AUTO** follows the modem's pick |
+| **Wi-Fi direction finding** | give a MAC + channel + band in the DF card, or click **DF** on a row of the Wi-Fi AP / Wi-Fi watch tables. The bearing uses only that MAC's frames (802.11b beacons + OFDM on 2.4 GHz, OFDM on 5 GHz); its bursts are saved as IQ on lock and go into the recording zip. Set **spacing** to half a wavelength or less (~61 mm at 2.4 GHz, ~29 mm at 5 GHz) |
 | **Timings & IQ** | the measured per-reading DF breakdown (capture / acquire / bearing / delay), readings/s, the IQ held per reading and stream rate, LTE decode ms, and the stability line - last value and median, live |
 | **Cells (modem + SDR)** | every cell the modem heard, with whether the **SDR has decoded it in this session** (a stale decode from a previous run is not counted), and whether the modem is running |
 | **Live output** | the full terminal scrollback of the selected tool - gain lines, cell search, interference cancellation, the result tables, the 5G sweep, the track cycles - following the tail unless you scroll up |
