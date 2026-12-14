@@ -197,6 +197,12 @@ modem power. Targets (`~/field/targets.json`) with auto-decode / auto-DF are act
     the JSON import. Shorter help text.
 11. Cells page: an SDR decode only shows while the cell is on the Decode list (it used to stick forever from the
     old status file). 3G filter button (3G rows were hidden before), 3G in header counts and Overview.
+12. Decode timings: every visit now logs air recorded (s), sample rate (Msps), samples, recordings, time getting
+    the samples and processing time (`decode_log.csv` columns air_s, msps, samples, captures, radio_s, proc_s;
+    counted by wrapping the radio's `.raw()` in `decode_service.py`). Decode page: "Every visit" table shows them;
+    each channel in "Channels the blade hops" has a **History** button (every visit + averages for full decodes
+    and quick checks). Full decode is every N **seconds** (setting "Full decode every (s)", default 10), not every
+    N visits; sooner if a cell goes missing.
 
 ---
 
