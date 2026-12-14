@@ -127,6 +127,13 @@ The Pi uses the same `webapi.py` code, so **both must be updated** after a chang
 - `quectel_scan.py` - Quectel 5G/4G scans (`--rat nr|lte|both`, `--uk`).
 - Results: `~/field/modem_cells.csv` (`utc,rat,freq,pci_or_bsic,plmn,tac_or_lac,cell_id,enb,sector,level_dbm,rsrq,barred`),
   `~/field/modem5g_cells.csv`.
+- **Auto-link:** the dashboard finds the Pi by itself (`webapi._pi_find`): the Settings address, then
+  `fbs-pi.local` (mDNS), `fbs-pi`, `10.1.0.52`, then `avahi-resolve`; a candidate must answer `/agent/status` as a
+  pi_agent. Not linked -> it looks every 15 s and links on its own (unless the link was switched off by hand:
+  `manual_off`). After two failed syncs it looks for the address again (replug / new DHCP address). On the
+  user's network the Pi was at 192.168.2.10 (DHCP), not 10.1.0.52.
+- **Never run `setup_pi.sh` on the mini PC** (it renames the machine, installs the Pi agent and overwrites the
+  time server). It now refuses unless `/proc/device-tree/model` says Raspberry Pi. Mini PC = `setup_timeserver.sh`.
 - Watchdog (`webapi.watchdog_tick`): a wanted modem job that died restarts after 20 s, max 6 times in 30 min.
 
 ---
