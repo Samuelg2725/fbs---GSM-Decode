@@ -329,3 +329,6 @@ fingerprint to DF); **blades B + C = one 4-element coherent DF array** (2 antenn
 
 ## Decode page: time explanations
 Every time column on the Decode page has a hover tooltip, and a "What the times mean" box (click to open) sits under the tables. Took = Record + Processing; Processing = Check/search + Decode; Record < Air because the radio streams non-stop; full decode every N seconds (default 10), not every N cycles.
+
+## Modem connectivity: modem_doctor.py
+`sudo python3 modem_doctor.py` on the Pi (from ~/fbs-upload after update_pi.sh) checks power (vcgencmd get_throttled, usb_max_current_enable), USB drops in the kernel log (-71, disconnect, over-current), each modem's USB position/speed/autosuspend, ModemManager/brltty, who holds each port, AT on free ports, the Modems page USB bindings, and the agent + modem logs, then prints a SUMMARY. `--fix` applies the safe fixes (USB current, ModemManager ignore rule, autosuspend off udev rule, brltty masked, Calyx driver). Also: a Calyx slot bound to a USB socket that is now empty falls back to a free Calyx (webapi.slot_device) instead of failing for ever.
