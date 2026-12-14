@@ -131,8 +131,12 @@ def usb_reset_quectel():
     n = 0
     for d in glob.glob("/sys/bus/usb/devices/*"):
         try:
-            if open(os.path.join(d, "idVendor")).read().strip().lower() != "2c7c":
-                continue
+            vendor = open(os.path.join(d, "idVendor")).read().strip().lower()
+        except OSError:
+            continue                                 # a USB interface or hub entry, not a device: skip quietly
+        if vendor != "2c7c":
+            continue
+        try:
             auth = os.path.join(d, "authorized")
             with open(auth, "w") as f:
                 f.write("0")
