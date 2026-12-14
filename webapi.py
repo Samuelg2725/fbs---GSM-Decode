@@ -187,11 +187,13 @@ def blade_conflict(sup, name):
 def slot_device(slot):
     """The USB position for a Calyx slot: the bound one from the settings, else 1st / 2nd Calyx plugged in."""
     s = settings()["modems"].get(slot, {})
-    if s.get("usb"):
+    devs = [d["usb"] for d in calyx_devices()]
+    if s.get("usb") and (s["usb"] in devs or not devs):
         return s["usb"]
+    # bound to a socket with no Calyx in it now (plugged into another socket): use a free one instead of
+    # failing for ever with "No modem AT port found" (the scan's port lock stops two scans sharing one modem)
     mods = settings()["modems"]
     taken = {(mods.get(o) or {}).get("usb") for o in ("calyx1", "calyx2") if o != slot} - {"", None}
-    devs = [d["usb"] for d in calyx_devices()]
     if taken:                                            # the other slot is bound to one: use what is left
         free = [d for d in devs if d not in taken]
         return free[0] if free else ""
