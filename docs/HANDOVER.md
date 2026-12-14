@@ -325,3 +325,7 @@ fingerprint to DF); **blades B + C = one 4-element coherent DF array** (2 antenn
 - Test before saying it works; say plainly what was tested on real hardware vs simulated.
 - Commit to `claude/wifi-df-per-burst` and push; then give the update commands (git pull, update_pi.sh if the
   Pi is affected, restart webdash, hard refresh).
+
+
+## Decode page: time explanations
+Every time column on the Decode page has a hover tooltip, and a "What the times mean" box (click to open) sits under the tables. Took = Record + Processing; Processing = Check/search + Decode; Record < Air because the radio streams non-stop; full decode every N seconds (default 10), not every N cycles.
