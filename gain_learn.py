@@ -66,6 +66,9 @@ def band_of(tech, chan):
                 if lo <= chan <= hi:
                     return "LTE B%d" % b
             return "LTE ?"
+    if tech == "UMTS":
+        import umts_phy
+        return "UMTS B%s" % (umts_phy.band_of_uarfcn(chan) or "?")
     if tech == "NR":
         try:
             import df_blade as D

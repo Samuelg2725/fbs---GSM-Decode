@@ -91,6 +91,28 @@ def sdr_cells(path, since=None):
     return out
 
 
+def sdr_umts_cells(path, since=None):
+    """(uarfcn, psc) -> the SDR 3G decoder's row for it (latest wins), from umts_cells.csv; `since` as sdr_cells."""
+    out = {}
+    if not os.path.exists(path):
+        return out
+    try:
+        with open(path) as fh:
+            for r in csv.DictReader(fh):
+                try:
+                    key = (int(r["uarfcn"]), int(r["psc"]))
+                except (KeyError, ValueError, TypeError):
+                    continue
+                e = _epoch(r.get("utc"))
+                if since is not None and (e is None or e < since - 1):
+                    continue
+                r["_t"] = e
+                out[key] = r
+    except OSError:
+        pass
+    return out
+
+
 def modem_cells(path, keep_secs=120, fresh_s=None):
     """The LTE cells the modem reported -> list of dicts, strongest first. With `fresh_s` only cells the modem
     has seen in the last `fresh_s` seconds are kept, so a cell the modem is no longer hearing drops off the list

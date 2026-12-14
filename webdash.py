@@ -214,6 +214,7 @@ def _targets_to_flags(name, targets):
       modem : >100 -> --earfcn (LTE carriers) ;  small integers -> --band
       GSM   : a lone 900/1800 -> --band ;  else -> --arfcn
       5G    : n78 / n1 ... -> --bands ;  a number -> --freq-mhz
+      3G    : I / VIII -> --bands ;  a number -> --uarfcn
       Wi-Fi : 2.4 / 5 / 6 -> --bands ;  else -> --channels"""
     toks = [t for t in re.split(r"[\s,]+", (targets or "").strip()) if t]
     if not toks:
@@ -228,6 +229,11 @@ def _targets_to_flags(name, targets):
         if len(toks) == 1 and toks[0] in ("900", "1800"):
             return ["--band", toks[0]]
         return ["--arfcn"] + toks
+    if name == "umts":
+        # 3G: roman band names (I, VIII) -> --bands ; numbers -> --uarfcn
+        bands = [t.upper() for t in toks if t.upper().strip("IVX") == ""]
+        nums = [t for t in toks if t.isdigit()]
+        return ((["--bands"] + bands) if bands else []) + ((["--uarfcn"] + nums) if nums else [])
     if name == "nr":
         return (["--bands"] if any(t.lower().startswith("n") for t in toks) else ["--freq-mhz"]) + toks
     if name == "wifi":
@@ -338,6 +344,11 @@ TOOLS = [
   "base": ["gsm_arfcn_fast.py", "--passes", "0", "--timing"], "cont": True, "sdr": True, "dflt": ["--band", "900"],
   "target": "band 900 or 1800, or ARFCNs 13 22  -  blank = 900",
   "opts": [{"k": "dual", "label": "both ant", "type": "check", "flag": "__gsm_dual"}]},
+ {"k": "umts", "desc": "SDR decodes 3G cells itself: PSC, operator, LAC, cell ID.", "label": "UMTS 3G", "group": "Find - scan for everything around you", "family": "umts",
+  "base": ["umts_decode.py", "--loop"], "cont": True, "sdr": True,
+  "target": "UARFCNs 10737 2950, or bands I VIII  -  blank = I VIII",
+  "opts": [{"k": "nosib", "label": "no SIB decode", "type": "check", "flag": "--no-sib"},
+           {"k": "secs", "label": "SIB secs", "type": "num", "flag": "--sib-secs"}]},
  {"k": "nr", "desc": "SDR finds 5G sync blocks: PCI and beams.", "label": "5G NR", "group": "Find - scan for everything around you", "family": "nr",
   "base": ["nr_decode.py", "--loop", "--timing"], "cont": True, "sdr": True,
   "target": "bands n78 n1 n3, or 3549.12 for MHz  -  blank = UK bands",
@@ -447,7 +458,7 @@ class Supervisor(object):
         self.auto_target = os.path.join(field, "df_target.json")       # written by modem --pick
         self.manual_target = os.path.join(field, "df_target_manual.json")
         self.df_mode = "auto"                                          # "auto", "manual" (a cell), "freq" or "wifi"
-        self.freq_target = None                                        # 2G/5G cell: {"tech","chan","id",...}
+        self.freq_target = None                                        # 2G/3G/5G cell: {"tech","chan","id",...}
         self.wifi_target = None                                        # {"mac", "channel", "band", "ssid"}
         self.procs = {}                                                # name -> {proc, started, log}
         self.lock = threading.Lock()
@@ -476,6 +487,12 @@ class Supervisor(object):
             # 2G / 5G cell: frequency-mode DF on its channel (the SDR has no BSIC / NR-PCI gate yet, so the
             # strongest signal on that channel wins; 2G is narrowed to its own 200 kHz channel).
             f = self.freq_target
+            if f["tech"] == "UMTS":
+                # one-NodeB DF: only this PSC's own CPICH feeds the bearing (no PSC = strongest on the UARFCN)
+                return [sys.executable, "df_blade.py", "--uarfcn", str(f["chan"])] + (
+                    ["--psc", str(f["id"]), "--secs", "0.1", "--average", str((opts or {}).get("average") or 5),
+                     "--timing"] if f.get("id") is not None else ["--secs", "0.2"]) + [
+                    "--spacing", str(self.spacing), "--cal-file", self.cal_path()], None
             if f["tech"] == "NR" and f.get("id") is not None:
                 # one-gNB DF: only this PCI's own SS/PBCH blocks feed the bearing, every block logged per beam
                 # continuous: the radio never stops; the gNB is found once, then every burst set is followed
@@ -624,9 +641,9 @@ class Supervisor(object):
         if self.df_mode == "freq" and self.freq_target:
             f = self.freq_target
             if f.get("id") is not None:
-                t = "nr" if f["tech"] == "NR" else "gsm"
+                t = _CAL_TECH[f["tech"]]
                 return "%s:%s" % (t, f["chan"]), "%s:%s:%s" % (t, f["chan"], f["id"])
-            return ("gsm:%s" if f["tech"] == "GSM" else "nr:%s") % f["chan"], freq_label(f)
+            return "%s:%s" % (_CAL_TECH[f["tech"]], f["chan"]), freq_label(f)
         try:
             import df_target
             fp, _ = df_target.read_target(self.df_target_path())
@@ -713,13 +730,13 @@ class Supervisor(object):
         return self.start("df", opts={"average": b.get("average")})
 
     def set_freq_target(self, b):
-        """Point DF at a 2G cell (ARFCN, BSIC) or a 5G cell (NR-ARFCN, PCI) from the target list."""
+        """Point DF at a 2G cell (ARFCN, BSIC), a 3G cell (UARFCN, PSC) or a 5G cell (NR-ARFCN, PCI)."""
         tech = str(b.get("tech") or "").upper()
         try:
             chan = int(b.get("chan"))
         except (TypeError, ValueError):
             return "need a channel number"
-        if tech not in ("GSM", "NR"):
+        if tech not in ("GSM", "NR", "UMTS"):
             return "unknown technology %r" % tech
         self.freq_target = {"tech": tech, "chan": chan, "id": b.get("id"), "operator": b.get("operator") or "",
                             "cell_id": b.get("cell_id")}
@@ -820,9 +837,12 @@ def _state(pid):
 
 
 # --------------------------------------------------------------------------------------------- state assembly
+_CAL_TECH = {"GSM": "gsm", "NR": "nr", "UMTS": "umts"}
+
+
 def freq_label(f):
-    """The label df_blade writes into df.csv for a frequency-mode 2G/5G target."""
-    return ("GSM ARFCN %s" if f["tech"] == "GSM" else "5G NR-ARFCN %s") % f["chan"]
+    """The label df_blade writes into df.csv for a frequency-mode 2G/3G/5G target."""
+    return {"GSM": "GSM ARFCN %s", "UMTS": "3G UARFCN %s"}.get(f["tech"], "5G NR-ARFCN %s") % f["chan"]
 
 
 def _freq_rows(path, label, since, secs=None):
@@ -908,6 +928,9 @@ def target_mhz(t):
     try:
         if t.get("freq"):
             import df_blade as D
+            if t.get("tech") == "UMTS":
+                import umts_phy as U
+                return U.uarfcn_mhz(int(t["chan"]))
             return D.gsm_arfcn_to_mhz(int(t["chan"])) if t.get("tech") == "GSM" else D.nr_arfcn_to_mhz(int(t["chan"]))
         if t.get("earfcn") is not None:
             import lte_decode as L
@@ -947,7 +970,7 @@ def df_state(sup, tgt=None):
         df = {"target": dict(f, freq=True, gated=gated),
               "bearing": DB.latest_freq_bearing(os.path.join(field, "df.csv"), freq_label(f), since=sup.t0),
               "bursts": _wifi_bursts(os.path.join(field, "df_bursts.csv"), "%s:%s:%s" % (
-                  "nr" if f["tech"] == "NR" else "gsm", f["chan"], f["id"]), sup.t0) if gated else [],
+                  _CAL_TECH[f["tech"]], f["chan"], f["id"]), sup.t0) if gated else [],
               "stream": _stream_stats(sup) if sup.running("df") else None}
     elif tgt and tgt.get("earfcn") is not None and tgt.get("pci") is not None:
         b = DB.latest_bearing(os.path.join(field, "df.csv"), tgt["earfcn"], tgt["pci"])
@@ -1186,6 +1209,11 @@ RESULTS = {
            "cols": [("Loop", "pass"), ("SSB MHz", "ssb_mhz"), ("NR-ARFCN", "nr_arfcn"), ("Band", "band"),
                     ("PCI", "pci"), ("Beams", "beams"), ("Type", "cell_type"), ("Operator", "operator"),
                     ("TAC", "tac"), ("NCI", "nci"), ("Strength", "strength"), ("Status", "status")]},
+    "umts": {"csv": "umts_cells.csv", "key": ("uarfcn", "psc"), "extra": False,
+             "cols": [("Loop", "pass"), ("UARFCN", "uarfcn"), ("MHz", "mhz"), ("Band", "band"), ("PSC", "psc"),
+                      ("Operator", "operator"), ("LAC", "lac"), ("RAC", "rac"), ("Cell ID", "cell_id"),
+                      ("RNC", "rnc"), ("C-ID", "cid"), ("Ec/Io", "ecio"), ("Power dBFS", "rscp_dbfs"),
+                      ("SIBs", "sibs"), ("Status", "status")]},
     "gsm": {"csv": "gsm_cells.csv", "key": "arfcn",
             "cols": [("Loop", "pass"), ("ARFCN", "arfcn"), ("MHz", "mhz"), ("Operator", "operator"),
                      ("MCC", "mcc"), ("MNC", "mnc"), ("LAC", "lac"), ("Cell ID", "cell_id"), ("Power", "power")]},
@@ -3018,7 +3046,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/target":
             if b.get("spacing"):
                 self.sup.spacing = float(b["spacing"])
-            msg = (self.sup.set_freq_target(b) if str(b.get("tech") or "").upper() in ("GSM", "NR")
+            msg = (self.sup.set_freq_target(b) if str(b.get("tech") or "").upper() in ("GSM", "NR", "UMTS")
                    else self.sup.set_manual_target(b))
             return self._send(200, json.dumps({"msg": msg}))
         if self.path == "/api/pcap_delete":

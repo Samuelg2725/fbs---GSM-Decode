@@ -78,6 +78,15 @@ Add `--selftest` to most tools to check the processing on synthetic signals with
 | One SSB frequency | `python3 nr_decode.py --freq-mhz 3549.12` |
 | Standard sync-raster positions only (faster) | `python3 nr_decode.py --raster-only` |
 
+### 3G UMTS
+
+| I want to… | Command |
+|---|---|
+| Scan the UK 3G bands (I 2100 MHz, VIII 900 MHz) | `python3 umts_decode.py` |
+| Keep scanning | `python3 umts_decode.py --loop` |
+| Specific UARFCNs | `python3 umts_decode.py --uarfcn 10737 2950` |
+| DF one 3G cell (UARFCN + PSC) | `python3 df_blade.py --uarfcn 10737 --psc 123 --spacing 0.1` |
+
 ### Wi-Fi
 
 | I want to… | Command |
@@ -345,6 +354,9 @@ once (setup step 3).
 | `lte_mib_stream.py` | Every cell's MIB on one carrier, each timestamped to the microsecond |
 | `lte_neigh.py` | LTE neighbour-list decoding |
 | `nr_decode.py` | 5G NR cell decoder (GSCN/SSB search, MIB, SIB1) |
+| `umts_decode.py` | 3G UMTS cell decoder (cell search, PSC, BCH, MIB/SIB1/SIB3) |
+| `umts_phy.py` | 3G physical layer: codes, cell search, CPICH despreading, BCH Viterbi/CRC, test signal |
+| `umts_rrc.py` | 3G RRC: system-information reassembly and ASN.1 decode (bundled pycrate, LGPL) |
 | `wifi_decode.py` | Wi-Fi access-point scanner (beacons across 2.4/5/6 GHz) |
 | `wifi_phy.py` | Wi-Fi PHY decoders (802.11b DSSS and 802.11a/g OFDM) and MAC header parsing |
 | `wifi_watch.py` | Single-channel Wi-Fi watch: every device from its MAC headers |
@@ -423,6 +435,21 @@ Each technology is scanned in full (all its bands in one command, which finds th
 repeated, because each modem scan is a snapshot and weak cells come and go. Every cell found in any round is kept,
 with how many rounds saw it and when it was first found; each scan is timed. `--per-band` adds the quick 4G
 band-by-band scans. Results: ~/field/modem_timing.csv.
+
+## 3G UMTS: `umts_decode.py`
+
+    python3 umts_decode.py                     # UK 3G bands I (2110-2170 MHz) and VIII (925-960 MHz)
+    python3 umts_decode.py --bands I II V VIII # other bands: I II III IV V VIII XIX
+    python3 umts_decode.py --uarfcn 10737      # one carrier
+    python3 umts_decode.py --selftest          # synthetic 3G cells through the whole decoder (no radio)
+
+It records each band at 30.72 Msps, finds the 5 MHz carriers, then for each one searches the primary sync channel
+(P-SCH), finds every cell's scrambling code (PSC 0-511) from the pilot (CPICH), follows its timing and frequency,
+and decodes the broadcast channel (BCH: Viterbi + CRC) to read the MIB, SIB1 and SIB3: operator (MCC-MNC), LAC,
+RAC and the 28-bit Cell ID (RNC + C-ID). Results: table and `~/field/umts_cells.csv`; the dashboard has a
+"UMTS 3G" scan, and 3G cells in the Cells table now have Decode and DF buttons. DF uses only the chosen PSC's
+CPICH (`df_blade.py --uarfcn N --psc P`), so another cell on the same carrier does not pull the bearing.
+Most UK 3G was switched off by 2025, so expect few or no carriers.
 
 ## 5G NR: `nr_decode.py`
 

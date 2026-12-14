@@ -11,6 +11,7 @@ pinpoint. Build/test it now; calibrate it when the antenna rig exists.
     sudo python3 df_blade.py --earfcn 1617 --spacing 0.19      # a 4G cell found by lte_decode.py
     sudo python3 df_blade.py --arfcn 13 --spacing 0.16         # a 2G cell found by gsm_arfcn_fast.py
     sudo python3 df_blade.py --nr-arfcn 628032 --spacing 0.04  # a 5G cell found by nr_decode.py
+    sudo python3 df_blade.py --uarfcn 10737 --psc 123 --spacing 0.06  # a 3G cell (PSC-gated) from umts_decode.py
     sudo python3 df_blade.py --mhz 942.6 --spacing 0.16 --cal 0 # point at a known source to find the cable offset
     python3 df_blade.py --selftest                              # no radio: checks the maths
 
@@ -119,6 +120,8 @@ def resolve_target(args):
     elif args.gscn is not None:
         freq_mhz = gscn_to_mhz(args.gscn)
         label_bits.append("5G GSCN %d" % args.gscn)
+    elif getattr(args, "uarfcn", None) is not None:
+        label_bits.append("3G UARFCN %d" % args.uarfcn)       # args.mhz was set from it in main()
     if args.mac:
         label_bits.insert(0, "AP %s" % args.mac)
     if args.label:
@@ -3196,6 +3199,278 @@ def watch_targets(args):
         return 0
 
 
+# ------------------------------------------------------------------------------------------ 3G (UMTS) PSC-gated DF
+UMTS_TARGET_MIN = 3.0            # the target code's best frame position must stand this far above the others
+
+
+def _umts_instances(y1, y2, psc, psch_thr=8.0):
+    """Where THIS cell (primary scrambling code `psc`) is in a two-antenna recording (matched-filtered, 7.68 Msps)
+    -> list of (sample of a frame start, score). Every slot-timing peak of the P-SCH (both antennas) is tried
+    against the target's own pilot (CPICH) at all 15 frame positions; another cell on the channel never matches.
+    Two instances = two transmitters with the same PSC (a clone)."""
+    import umts_phy as U
+    code = U.primary_code(psc)
+    nsl = U.SLOT * U.OS
+    peaks = []
+    for y in (y1, y2):
+        for pk in U.psch_search(y, max_cells=8, thr=psch_thr):
+            if all(min(abs(pk["t"] - q), nsl - abs(pk["t"] - q)) > 6 for q in peaks):
+                peaks.append(pk["t"])
+    out = []
+    for t in peaks:
+        n = min(4, (len(y1) - t) // nsl - 1)
+        if n < 2:
+            continue
+        e = np.zeros(15)
+        for k in range(15):
+            for j in range(n):
+                s = ((k + j) % 15) * U.SLOT
+                cc = np.conj(code[s:s + U.SLOT])
+                for y in (y1, y2):
+                    v = (y[t + j * nsl:t + (j + 1) * nsl:U.OS] * cc).reshape(10, 256).sum(axis=1)
+                    e[k] += float(np.sum(np.abs(v) ** 2))
+        k = int(np.argmax(e))
+        score = e[k] / (np.median(e) + 1e-30)
+        if score < UMTS_TARGET_MIN:
+            continue
+        start = (t + ((15 - k) % 15) * nsl) % (U.FRAME * U.OS)
+        if all(min(abs(start - o[0]), U.FRAME * U.OS - abs(start - o[0])) > 8 for o in out):
+            out.append((start, float(score)))
+    return out
+
+
+def _umts_bursts(x1, x2, psc, rate, spacing, lam, cal_phase):
+    """Every frame of THIS 3G cell in a two-antenna capture -> list of dicts (sample, SNR dB, bearing, cross,
+    powers, instance). The bearing of a frame uses its whole pilot (CPICH): 150 symbols of 256 chips, despread
+    with the cell's own scrambling code on both antennas - other cells on the channel and the radio's DC are
+    spread away (24 dB)."""
+    import umts_phy as U
+    x1 = x1 - np.mean(x1)
+    x2 = x2 - np.mean(x2)
+    y1 = U.to_baseband(x1, rate, 0.0)
+    y2 = U.to_baseband(x2, rate, 0.0)
+    code = U.primary_code(psc)
+    nfr = U.FRAME * U.OS
+    out = []
+    for inst, (start, _score) in enumerate(_umts_instances(y1, y2, psc), 1):
+        pos = start
+        while pos + nfr + 8 <= len(y1):
+            d1, e1 = U.cpich_timing(y1, pos, code, span=2, nsym=40)
+            d2, e2 = U.cpich_timing(y2, pos, code, span=2, nsym=40)
+            d = (d1 * e1 + d2 * e2) / (e1 + e2 + 1e-30)
+            p0 = int(round(pos + d))
+            if p0 < 0 or p0 + nfr > len(y1):
+                break
+            u1 = (y1[p0:p0 + nfr:U.OS] * np.conj(code)).reshape(150, 256).sum(axis=1)
+            u2 = (y2[p0:p0 + nfr:U.OS] * np.conj(code)).reshape(150, 256).sum(axis=1)
+            cross = complex(np.vdot(u1, u2))            # sum conj(RX1) * RX2 over the frame's pilot symbols
+            p1 = float(np.vdot(u1, u1).real)
+            p2 = float(np.vdot(u2, u2).real)
+            coh = abs(cross) / ((p1 * p2) ** 0.5 + 1e-30)
+            # pilot SNR: how steady the pilot is from symbol to symbol (frequency error removed)
+            r = u1[1:] * np.conj(u1[:-1])
+            snr = abs(np.mean(r)) / (np.mean(np.abs(u1) ** 2) - abs(np.mean(r)) + 1e-30)
+            dphi = math.atan2(cross.imag, cross.real) - cal_phase
+            dphi = (dphi + math.pi) % (2 * math.pi) - math.pi
+            br = math.degrees(math.asin(max(-1.0, min(1.0, dphi * lam / (2 * math.pi * spacing)))))
+            out.append({"t": p0, "snr": 10 * math.log10(max(snr, 1e-3)), "bearing": br, "dphi": dphi,
+                        "cross": cross, "p1": p1, "p2": p2, "coh": coh, "inst": inst})
+            pos = p0 + nfr
+    out.sort(key=lambda b: b["t"])
+    return out
+
+
+def _write_umts_bursts(fh, uarfcn, psc, bursts, t_first, rate, mode="capture"):
+    if fh is None or t_first is None:
+        return
+    now = time.time()
+    lines = []
+    for b in bursts:
+        t_b = t_first + b["t"] / rate
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t_b)) + ".%06d" % int((t_b % 1) * 1e6)
+        tag = "" if b.get("inst", 1) == 1 else " cell#%d" % b["inst"]
+        lines.append("%s,umts:%d:%d,UMTS,%d,CPICH,frame%s,,%.0f,10000,%.1f,%.2f,%.2f,%.4f,%.0f,%s\n" % (
+            stamp, uarfcn, psc, uarfcn, tag, (t_b % 1) * 1e6, b["snr"], b["bearing"], b["coh"], b["dphi"],
+            (now - t_b) * 1e3, mode))
+    fh.write("".join(lines))
+    fh.flush()
+
+
+def run_umts_gated(args):
+    """PSC-gated 3G DF: a bearing to ONE cell (by primary scrambling code) on its UARFCN, from its own pilot."""
+    import umts_phy as U
+    freq_mhz = U.uarfcn_mhz(args.uarfcn)
+    if freq_mhz is None:
+        C.warn("UARFCN %d is not a 3G downlink channel" % args.uarfcn)
+        return 2
+    freq_hz = freq_mhz * 1e6
+    lam = C_LIGHT / freq_hz
+    psc = args.psc
+    rate = U.FS
+    _apply_cal(args, "umts:%d" % args.uarfcn)
+    if args.spacing > lam / 2 * 1.02:
+        C.warn("antenna spacing %.0f mm is more than half a wavelength (%.0f mm) at %.0f MHz - bearings will be "
+               "ambiguous. Move the antennas closer." % (args.spacing * 1000, lam / 2 * 1000, freq_mhz))
+    label = "3G UARFCN %d PSC %d" % (args.uarfcn, psc)
+    C.info("PSC-gated 3G DF: bearing to %s (%.1f MHz) from its own pilot only. Ctrl-C to stop." % (label, freq_mhz))
+    U.all_primary_codes()
+    try:
+        L.RADIO[0] = L.LibRadio(True)
+    except Exception as e:                           # noqa: BLE001
+        C.warn("keeping the radio open failed (%s) - using bladeRF-cli (slower)" % e)
+        L.RADIO[0] = None
+    csv = None
+    if args.csv:
+        path = os.path.expanduser(args.csv)
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        new = not os.path.exists(path)
+        csv = open(path, "a")
+        if new:
+            csv.write("utc,target,mhz,bearing_deg,confidence,dphi_rad\n")
+    bursts_fh = _cell_bursts_writer(args)
+    from collections import deque
+    hist = deque(maxlen=max(1, args.average))
+    secs = max(args.secs, 0.05)                      # at least 4 whole frames
+    timing = getattr(args, "timing", False)
+    stats = {"t0": time.time(), "readings": 0, "acquired": 0, "notseen": 0, "clone": 0,
+             "conf": [], "jitter": [], "last_beat": time.time()}
+    try:
+        while True:
+            t_cap = time.perf_counter()
+            raw = L.capture_raw(freq_hz, rate, secs, args.gain, True, args.gain)
+            t_cap = time.perf_counter() - t_cap
+            t_first = L.CAPTURE_T[0]
+            if raw is None:
+                time.sleep(0.2)
+                continue
+            x1 = L._to_iq(raw, 0)
+            x2 = L._to_iq(raw, 2)
+            stats["readings"] += 1
+            t_bear = time.perf_counter()
+            peak = float(np.max(np.abs(raw))) / 2048.0 if raw.size else 0.0
+            if peak >= 0.95 and args.gain > 0:
+                args.gain = max(0.0, args.gain - 6)
+                C.info("  clipping - gain down to %g dB" % args.gain)
+            elif 0 < peak < 0.08 and args.gain < 60:
+                args.gain = min(60.0, args.gain + 6)
+                C.info("  weak - gain up to %g dB" % args.gain)
+            bs = _umts_bursts(x1, x2, psc, rate, args.spacing, lam, args.cal_phase)
+            C.clear_status()
+            insts = sorted({b["inst"] for b in bs})
+            if not bs:
+                stats["notseen"] += 1
+                hist.clear()
+                C.status("  %s  %s: this PSC not heard in %.0f ms" % (C.now_stamp(), label, secs * 1e3))
+            else:
+                stats["acquired"] = 1
+                if len(insts) > 1:
+                    stats["clone"] += 1
+                    for i in insts:
+                        b_i = [b for b in bs if b["inst"] == i]
+                        sc = sum(b["cross"] for b in b_i)
+                        dp = (math.atan2(sc.imag, sc.real) - args.cal_phase + math.pi) % (2 * math.pi) - math.pi
+                        br_i = math.degrees(math.asin(max(-1.0, min(1.0, dp * lam / (2 * math.pi * args.spacing)))))
+                        C.warn("  %s  %s: transmitter #%d at %+.1f deg (%d frames) - TWO cells with this PSC: "
+                               "possible clone" % (C.now_stamp(), label, i, br_i, len(b_i)))
+                main = [b for b in bs if b["inst"] == insts[0]]
+                hist.append((sum(b["cross"] for b in main), sum(b["p1"] for b in main), sum(b["p2"] for b in main)))
+                sc = sum(h[0] for h in hist)
+                s1 = sum(h[1] for h in hist)
+                s2 = sum(h[2] for h in hist)
+                mags = sum(abs(h[0]) for h in hist) + 1e-30
+                dphi = math.atan2(sc.imag, sc.real) - args.cal_phase
+                dphi = (dphi + math.pi) % (2 * math.pi) - math.pi
+                br = math.degrees(math.asin(max(-1.0, min(1.0, dphi * lam / (2 * math.pi * args.spacing)))))
+                coh = abs(sc) / ((s1 * s2) ** 0.5 + 1e-30)
+                r = abs(sc) / mags
+                jit = math.degrees((max(0.0, -2.0 * math.log(max(r, 1e-6)))) ** 0.5)
+                col = "green" if coh > 0.6 else ("yellow" if coh > 0.3 else "grey")
+                print("  %s  %s  bearing %s %s  confidence %.2f  [%d frames, pilot SNR %.0f dB]%s"
+                      % (C.now_stamp(), label, C.c("%+5.1f deg" % br, col + "+bold"), _dial(br), coh, len(main),
+                         float(np.median([b["snr"] for b in main])),
+                         ("  avg %d, jitter +-%.0f deg" % (len(hist), jit)) if len(hist) > 1 else ""), flush=True)
+                if csv:
+                    csv.write("%s,%s,%.3f,%.2f,%.3f,%.4f\n" % (C.utc_iso(), label, freq_mhz, br, coh, dphi))
+                    csv.flush()
+                try:
+                    _write_umts_bursts(bursts_fh, args.uarfcn, psc, bs, t_first, rate)
+                except Exception as e:               # noqa: BLE001
+                    C.warn("  could not write the per-frame rows: %s" % e)
+                stats["conf"].append(coh)
+                if len(hist) > 1:
+                    stats["jitter"].append(jit)
+            if timing:
+                t_bear = time.perf_counter() - t_bear
+                C.info("  timing: capture %.0f ms + bearing %.0f ms = %.0f ms/reading (chunk %.0f ms at %.2f Msps)"
+                       % (t_cap * 1e3, t_bear * 1e3, (t_cap + t_bear) * 1e3, secs * 1e3, rate / 1e6))
+            if time.time() - stats["last_beat"] >= 60:
+                stats["last_beat"] = time.time()
+                _print_stats(stats, heartbeat=True)
+    except KeyboardInterrupt:
+        C.clear_status()
+        print("")
+        _print_stats(stats)
+    finally:
+        C.ignore_ctrl_c()
+        if bursts_fh is not None:
+            bursts_fh.close()
+        if L.RADIO[0] is not None:
+            try:
+                L.RADIO[0].close()
+            except Exception:                        # noqa: BLE001
+                pass
+            L.RADIO[0] = None
+        if csv:
+            csv.close()
+    return 0
+
+
+def umts_gated_selftest():
+    """Two 3G cells on one UARFCN from two directions (and a clone of the target from a third): the PSC gate must
+    give each its own bearing."""
+    import umts_phy as U
+    import umts_decode as UD
+    C.heading("3G PSC-gated DF self-test")
+    rng = np.random.default_rng(11)
+    f = U.uarfcn_mhz(10612) * 1e6
+    lam = C_LIGHT / f
+    spacing = 0.06
+    frames = 6
+
+    def two(psc, angle, delay, gain):
+        x = U.shape(UD.synth_cell(psc, frames, 0, rng, "234", "15", 1, 1))
+        x = np.roll(x, delay)
+        ph = 2 * math.pi * spacing * math.sin(math.radians(angle)) / lam
+        return gain * x, gain * x * np.exp(1j * ph)
+
+    ok = True
+    for name, cells, want in (("two cells", [(123, 25.0, 1000, 1.0), (37, -40.0, 9000, 1.0)], {123: [25.0]}),
+                              ("clone", [(123, 25.0, 1000, 1.0), (123, -30.0, 30000, 0.8), (37, 0.0, 9000, 1.0)],
+                               {123: [25.0, -30.0]})):
+        x1 = np.zeros(frames * U.FRAME * U.OS, np.complex64)
+        x2 = np.zeros_like(x1)
+        for psc, ang, dl, g in cells:
+            a, b = two(psc, ang, dl, g)
+            x1 += a
+            x2 += b
+        nz = np.sqrt(np.mean(np.abs(x1) ** 2) * 10 ** (-3 / 10) / 2)          # 3 dB SNR over the band
+        x1 = x1 + nz * (rng.standard_normal(len(x1)) + 1j * rng.standard_normal(len(x1)))
+        x2 = x2 + nz * (rng.standard_normal(len(x2)) + 1j * rng.standard_normal(len(x2)))
+        for psc, angles in want.items():
+            bs = _umts_bursts(x1, x2, psc, U.FS, spacing, lam, 0.0)
+            got = []
+            for i in sorted({b["inst"] for b in bs}):
+                sc = sum(b["cross"] for b in bs if b["inst"] == i)
+                dp = math.atan2(sc.imag, sc.real)
+                got.append(math.degrees(math.asin(max(-1, min(1, dp * lam / (2 * math.pi * spacing))))))
+            good = len(got) == len(angles) and all(min(abs(g - a) for g in got) < 4.0 for a in angles)   # other cells on the channel: ~2 deg
+            ok &= good
+            print("  %s %-9s PSC %d: expected %s, got %s" % (
+                C.c("PASS", "green") if good else C.c("FAIL", "red"), name, psc,
+                ", ".join("%+.0f" % a for a in angles), ", ".join("%+.1f" % g for g in got) or "nothing"))
+    return 0 if ok else 1
+
+
 def main():
     ap = argparse.ArgumentParser(description="Direction finding on the BladeRF's two coherent RX channels.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -3207,6 +3482,9 @@ def main():
     ap.add_argument("--gscn", type=int, default=None, help="5G NR cell by GSCN (alternative to --nr-arfcn)")
     ap.add_argument("--pci", type=int, default=None, help="with --earfcn: gate the bearing to ONLY this LTE cell "
                     "(by PCI), separating towers that share the frequency and flagging a cloned PCI")
+    ap.add_argument("--uarfcn", type=int, default=None, help="3G UMTS cell by DL UARFCN")
+    ap.add_argument("--psc", type=int, default=None, help="with --uarfcn: gate the bearing to ONLY this 3G cell (its "
+                    "primary scrambling code 0-511), separating cells on the same channel and flagging a clone")
     ap.add_argument("--bsic", type=int, default=None, help="with --arfcn: gate the bearing to ONLY this 2G cell "
                     "(its own SCH/FCCH sync bursts, BSIC checked)")
     ap.add_argument("--mac", default=None, help="Wi-Fi device MAC. With --channel: gate the bearing to ONLY this "
@@ -3295,6 +3573,8 @@ def main():
         print("")
         rc = nr_stream_selftest() or rc
         print("")
+        rc = umts_gated_selftest() or rc
+        print("")
         return crs_bearing_selftest() or rc
     C.stop_on_first_ctrl_c()
     args._fp = None
@@ -3332,6 +3612,14 @@ def main():
                 return r
             C.warn("falling back to record-decode-repeat")
         return run_nr_gated(args)
+    if args.uarfcn is not None and args.psc is not None:
+        return run_umts_gated(args)
+    if args.uarfcn is not None:
+        import umts_phy as U
+        args.mhz = U.uarfcn_mhz(args.uarfcn)
+        if args.mhz is None:
+            C.warn("UARFCN %d is not a 3G downlink channel" % args.uarfcn)
+            return 2
     if args.arfcn is not None and args.bsic is not None:
         if getattr(args, "stream", False):
             r = run_gsm_stream(args)

@@ -400,14 +400,14 @@ function renderPills(d) {
 // one form for Decode, DF and Targets: Kind, Channel, PCI/BSIC, Cell ID, TAC/LAC, Operator, Label - or many lines
 function cellForm(to) {
   const btn = {decode: "Decode it", df: "DF it", target: "Add target"}[to];
-  const kinds = [["", "any"], ["LTE", "4G"], ["NR", "5G"], ["GSM", "2G"]].concat(to === "target" ? [["UMTS", "3G"]] : []);
+  const kinds = [["", "any"], ["LTE", "4G"], ["NR", "5G"], ["UMTS", "3G"], ["GSM", "2G"]];
   const inp = (f, l, w, ph) => `<label class="field"><span>${l}</span><input class="${w}" data-f="${f}" placeholder="${ph || ""}"></label>`;
   return `<div class="row end"><label class="field"><span>Kind</span><select data-f="tech">${kinds.map(k => `<option value="${k[0]}" ${k[0] === (to === "target" ? "" : "LTE") ? "selected" : ""}>${k[1]}</option>`).join("")}</select></label>
-    ${inp("chan", "Channel", "w90", "6400")}${inp("cid", "PCI / BSIC", "w70", "blank = all")}${inp("cell_id", "Cell ID", "w90")}${inp("tac", "TAC / LAC", "w70")}${inp("operator", "Operator", "w90", "O2")}${inp("label", "Label", "w120")}
+    ${inp("chan", "Channel", "w90", "6400")}${inp("cid", "PCI / BSIC / PSC", "w70", "blank = all")}${inp("cell_id", "Cell ID", "w90")}${inp("tac", "TAC / LAC", "w70")}${inp("operator", "Operator", "w90", "O2")}${inp("label", "Label", "w120")}
     ${to === "target" ? `<label class="chk"><input type="checkbox" data-f="auto_decode"> auto-decode</label><label class="chk"><input type="checkbox" data-f="auto_df"> auto-DF</label>` : ""}
     <button class="primary" data-go>${btn}</button></div>
     <details style="margin-top:6px"><summary class="muted" style="cursor:pointer">add many at once - one cell per line</summary>
-    <textarea data-f="text" rows="5" style="width:100%;margin-top:6px" placeholder="4G 6400 268 op=O2 label=mast A&#10;4G 6300 cell=30802306 tac=49920&#10;2G 13 bsic=21 lac=1234&#10;5G 627264 394&#10;cell=30802306"></textarea>
+    <textarea data-f="text" rows="5" style="width:100%;margin-top:6px" placeholder="4G 6400 268 op=O2 label=mast A&#10;4G 6300 cell=30802306 tac=49920&#10;2G 13 bsic=21 lac=1234&#10;3G 10737 psc=123&#10;5G 627264 394&#10;cell=30802306"></textarea>
     <div class="row"><button class="primary" data-many>Add all</button><span class="hint" style="margin:0">Kind, then channel, then PCI / BSIC; or name them: chan= pci= bsic= cell= tac= lac= op= label=. A line with no channel is looked up in the cells the modems hear.</span></div></details>`;
 }
 function bindCellForm(box, to) {
@@ -432,7 +432,6 @@ function editCellForm(box, t) {
   else { delete box.dataset.edit; btn.textContent = btn.dataset.l; }
 }
 function cellActions(r) {
-  if (r.tech === "UMTS") return `<span class="faint" title="the SDR has no 3G decoder yet">modem only</span><button class="sm ghost" data-a="target" title="Make this cell a target">&#9873;</button>`;
   return `<button class="sm ${r.df ? "on" : ""}" data-a="df" title="Direction-find this cell (one at a time)">DF</button>` +
     (r.watched ? `<button class="sm okb" data-a="unwatch" title="Stop decoding / watching this cell">Watching</button>` : `<button class="sm" data-a="decode" title="Add to the decode service's list">Decode</button>`) +
     `<button class="sm ghost" data-a="target" title="Make this cell a target">&#9873;</button>`;
@@ -447,7 +446,7 @@ const CELL_COLS = [
   {k: "tech", l: "Tech", f: v => techTag(v), v: r => TECH[r.tech]},
   {k: "band", l: "Band"},
   {k: "chan", l: "Channel", num: 1, title: "EARFCN (4G), NR-ARFCN (5G), ARFCN (2G)"},
-  {k: "id", l: "PCI / BSIC", num: 1},
+  {k: "id", l: "PCI / BSIC / PSC", num: 1},
   {k: "mhz", l: "MHz", num: 1, hide: 1},
   {k: "operator", l: "Operator"},
   {k: "cell_id", l: "Cell ID", num: 1},
@@ -784,7 +783,7 @@ P.df = {
     const arc = (a) => [Math.sin(a * Math.PI / 180) * 84, -Math.cos(a * Math.PI / 180) * 84];
     const [x1, y1] = arc(ang - spread), [x2, y2] = arc(ang + spread);
     $("#f-fan").setAttribute("d", ok ? `M0 0 L${x1} ${y1} A84 84 0 0 1 ${x2} ${y2} Z` : "");
-    const tl = t.wifi ? `Wi-Fi ${t.mac} ch ${t.channel} (${t.band} GHz) ${t.ssid || ""}` : t.freq ? `${TECH[t.tech] || t.tech} channel ${t.chan}${t.id !== null && t.id !== undefined ? ` ${t.tech === "GSM" ? "BSIC" : "PCI"} ${t.id}` : ""}` : t.earfcn !== undefined ? `4G EARFCN ${t.earfcn} PCI ${t.pci}${t.ident && t.ident.cell_id ? " · Cell ID " + t.ident.cell_id : ""}` : "no target";
+    const tl = t.wifi ? `Wi-Fi ${t.mac} ch ${t.channel} (${t.band} GHz) ${t.ssid || ""}` : t.freq ? `${TECH[t.tech] || t.tech} channel ${t.chan}${t.id !== null && t.id !== undefined ? ` ${t.tech === "GSM" ? "BSIC" : t.tech === "UMTS" ? "PSC" : "PCI"} ${t.id}` : ""}` : t.earfcn !== undefined ? `4G EARFCN ${t.earfcn} PCI ${t.pci}${t.ident && t.ident.cell_id ? " · Cell ID " + t.ident.cell_id : ""}` : "no target";
     $("#f-kv").innerHTML = `<span>Mode</span><span>${esc(j.mode)}</span><span>Target</span><span>${esc(tl)}</span>
       ${t.mhz ? `<span>Frequency</span><span>${t.mhz} MHz</span>` : ""}
       ${t.half_wave_mm ? `<span>Half wave</span><span>${t.half_wave_mm} mm ${t.spacing_ok === false ? `<span class="st bad">spacing too wide - bearings can flip</span>` : `<span class="st ok">spacing ok</span>`}</span>` : ""}
@@ -1035,7 +1034,7 @@ P.targets = {
         {k: "auto_df", l: "Auto DF", f: v => `<input type="checkbox" data-a="adf" ${v ? "checked" : ""}>`},
         {k: "priority", l: "Priority", num: 1, hide: 1}, {k: "source", l: "From"}, {k: "added", l: "Added", f: v => hms(v), hide: 1}, {k: "note", l: "Note", hide: 1},
       ],
-      actions: r => (r.tech === "UMTS" ? `<span class="faint">modem only</span>` : `<button class="sm" data-a="dec" title="Decode the cells this target matches now">Decode</button><button class="sm ${r.df ? "on" : ""}" data-a="df" title="DF the strongest matching cell">DF</button>`) +
+      actions: r => `<button class="sm" data-a="dec" title="Decode the cells this target matches now">Decode</button><button class="sm ${r.df ? "on" : ""}" data-a="df" title="DF the strongest matching cell">DF</button>` +
         `<button class="sm ghost" data-a="edit" title="Load into the form to change it">Edit</button><button class="sm danger" data-a="rm">&#10005;</button>`,
       onAction: (a, r, b) => {
         if (a === "rm") return confirm(`Remove target ${r.label || r.id}?`) && v2("targets", {action: "remove", id: r.id});

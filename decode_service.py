@@ -44,7 +44,7 @@ import numpy as np                                   # noqa: E402
 import common as C                                   # noqa: E402
 import gain_learn as G                               # noqa: E402
 
-TECH_ORDER = {"LTE": 0, "NR": 1, "GSM": 2}
+TECH_ORDER = {"LTE": 0, "NR": 1, "GSM": 2, "UMTS": 3}
 GSM_LIF = 0.3e6                  # tune this far above a 2G carrier (keeps the radio's DC spike off the cell)
 GSM_QUICK_S = 0.3
 MAX_ALERTS = 200
@@ -168,6 +168,10 @@ def _ident_text(tech, ident):
             ident.get("mcc"), ident.get("mnc"))
     if tech == "NR":
         return "NCI %s TAC %s %s" % (ident.get("nci", "?"), ident.get("tac", "?"), ident.get("operator") or "?")
+    if tech == "UMTS":
+        return "Cell ID %s (RNC %s, C-ID %s) LAC %s %s %s-%s" % (
+            ident.get("cell_id"), ident.get("rnc"), ident.get("cid"), ident.get("lac"), ident.get("operator") or "?",
+            ident.get("mcc"), ident.get("mnc"))
     return "Cell ID %s LAC %s %s %s-%s" % (ident.get("cid"), ident.get("lac"), ident.get("operator") or "?",
                                          ident.get("mcc"), ident.get("mnc"))
 
@@ -176,10 +180,11 @@ def expect_diff(tech, expect, ident):
     """What in a decoded identity differs from what the user said to expect (Cell ID / TAC-LAC / operator)."""
     if not expect or not ident:
         return []
-    got = {"cell_id": ident.get({"LTE": "cell_id", "NR": "nci", "GSM": "cid"}[tech]),
-           "tac": ident.get("lac" if tech == "GSM" else "tac"), "operator": ident.get("operator") or ""}
+    lac = tech in ("GSM", "UMTS")
+    got = {"cell_id": ident.get({"LTE": "cell_id", "NR": "nci", "GSM": "cid", "UMTS": "cell_id"}[tech]),
+           "tac": ident.get("lac" if lac else "tac"), "operator": ident.get("operator") or ""}
     out = []
-    for k, name in (("cell_id", "Cell ID"), ("tac", "LAC" if tech == "GSM" else "TAC")):
+    for k, name in (("cell_id", "Cell ID"), ("tac", "LAC" if lac else "TAC")):
         if expect.get(k) not in (None, "") and got[k] not in (None, "") and str(expect[k]) != str(got[k]):
             out.append("%s %s (expected %s)" % (name, got[k], expect[k]))
     op = str(expect.get("operator") or "").strip().lower()
@@ -191,7 +196,8 @@ def expect_diff(tech, expect, ident):
 def _same_ident(tech, a, b):
     if not a or not b:
         return True
-    keys = {"LTE": ("cell_id", "tac", "mcc", "mnc"), "NR": ("nci", "tac"), "GSM": ("cid", "lac", "mcc", "mnc")}[tech]
+    keys = {"LTE": ("cell_id", "tac", "mcc", "mnc"), "NR": ("nci", "tac"), "GSM": ("cid", "lac", "mcc", "mnc"),
+            "UMTS": ("cell_id", "lac", "mcc", "mnc")}[tech]
     return all(str(a.get(k)) == str(b.get(k)) for k in keys)
 
 
@@ -416,7 +422,75 @@ class GsmUnit(Unit):
         return out
 
 
-UNIT_CLASS = {"LTE": LteUnit, "NR": NrUnit, "GSM": GsmUnit}
+class UmtsUnit(Unit):
+    """A 3G UARFCN: quick check = which scrambling codes (PSC) are on the carrier now (~80 ms recording); full
+    decode = cell search + every cell's BCH over --sib-secs (1.4 s): operator, LAC, RAC, Cell ID (umts_decode)."""
+
+    def __init__(self, svc, chan):
+        Unit.__init__(self, svc, "UMTS", chan)
+        import umts_decode as UD
+        import umts_phy as U
+        self.U, self.UD = U, UD
+        self.mhz = U.uarfcn_mhz(chan)
+        if self.mhz is None:
+            raise ValueError("UARFCN %s is not a 3G downlink channel" % chan)
+        self.a = UD.make_args(gain=svc.args.gain)
+        self.idents = {}                 # psc -> identity
+        self.ecio = {}
+
+    def seed_gain(self, gain, how):
+        import lte_decode as L
+        key = "umts_%d" % int(round(self.mhz * 1e6 / 1e5))
+        if key not in L.carrier_memory():
+            L.remember_carrier(key, 0, gain)
+        self.gain_how = how
+
+    def visit(self, full):
+        import lte_decode as L
+        U, UD, a = self.U, self.UD, self.a
+        t0 = time.time()
+        x = UD.record(a, self.mhz * 1e6, U.FS, a.sib_secs if full else a.secs)
+        if x is None:
+            return None
+        t_rec = time.time() - t0
+        t1 = time.time()
+        y = U.to_baseband(x, U.FS, 0.0)
+        found = UD.detect_cells(y[:int(0.07 * U.FS)], a)
+        heard = {c["psc"]: c for c in found}
+        t_chk = time.time() - t1
+        out = {"how": "full decode" if full else "quick check", "record_s": t_rec, "check_s": t_chk,
+               "decode_s": None, "gain": getattr(a, "gain_now", None), "level": L.LAST_LEVEL[0],
+               "peak": L.LAST_PEAK[0], "cells": {}}
+        fresh = {}
+        if full and found:
+            t2 = time.time()
+            todo = [dict(c, uarfcn=self.chan, mhz=self.mhz) for c in found
+                    if self.all_ids or c["psc"] in self.watch_ids]
+            UD.identify(y, todo, a, found=heard)
+            for c in todo:
+                x = c.get("ident") or {}
+                if x.get("cell_id") is not None or x.get("mcc"):
+                    fresh[c["psc"]] = UD.ident_of(x)
+            out["decode_s"] = time.time() - t2
+        out["took"] = time.time() - t0
+        for p in set(heard) | set(self.watch_ids) | set(self.idents):
+            prev = self.idents.get(p)
+            if p in fresh:
+                self.idents[p] = fresh[p] if fresh[p].get("cell_id") is not None or not prev else dict(prev, **{
+                    k: v for k, v in fresh[p].items() if v not in (None, "")})
+            ident = self.idents.get(p)
+            c = heard.get(p)
+            out["cells"][p] = {"heard": c is not None, "strength": round(c["ecio"], 1) if c else None,
+                               "ident": ident, "status": "decoded" if ident else ("synced" if c else "not heard"),
+                               "decode_s": out["decode_s"] if p in fresh else None,
+                               "redecoded": bool(prev and p in fresh), "recheck_failed": bool(full and prev and
+                                                                                             p not in fresh),
+                               "prev": prev, "label": "%s %s" % (ident.get("operator") or "?", ident.get("cell_id"))
+                               if ident else "", "extra": ("Ec/Io %.1f dB" % c["ecio"]) if c else ""}
+        return out
+
+
+UNIT_CLASS = {"LTE": LteUnit, "NR": NrUnit, "GSM": GsmUnit, "UMTS": UmtsUnit}
 
 
 # --------------------------------------------------------------------------------------------- service
@@ -580,6 +654,8 @@ class Service(object):
                 mp[entry_key("GSM", c["arfcn"], c["bsic"])] = c["level"]
             for c in DB.modem_nr_cells(os.path.join(f, "modem5g_cells.csv"), fresh_s=400):
                 mp[entry_key("NR", c["arfcn"], c["pci"])] = c["rsrp"]
+            for c in DB.modem_umts_cells(os.path.join(f, "modem_cells.csv"), fresh_s=120):
+                mp[entry_key("UMTS", c["arfcn"], c["bsic"])] = c["level"]
             self.modem_power = mp
         except Exception:                                     # noqa: BLE001
             pass
@@ -634,7 +710,7 @@ class Service(object):
                 r = self.rows[k] = Row(u.tech, u.chan, cid, False, "%s:%s" % (u.tech, u.chan))
             self._update_row(u, r, res, c)
             if c["heard"]:
-                heard_txt.append("%s %s" % ("PCI" if u.tech != "GSM" else "BSIC", cid) +
+                heard_txt.append("%s %s" % ({"GSM": "BSIC", "UMTS": "PSC"}.get(u.tech, "PCI"), cid) +
                                  (" %s" % c["label"] if c["label"] else ""))
         chan_row = self.rows.get(entry_key(u.tech, u.chan))
         if chan_row is not None:                              # a whole-channel entry: a summary of the channel

@@ -226,7 +226,8 @@ def decode_cmd():
 
 def region_default(sup, name, dflt):
     """-> (default flags, error) for a scan tool started with an empty box. In the UK: the tool's own default.
-    Elsewhere: 4G scans the EARFCNs the modems hear, 5G the bands they hear (else every band), 2G both bands."""
+    Elsewhere: 4G scans the EARFCNs the modems hear, 5G the bands they hear (else every band), 2G both bands,
+    3G the UARFCNs the modems hear (else bands I II IV V VIII)."""
     if settings()["region"].get("uk", True):
         return dflt, None
     if name == "lte":
@@ -250,6 +251,9 @@ def region_default(sup, name, dflt):
         return (["--bands"] + bands) if bands else None, None
     if name == "gsm":
         return ["--band", "all"], None
+    if name == "umts":
+        ch = sorted({r["chan"] for r in cells_rows(sup, light=True) if r["tech"] == "UMTS"})
+        return (["--uarfcn"] + [str(c) for c in ch]) if ch else ["--bands", "I", "II", "IV", "V", "VIII"], None
     return dflt, None
 
 
@@ -447,6 +451,9 @@ def _ident_text(tech, x):
                                                    x.get("operator") or "")
     if tech == "NR":
         return "NCI %s TAC %s %s" % (x.get("nci"), x.get("tac"), x.get("operator") or "")
+    if tech == "UMTS":
+        return "Cell ID %s (RNC %s C-ID %s) LAC %s %s" % (x.get("cell_id"), x.get("rnc"), x.get("cid"), x.get("lac"),
+                                                          x.get("operator") or "")
     return "Cell ID %s LAC %s %s" % (x.get("cid"), x.get("lac"), x.get("operator") or "")
 
 
@@ -520,6 +527,15 @@ def cells_rows(sup, light=False):
         put("LTE", q["earfcn"], q["pci"], operator=q["operator"] or DB.operator_of(q["plmn"]), cell_id=q["cell_id"],
             tac=q["tac"], rsrp=q["level"], rsrq=q["rsrq"], t=q["t"], source="Quectel")
     sdr = DB.sdr_cells(fpath("lte_cells.csv"), since=sup.t0)
+    for (ua, psc), u in DB.sdr_umts_cells(fpath("umts_cells.csv"), since=sup.t0).items():
+        try:
+            lvl = float(u.get("rscp_dbfs") or "")
+        except ValueError:
+            lvl = None
+        cid = u.get("cell_id") or ""
+        put("UMTS", ua, psc, operator=u.get("operator") or "", plmn=(u.get("mcc") or "") + (u.get("mnc") or ""),
+            cell_id=int(cid) if cid.isdigit() else None, tac=u.get("lac") or "", t=u.get("_t"),
+            source="SDR 3G scan", sdr_dbfs=lvl, ecio=u.get("ecio") or "")
     dec = decode_status()
     watch = {_wkey(e) for e in read_watch()["entries"]}
     for d in dec.get("rows", []):
@@ -542,6 +558,8 @@ def cells_rows(sup, light=False):
         mhz = _mhz(tech, chan)
         r["mhz"] = round(mhz, 2) if mhz else None
         s = sdr.get((chan, cid)) if tech == "LTE" else None
+        if tech == "UMTS" and "SDR 3G scan" in r["source"]:
+            s = {"cell_id": r["cell_id"], "operator": r["operator"]}
         r["sdr"] = bool(s)
         dk = "%s:%s:%s" % (tech, chan, cid)
         d = next((x for x in dec.get("rows", []) if x.get("key") == dk), None)
@@ -632,9 +650,9 @@ def decode_log(n=300):
 
 
 def _parse_cell(tech, chan, cid):
-    tech = str(tech or "").upper().replace("4G", "LTE").replace("5G", "NR").replace("2G", "GSM")
-    if tech not in ("LTE", "NR", "GSM"):
-        return None, "pick 2G, 4G or 5G"
+    tech = str(tech or "").upper().replace("4G", "LTE").replace("5G", "NR").replace("2G", "GSM").replace("3G", "UMTS")
+    if tech not in ("LTE", "NR", "GSM", "UMTS"):
+        return None, "pick 2G, 3G, 4G or 5G"
     try:
         chan = int(str(chan).strip())
     except (TypeError, ValueError):
@@ -645,7 +663,7 @@ def _parse_cell(tech, chan, cid):
         try:
             cid = int(str(cid).strip())
         except ValueError:
-            return None, "the PCI / BSIC must be a number (or blank for every cell on the channel)"
+            return None, "the PCI / BSIC / PSC must be a number (or blank for every cell on the channel)"
     if _mhz(tech, chan) is None:
         return None, "%s channel %s is not a known downlink channel" % (tech, chan)
     return {"tech": tech, "chan": chan, "id": cid}, None
@@ -949,7 +967,7 @@ def resolve_spec(sup, t, rows=None):
         return [{"tech": t["tech"], "chan": t["chan"], "id": t["cid"], "cell_id": t.get("cell_id"),
                  "operator": t.get("operator") or "", "rsrp": None}], "given"
     rows = cells_rows(sup, light=True) if rows is None else rows
-    hits = [r for r in rows if r["tech"] != "UMTS" and match_targets(r, [t])]   # the SDR has no 3G decoder
+    hits = [r for r in rows if match_targets(r, [t])]
     return hits, "heard"
 
 
@@ -967,21 +985,16 @@ def spec_action(sup, b):
     msgs, ok = list(perrs), 0
     norm = []
     for sp in specs:
-        if str(sp.get("tech") or "").upper() in ("UMTS", "3G"):
-            if to != "target":
-                msgs.append("line %s: 3G cells can be listed by the modems but not decoded or DF'd by the SDR yet"
-                            % sp.get("_line", "-"))
-                continue
         t, err = _norm_target(sp, b.get("source") or "manual")
         if err:
             msgs.append("line %s: %s" % (sp.get("_line", "-"), err))
             continue
         if t["chan"] is not None and t["tech"]:
-            if _mhz(t["tech"], t["chan"]) is None and t["tech"] != "UMTS":
+            if _mhz(t["tech"], t["chan"]) is None:
                 msgs.append("%s channel %s is not a downlink channel" % (t["tech"], t["chan"]))
                 continue
         elif t["chan"] is not None:
-            msgs.append("line %s: pick 2G / 4G / 5G for channel %s" % (sp.get("_line", "-"), t["chan"]))
+            msgs.append("line %s: pick 2G / 3G / 4G / 5G for channel %s" % (sp.get("_line", "-"), t["chan"]))
             continue
         norm.append(t)
     if to == "target":
@@ -1059,7 +1072,7 @@ def auto_tick(sup):
     rows = cells_rows(sup, light=True)
     watch = {_wkey(e) for e in read_watch()["entries"]}
     for t in sorted(ts, key=lambda t: -(t.get("priority") or 0)):
-        hits = [r for r in rows if t["id"] in r.get("target_ids", []) and r["tech"] != "UMTS"]
+        hits = [r for r in rows if t["id"] in r.get("target_ids", [])]
         if not hits:
             continue
         if t.get("auto_decode"):
