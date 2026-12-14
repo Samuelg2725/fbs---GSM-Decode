@@ -3,8 +3,8 @@
 mini PC that has the BladeRF. The mini PC's dashboard pulls from it every ~2 s and shows the modems as if they
 were plugged into it (Modems page, Cells, Targets, auto-DF all work the same).
 
-  sudo python3 pi_agent.py                 # serve on port 8010, start the modems that have a role
-  sudo python3 pi_agent.py --no-start      # serve only; start / stop the modems from the mini PC's dashboard
+  sudo python3 pi_agent.py                 # serve on port 8010; the modems stay off until you start them
+  sudo python3 pi_agent.py --start         # also start the modems that have a role straight away
 
 Install it to start at boot (and set the Pi's address and clock):  sudo sh setup_pi.sh
 Roles, USB binding and UK bands are kept in ~/field/dash_settings.json on the Pi (set from the mini PC's
@@ -162,7 +162,10 @@ def main():
     ap.add_argument("--port", type=int, default=8010, help="port (default 8010)")
     ap.add_argument("--bind", default="0.0.0.0")
     ap.add_argument("--field", default=None, help="the ~/field folder (default: the real user's)")
-    ap.add_argument("--no-start", action="store_true", help="do not start the modems that have a role")
+    ap.add_argument("--start", action="store_true",
+                    help="start the modems that have a role straight away (default: they stay off until you press "
+                         "Start / switch one on on the mini PC's Modems page)")
+    ap.add_argument("--no-start", action="store_true", help=argparse.SUPPRESS)   # the old flag: now the default
     args = ap.parse_args()
     field = os.path.expanduser(args.field) if args.field else C.field_dir()
     os.makedirs(field, exist_ok=True)
@@ -179,13 +182,15 @@ def main():
             except Exception as e:                       # noqa: BLE001
                 W._auto_note("watchdog error: %s" % e)
     threading.Thread(target=watchdog, daemon=True).start()
-    if not args.no_start:
+    if args.start and not args.no_start:
         for slot in W.SLOTS:
             cmd, err = W.slot_cmd(slot)
             if cmd:
                 C.info("%s: %s" % (slot, agent.sup.start("m_" + slot)))
             else:
                 C.info("%s: not started (%s)" % (slot, err))
+    else:
+        C.info("modems stay off until you start them from the mini PC's Modems page")
     Handler.agent = agent
     srv = ThreadingHTTPServer((args.bind, args.port), Handler)
 

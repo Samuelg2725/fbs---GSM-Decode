@@ -341,3 +341,6 @@ A Calyx that resets / drops off the USB used to make modem_scan exit after 60 s 
 
 ## Dashboard as a service (mini PC)
 `sudo sh setup_dashboard_service.sh` installs fbs-dashboard.service (root, SUDO_USER=revector, LD_LIBRARY_PATH=/usr/local/lib, Restart=always, enabled at boot). After that do NOT run webdash.py by hand; after a pull: `sudo systemctl restart fbs-dashboard`; log `journalctl -u fbs-dashboard -f`.
+
+## Pi agent: modems stay off at boot
+pi_agent.py no longer starts the modems when it starts (Pi power-on / agent restart / update_pi.sh). The Pi still links to the mini PC by itself; start modems from the Modems page (switch or Start all). `--start` brings back the old behaviour. Mini PC: one link every time, http://revector-pc.local:8000 (avahi); dashboard is a service (setup_dashboard_service.sh, once).
