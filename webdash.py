@@ -3122,12 +3122,16 @@ def main():
     srv = ThreadingHTTPServer((args.bind, args.port), Handler)
     ips = []
     try:
-        import socket
-        ips = [socket.gethostbyname(socket.gethostname())]
-    except OSError:
+        import subprocess
+        out = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True, timeout=5).stdout
+        ips = [ln.split()[3].split("/")[0] for ln in out.splitlines() if len(ln.split()) > 3 and ln.split()[1] != "lo"]
+        ips.sort(key=lambda a: (not a.startswith("10.1.0."), a.startswith("169.254.")))
+    except (OSError, subprocess.SubprocessError):
         pass
-    C.info("field dashboard on http://%s:%d  (open it on the Mac; e.g. http://%s:%d - the old page is at /classic)"
-           % (args.bind, args.port, ips[0] if ips else "<mini-pc-ip>", args.port))
+    C.info("field dashboard on port %d - open it on the Mac at one of: %s   (old page: /classic)"
+           % (args.port, "  ".join("http://%s:%d" % (a, args.port) for a in ips) or "<mini-pc-ip>"))
+    if ips and not any(a.startswith("10.1.0.") for a in ips):
+        C.warn("this PC has no 10.1.0.x address - the Mac (10.1.0.50) cannot reach it. Fix:  sudo sh fix_ip.sh")
     C.info("reading %s   -   Ctrl-C to stop (also stops any tools it started)" % field)
     try:
         srv.serve_forever()
