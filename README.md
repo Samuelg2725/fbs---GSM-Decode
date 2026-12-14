@@ -639,3 +639,6 @@ strongest one.
     sudo python3 wifi_watch.py --channel 6 --bssid aa:bb:cc:dd:ee:ff   # only one access point's devices
 
 Devices are logged to ~/field/wifi_watch.csv.
+
+## Dashboard starts at power-on (mini PC)
+Once: `cd ~/fbs-upload && sudo sh setup_dashboard_service.sh`. After a `git pull`: `sudo systemctl restart fbs-dashboard`. Log: `journalctl -u fbs-dashboard -f`.

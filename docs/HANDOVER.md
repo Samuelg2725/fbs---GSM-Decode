@@ -338,3 +338,6 @@ Every time column on the Decode page has a hover tooltip, and a "What the times 
 
 ## Modem never stays off after a reset (modem_scan.py + watchdog)
 A Calyx that resets / drops off the USB used to make modem_scan exit after 60 s (Calyx boot can take longer), and the watchdog gave up after 6 restarts in 30 min, so the modem stayed "off (exit 1)". Now: `wait_for_modem()` waits as long as it takes (status line every 30 s), reloads the driver and soft re-plugs the modem's USB socket (`/sys/bus/usb/devices/<usb>/authorized` 0 -> 1, `usb_rebind`) every 2 min (5 min after 10 min); 3 hung scans in a row -> re-plug + wait instead of exit; `--loop` start-up waits too instead of "No modem AT port found"; the new port name is kept after a reconnect; the watchdog backs off to one try every 5 min instead of giving up. Field note: on both Pis the drops were on USB 3-1 - swap the Calyx / cable / socket to see whether it follows the modem.
+
+## Dashboard as a service (mini PC)
+`sudo sh setup_dashboard_service.sh` installs fbs-dashboard.service (root, SUDO_USER=revector, LD_LIBRARY_PATH=/usr/local/lib, Restart=always, enabled at boot). After that do NOT run webdash.py by hand; after a pull: `sudo systemctl restart fbs-dashboard`; log `journalctl -u fbs-dashboard -f`.
