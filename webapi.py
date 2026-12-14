@@ -51,7 +51,8 @@ DEFAULTS = {
     "decode": {"dual": False, "gain": 30, "full_every_s": 10, "lost_after": 3, "gsm_full_secs": 2.3},
     "df": {"use_learned_gain": True},
     "auto": {"enabled": True},
-    "region": {"uk": True},             # False: scan every band, channels from what the modems hear
+    "region": {"uk": True},
+    "pi": {"enabled": False, "host": "fbs-pi.local", "port": 8010},   # modems on a Pi (pi_agent.py)             # False: scan every band, channels from what the modems hear
 }
 
 
@@ -288,7 +289,96 @@ def df_gain_args(sup, cmd):
     return ["--gain", "%g" % g]
 
 
+# ------------------------------------------------------------------------------- modem box (Pi running pi_agent)
+REMOTE = {"ok": False, "status": None, "t_ok": 0.0, "err": "", "offset_s": None, "target_mtime": None,
+          "offsets": None, "rtt_ms": None}
+PI_FILES = ("modem_cells.csv", "modem5g_cells.csv")
+
+
+def pi_on():
+    return bool(settings()["pi"].get("enabled"))
+
+
+def _pi(path, body=None, timeout=4.0):
+    import urllib.request
+    cfg = settings()["pi"]
+    url = "http://%s:%s/agent/%s" % (cfg.get("host") or "fbs-pi.local", int(cfg.get("port") or 8010), path)
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode())
+
+
+def pi_sync_once():
+    """Pull the Pi's status, the new lines of its modem CSVs (appended to ours) and its DF pick."""
+    cfg = settings()["pi"]
+    t0 = time.time()
+    st = _pi("status")
+    t1 = time.time()
+    REMOTE.update(status=st, ok=True, t_ok=t1, err="", rtt_ms=round((t1 - t0) * 1000),
+                  offset_s=round(st.get("time", t1) - (t0 + t1) / 2, 2))
+    if REMOTE["offsets"] is None:                        # where we got to last time (survives a restart)
+        saved = _read_json(fpath("pi_sync.json"), {})
+        REMOTE["offsets"] = saved.get("offsets", {}) if saved.get("host") == cfg.get("host") else {}
+    for name in PI_FILES:
+        off = REMOTE["offsets"].get(name, -1)
+        for _ in range(8):
+            ch = _pi("file?name=%s&offset=%d" % (name, off))
+            if ch.get("missing"):
+                break
+            local = fpath(name)
+            new = not os.path.exists(local) or os.path.getsize(local) == 0
+            if ch.get("data") or new:
+                with open(local, "a") as fh:
+                    if new and ch.get("header"):
+                        fh.write(ch["header"] + "\n")
+                    fh.write(ch.get("data") or "")
+            off = ch["next"]
+            if off >= ch["size"] or not ch.get("data"):
+                break
+        REMOTE["offsets"][name] = off
+    _write_json(fpath("pi_sync.json"), {"host": cfg.get("host"), "offsets": REMOTE["offsets"], "t": time.time()})
+    tg = _pi("target")
+    if tg.get("mtime") and tg["mtime"] != REMOTE["target_mtime"] and tg.get("text"):
+        tmp = fpath("df_target.json") + ".tmp"
+        with open(tmp, "w") as fh:
+            fh.write(tg["text"])
+        os.replace(tmp, fpath("df_target.json"))
+        REMOTE["target_mtime"] = tg["mtime"]
+    _CELL_CACHE["t"] = 0
+
+
+def pi_state():
+    st = REMOTE.get("status") or {}
+    age = time.time() - REMOTE["t_ok"] if REMOTE["t_ok"] else None
+    return {"enabled": pi_on(), "host": settings()["pi"].get("host"), "port": settings()["pi"].get("port"),
+            "ok": REMOTE["ok"] and age is not None and age < 10, "age_s": round(age) if age is not None else None,
+            "err": REMOTE["err"], "offset_s": REMOTE["offset_s"], "rtt_ms": REMOTE["rtt_ms"],
+            "pi_host": st.get("host"), "pi_temp": st.get("temp"), "pi_load": (st.get("load") or [None])[0],
+            "pi_uptime": st.get("uptime"), "pi_auto": st.get("auto") or []}
+
+
+def _remote_modems():
+    st = REMOTE.get("status") or {}
+    m = st.get("modems") or {"slots": [], "calyx": [], "quectel": []}
+    ps = pi_state()
+    for x in m.get("slots", []):
+        x["where"] = ps["pi_host"] or ps["host"]
+        if not ps["ok"]:
+            x["error"] = "modem box not reachable (%s) - last heard %s s ago" % (ps["err"] or "no answer",
+                                                                                  ps["age_s"])
+    if not m.get("slots"):
+        m["slots"] = [{"slot": sl, "label": {"calyx1": "Calyx 1", "calyx2": "Calyx 2", "quectel": "Quectel RG255C"}[sl],
+                       "role": "", "roles": [], "running": False, "present": False, "where": ps["host"],
+                       "error": "waiting for the modem box %s (%s)" % (ps["host"], ps["err"] or "connecting")}
+                      for sl in SLOTS]
+    m["pi"] = ps
+    return m
+
+
 def modems_state(sup):
+    if pi_on():
+        return _remote_modems()
     s = settings()["modems"]
     jobs = sup.status()
     cal = calyx_devices()
@@ -1015,6 +1105,8 @@ def watchdog_tick(sup, now=None):
     """A wanted job that died is started again after 20 s; at most 6 times in 30 min, then left for you."""
     now = now or time.time()
     for name in sorted(WATCH["want"]):
+        if name.startswith("m_") and pi_on():
+            continue
         if sup.running(name):
             WATCH["down"].pop(name, None)
             continue
@@ -1041,6 +1133,18 @@ def watchdog_tick(sup, now=None):
 
 def start_auto_thread(sup):
     _track_wanted(sup)
+
+    def pi_loop():
+        while True:
+            if pi_on():
+                try:
+                    pi_sync_once()
+                except Exception as e:                   # noqa: BLE001
+                    REMOTE.update(ok=False, err=str(getattr(e, "reason", e))[:120])
+                time.sleep(2)
+            else:
+                time.sleep(3)
+    threading.Thread(target=pi_loop, daemon=True).start()
 
     def loop():
         while True:
@@ -1165,6 +1269,11 @@ def delete_file(kind, name):
 def log_lines(sup, job, n=400):
     if not re.match(r"^[a-z0-9_]+$", job or ""):
         return []
+    if job.startswith("m_") and pi_on():
+        try:
+            return _pi("log?job=%s&n=%d" % (job, n), timeout=3).get("lines") or []
+        except Exception as e:                           # noqa: BLE001
+            return ["(the modem box did not answer: %s)" % e]
     return [_ANSI.sub("", ln.rstrip("\n")) for ln in DB.tail(os.path.join(sup.logdir, "%s.log" % job), n)]
 
 
@@ -1210,6 +1319,9 @@ def live(sup):
         bearing = (df or {}).get("bearing")
     except Exception:                                    # noqa: BLE001
         df = None
+    if pi_on():
+        for k, v in ((REMOTE.get("status") or {}).get("jobs") or {}).items():
+            jobs[k] = dict(v, remote=True, running=bool(v.get("running")) and pi_state()["ok"])
     rows = _CELL_CACHE["rows"] if time.time() - _CELL_CACHE["t"] < 10 else cells_rows(sup, light=True)
     counts = {}
     for r in rows:
@@ -1227,7 +1339,8 @@ def live(sup):
             "cells": counts, "targets": len(read_targets()),
             "targets_hit": len({i for r in rows for i in r.get("target_ids", [])}),
             "rec": {"on": WD.REC["on"], "label": WD.REC["label"], "rows": WD.REC["rows"]},
-            "hw": WD.hw_present(), "blades": len(C.list_blades()), "auto": AUTO["log"][-5:]}
+            "hw": WD.hw_present(), "blades": len(C.list_blades()), "auto": AUTO["log"][-5:],
+            "pi": {"enabled": pi_on(), "ok": pi_state()["ok"]} if pi_on() else None}
 
 
 def part(sup, name, q):
@@ -1260,6 +1373,7 @@ def part(sup, name, q):
         return files_state(sup)
     if name == "settings":
         return {"settings": settings(), "blades": blades(), "calyx": calyx_devices(), "quectel": quectel_devices(),
+                "pi": pi_state(),
                 "gain": G.summary(), "targets": read_targets(), "spacing": sup.spacing, "auto": AUTO["log"],
                 "field": field()}
     if name == "targets":
@@ -1279,8 +1393,35 @@ def post(sup, path, b):
         return spec_action(sup, b)
     if path == "target_now":
         return target_now(sup, b)
+    if path in ("modem", "modems") and pi_on():
+        try:
+            return _pi(path, b, timeout=25)
+        except Exception as e:                           # noqa: BLE001
+            return {"msg": "the modem box did not answer: %s" % getattr(e, "reason", e)}
+    if path == "pi":
+        patch = {k: b[k] for k in ("enabled", "host", "port") if k in b}
+        if "port" in patch:
+            patch["port"] = int(patch["port"] or 8010)
+        save_settings({"pi": patch})
+        REMOTE.update(ok=False, status=None, err="", offsets=None, t_ok=0.0)
+        if not pi_on():
+            return {"msg": "modems are run by this computer again"}
+        try:
+            pi_sync_once()
+            return {"msg": "connected to the modem box %s" % (REMOTE["status"] or {}).get("host")}
+        except Exception as e:                           # noqa: BLE001
+            REMOTE.update(ok=False, err=str(getattr(e, "reason", e))[:120])
+            return {"msg": "saved, but the modem box does not answer yet: %s" % REMOTE["err"]}
     if path == "settings":
         patch = {k: v for k, v in b.items() if k in ("modems", "blades", "decode", "df", "auto", "region")}
+        if pi_on() and ("modems" in patch or "region" in patch):
+            try:
+                _pi("settings", {k: patch[k] for k in ("modems", "region") if k in patch}, timeout=25)
+            except Exception:                            # noqa: BLE001
+                pass
+            if "modems" in patch:
+                save_settings({k: v for k, v in patch.items() if k != "modems"})
+                return {"msg": "sent to the modem box"}
         if b.get("spacing"):
             sup.spacing = float(b["spacing"])
         save_settings(patch)

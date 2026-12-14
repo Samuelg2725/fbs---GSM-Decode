@@ -562,7 +562,7 @@ P.modems = {
   parts: ["modems"], every: 3000,
   mount(el) {
     el.innerHTML = `<div class="row section"><button class="primary" id="m-start">Start all with their roles</button><button id="m-stop">Stop all</button><span class="spacer"></span><span class="hint" style="margin:0">Default split: Calyx 1 = 2G, Calyx 2 = 4G (also picks the DF cell for auto mode), Quectel = 5G. Change a role and a running modem restarts with it.</span></div>
-      <div class="grid g3 section" id="m-slots"></div><div class="grid g2"><div id="m-res"></div><div id="m-log"></div></div><div id="m-dev"></div>`;
+      <div id="m-pi"></div><div class="grid g3 section" id="m-slots"></div><div class="grid g2"><div id="m-res"></div><div id="m-log"></div></div><div id="m-dev"></div>`;
     $("#m-start").onclick = () => v2("modems", {action: "start"});
     $("#m-stop").onclick = () => v2("modems", {action: "stop"});
     this.cards = {};
@@ -576,6 +576,7 @@ P.modems = {
   logs() { return [this.log]; },
   card(s, j) {
     let c = this.cards[s.slot];
+    if (c && c._nroles !== (s.roles || []).length) { c.remove(); c = null; }
     if (!c) {
       c = this.cards[s.slot] = document.createElement("div");
       c.className = "card slot";
@@ -584,6 +585,7 @@ P.modems = {
         ${s.slot === "quectel" ? `<label class="chk"><input type="checkbox" data-uk> UK bands only</label>` : `<span class="muted">USB</span><select data-bind></select>`}</div>
         <div class="kv"><span>Status</span><span data-st></span><span>CPU</span><span data-cpu class="mono"></span><span>Command</span><span data-cmd class="mono muted" style="word-break:break-all"></span></div>
         <div class="last" data-last></div><div class="row"><button class="sm ghost" data-showlog>show output &#8600;</button></div>`;
+      c._nroles = (s.roles || []).length;
       $("#m-slots").appendChild(c);
       $("[data-onoff]", c).onclick = () => v2("modem", {slot: s.slot, action: c._run ? "stop" : "start"});
       $$("[data-role]", c).forEach(b => b.onclick = () => v2("modem", {slot: s.slot, role: b.dataset.role}));
@@ -594,7 +596,7 @@ P.modems = {
     c._run = s.running;
     $("[data-run]", c).className = "dot " + (s.running ? "on" : s.error ? "warn" : "");
     $("[data-onoff]", c).classList.toggle("on", s.running);
-    $("[data-usb]", c).textContent = s.usb ? "USB " + s.usb : "";
+    $("[data-usb]", c).textContent = (s.usb ? "USB " + s.usb : "") + (s.where ? " · on " + s.where : "");
     $$("[data-role]", c).forEach(b => b.classList.toggle("on", b.dataset.role === s.role));
     if ($("[data-uk]", c)) $("[data-uk]", c).checked = !!s.uk;
     const sel = $("[data-bind]", c);
@@ -609,6 +611,11 @@ P.modems = {
     $("[data-last]", c).title = s.last || "";
   },
   update(j) {
+    const pi = j.pi;
+    $("#m-pi").innerHTML = pi ? `<div class="card section"><div class="row"><span class="dot ${pi.ok ? "on" : "bad"}"></span><b>Modems run on the modem box ${esc(pi.pi_host || pi.host)}</b>
+      ${pi.ok ? `<span class="st ok">linked</span> <span class="muted">synced ${pi.age_s}s ago &middot; ${pi.rtt_ms} ms${isNum(pi.pi_temp) ? ` &middot; Pi ${fx(pi.pi_temp, 0)}&deg;C` : ""}</span>` : `<span class="st bad">not reachable</span> <span class="muted">${esc(pi.err || "")}${isNum(pi.age_s) ? ` - last heard ${pi.age_s}s ago` : ""}</span>`}
+      ${isNum(pi.offset_s) && Math.abs(pi.offset_s) > 2 ? `<span class="st warn">clocks differ by ${fx(pi.offset_s, 1)} s - set up the time sync (setup_pi.sh)</span>` : ""}
+      <span class="spacer"></span><a href="#settings">change</a></div></div>` : "";
     for (const s of j.slots || []) this.card(s, j);
     for (const k in this.res) this.res[k].feed((j.results || {})[k]);
     this.dev.set((j.calyx || []).map(d => Object.assign({kind: "Calyx ALA440"}, d)).concat((j.quectel || []).map(d => Object.assign({kind: "Quectel"}, d))));
@@ -1066,6 +1073,10 @@ P.settings = {
         <div class="row" style="margin-top:8px"><button class="toggle" id="st-dfgain"></button><span class="muted">DF starts at the learned gain for its cell</span></div>
         <div class="row" style="margin-top:8px"><span>Region</span><div class="seg" id="st-region"><button data-uk="1">UK</button><button data-uk="0">anywhere</button></div>
         <span class="muted">Anywhere: the 4G scan uses the channels the modems hear, 5G every band (or the ones heard), 2G both bands, the Quectel searches every band.</span></div></div></div>
+      <div class="card section"><h3><span class="dot" id="pi-dot"></span>Modem box (Raspberry Pi)<span class="spacer"></span><button class="toggle" id="pi-on" title="modems on the Pi"></button></h3>
+        <div class="row end"><label class="field"><span>Pi address</span><input class="w160" id="pi-host" placeholder="fbs-pi.local or 10.1.0.52"></label>
+        <label class="field"><span>Port</span><input class="w70" id="pi-port" placeholder="8010"></label><button id="pi-save">Save + connect</button><span class="muted" id="pi-st"></span></div>
+        <div class="hint">On: the modems are run by <code>pi_agent.py</code> on the Pi; this dashboard pulls their cells, DF pick, status and output every 2 s and sends role / start / stop to the Pi. Off: the modems are plugged into this computer. Set up the Pi once with <code>sudo sh setup_pi.sh</code>.</div></div>
       <div id="st-blades"></div>
       <div id="st-gain"></div>`;
     $$("#st-theme button").forEach(b => { b.classList.toggle("on", b.dataset.th === store.get("theme", "dark")); b.onclick = () => { store.set("theme", b.dataset.th); document.documentElement.dataset.theme = b.dataset.th; $$("#st-theme button").forEach(x => x.classList.toggle("on", x === b)); }; });
@@ -1085,6 +1096,14 @@ P.settings = {
     $("#st-auto").onclick = () => v2("settings", {auto: {enabled: !(s.auto || {}).enabled}});
     $("#st-dfgain").classList.toggle("on", !!(s.df || {}).use_learned_gain);
     $("#st-dfgain").onclick = () => v2("settings", {df: {use_learned_gain: !(s.df || {}).use_learned_gain}});
+    const pi = j.pi || {};
+    $("#pi-on").classList.toggle("on", !!pi.enabled);
+    $("#pi-on").onclick = () => v2("pi", {enabled: !pi.enabled, host: $("#pi-host").value || pi.host, port: $("#pi-port").value || pi.port});
+    $("#pi-save").onclick = () => v2("pi", {enabled: true, host: $("#pi-host").value, port: $("#pi-port").value || 8010});
+    if (document.activeElement !== $("#pi-host")) $("#pi-host").value = pi.host || "";
+    if (document.activeElement !== $("#pi-port")) $("#pi-port").value = pi.port || "";
+    $("#pi-dot").className = "dot " + (!pi.enabled ? "" : pi.ok ? "on" : "bad");
+    $("#pi-st").innerHTML = !pi.enabled ? "off - modems on this computer" : pi.ok ? `<span class="st ok">linked to ${esc(pi.pi_host)}</span> clock difference ${fx(pi.offset_s, 2)} s` : `<span class="st bad">not reachable</span> ${esc(pi.err || "")}`;
     const uk = (s.region || {}).uk !== false;
     $$("#st-region button").forEach(b => { b.classList.toggle("on", (b.dataset.uk === "1") === uk); b.onclick = () => v2("settings", {region: {uk: b.dataset.uk === "1"}}); });
     if (!document.activeElement || !document.activeElement.dataset || document.activeElement.dataset.serial === undefined) this.blades.set(j.blades || []);
