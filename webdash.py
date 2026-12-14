@@ -3134,8 +3134,8 @@ def main():
         ips.sort(key=lambda a: (not a.startswith("10.1.0."), a.startswith("169.254.")))
     except (OSError, subprocess.SubprocessError):
         pass
-    C.info("field dashboard on port %d - open it on the Mac at one of: %s   (old page: /classic)"
-           % (args.port, "  ".join("http://%s:%d" % (a, args.port) for a in ips) or "<mini-pc-ip>"))
+    C.info("field dashboard: open http://%s.local:%d on the Mac (same link every time) - or one of: %s"
+           % (os.uname().nodename, args.port, "  ".join("http://%s:%d" % (a, args.port) for a in ips) or "-"))
     if ips and not any(a.startswith("10.1.0.") for a in ips):
         C.warn("this PC has no 10.1.0.x address - the Mac (10.1.0.50) cannot reach it. Fix:  sudo sh fix_ip.sh")
     C.info("reading %s   -   Ctrl-C to stop (also stops any tools it started)" % field)

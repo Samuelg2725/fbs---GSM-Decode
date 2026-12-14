@@ -37,6 +37,13 @@ systemctl enable fbs-dashboard >/dev/null 2>&1
 systemctl restart fbs-dashboard
 sleep 3
 systemctl --no-pager --lines=4 status fbs-dashboard | head -12 || true
+# the name link (http://<name>.local:8000) works whatever addresses there are - needs avahi (Bonjour for Linux)
+if ! systemctl is-active --quiet avahi-daemon; then
+    apt-get install -y avahi-daemon >/dev/null 2>&1 || echo "   !! could not install avahi-daemon (needs internet once)"
+    systemctl enable --now avahi-daemon >/dev/null 2>&1 || true
+fi
 echo
-echo "done - the dashboard now starts at power-on. Open it on the Mac:"
+echo "done - the dashboard now starts at power-on. Open it on the Mac at (the same link every time):"
+echo "   http://$(hostname).local:8000"
+echo "or by address:"
 ip -4 -o addr show | awk '$2!="lo"{split($4,a,"/"); print "   http://" a[1] ":8000"}'
