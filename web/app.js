@@ -15,7 +15,7 @@ const fage = s => !isNum(s) ? "" : s < 60 ? Math.round(s) + " s" : s < 3600 ? Ma
 const fup = s => !isNum(s) ? "" : s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m " + (s % 60) + "s" : Math.floor(s / 3600) + "h " + Math.floor(s % 3600 / 60) + "m";
 const fmb = v => !isNum(v) ? "" : v >= 1000 ? (v / 1000).toFixed(2) + " GB" : v >= 1 ? Number(v).toFixed(1) + " MB" : Math.round(v * 1000) + " kB";
 const hms = t => { if (!t) return ""; const d = new Date(t * 1000); return d.toTimeString().slice(0, 8); };
-const TECH = {GSM: "2G", LTE: "4G", NR: "5G"};
+const TECH = {GSM: "2G", UMTS: "3G", LTE: "4G", NR: "5G"};
 const techTag = t => `<span class="tech ${esc(t)}">${TECH[t] || esc(t)}</span>`;
 const store = {
   get(k, d) { try { const v = localStorage.getItem("fbs:" + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -47,7 +47,7 @@ const v2 = (path, body, quiet) => post("/api/v2/" + path, body, quiet);
 function stClass(s) {
   s = String(s || "").toLowerCase();
   if (/decoded|ok|running|heard again|back/.test(s)) return "ok";
-  if (/lost|fail|error|clon|chang/.test(s)) return "bad";
+  if (/lost|fail|error|clon|chang|mismatch/.test(s)) return "bad";
   if (/missing|mib only|sync|weak|stale/.test(s)) return "warn";
   if (/watch|heard|channel/.test(s)) return "info";
   return "";
@@ -396,7 +396,27 @@ function renderPills(d) {
 }
 
 // ------------------------------------------------------------------------------------------------ shared bits
+// one form for Decode, DF and Targets: Kind, Channel, PCI/BSIC, Cell ID, TAC/LAC, Operator, Label - or many lines
+function cellForm(to) {
+  const btn = {decode: "Decode it", df: "DF it", target: "Add target"}[to];
+  const kinds = [["", "any"], ["LTE", "4G"], ["NR", "5G"], ["GSM", "2G"]].concat(to === "target" ? [["UMTS", "3G"]] : []);
+  const inp = (f, l, w, ph) => `<label class="field"><span>${l}</span><input class="${w}" data-f="${f}" placeholder="${ph || ""}"></label>`;
+  return `<div class="row end"><label class="field"><span>Kind</span><select data-f="tech">${kinds.map(k => `<option value="${k[0]}" ${k[0] === (to === "target" ? "" : "LTE") ? "selected" : ""}>${k[1]}</option>`).join("")}</select></label>
+    ${inp("chan", "Channel", "w90", "6400")}${inp("cid", "PCI / BSIC", "w70", "blank = all")}${inp("cell_id", "Cell ID", "w90")}${inp("tac", "TAC / LAC", "w70")}${inp("operator", "Operator", "w90", "O2")}${inp("label", "Label", "w120")}
+    ${to === "target" ? `<label class="chk"><input type="checkbox" data-f="auto_decode"> auto-decode</label><label class="chk"><input type="checkbox" data-f="auto_df"> auto-DF</label>` : ""}
+    <button class="primary" data-go>${btn}</button></div>
+    <details style="margin-top:6px"><summary class="muted" style="cursor:pointer">add many at once - one cell per line</summary>
+    <textarea data-f="text" rows="5" style="width:100%;margin-top:6px" placeholder="4G 6400 268 op=O2 label=mast A&#10;4G 6300 cell=30802306 tac=49920&#10;2G 13 bsic=21 lac=1234&#10;5G 627264 394&#10;cell=30802306"></textarea>
+    <div class="row"><button class="primary" data-many>Add all</button><span class="hint" style="margin:0">Kind, then channel, then PCI / BSIC; or name them: chan= pci= bsic= cell= tac= lac= op= label=. A line with no channel is looked up in the cells the modems hear.</span></div></details>`;
+}
+function bindCellForm(box, to) {
+  const val = f => { const e = $(`[data-f="${f}"]`, box); return !e ? undefined : e.type === "checkbox" ? e.checked : e.value.trim(); };
+  const flags = () => to === "target" ? {auto_decode: val("auto_decode"), auto_df: val("auto_df")} : {};
+  $("[data-go]", box).onclick = () => v2("spec", Object.assign({to, specs: [{tech: val("tech"), chan: val("chan"), cid: val("cid"), cell_id: val("cell_id"), tac: val("tac"), operator: val("operator"), label: val("label")}]}, flags()));
+  $("[data-many]", box).onclick = () => v2("spec", Object.assign({to, text: val("text"), tech: val("tech")}, flags()));
+}
 function cellActions(r) {
+  if (r.tech === "UMTS") return `<span class="faint" title="the SDR has no 3G decoder yet">modem only</span><button class="sm ghost" data-a="target" title="Make this cell a target">&#9873;</button>`;
   return `<button class="sm ${r.df ? "on" : ""}" data-a="df" title="Direction-find this cell (one at a time)">DF</button>` +
     (r.watched ? `<button class="sm okb" data-a="unwatch" title="Stop decoding / watching this cell">Watching</button>` : `<button class="sm" data-a="decode" title="Add to the decode service's list">Decode</button>`) +
     `<button class="sm ghost" data-a="target" title="Make this cell a target">&#9873;</button>`;
@@ -594,18 +614,11 @@ P.decode = {
           <label class="chk"><input type="checkbox" id="d-dual"> both antennas</label>
           <button id="d-save">Save</button></div>
         <div class="hint">First visit to a channel = full decode (identity). Then quick "still there" checks (0.2-0.5 s). Every <i>N</i> seconds - sooner if a cell goes missing - a full decode again; a changed identity raises an alert.</div></div>
-      <div class="card"><h3>Add a channel by hand</h3>
-        <div class="row end"><label class="field"><span>Kind</span><select id="a-tech"><option value="LTE">4G</option><option value="NR">5G</option><option value="GSM">2G</option></select></label>
-        <label class="field"><span id="a-chl">EARFCN</span><input class="w90" id="a-chan" placeholder="6300"></label>
-        <label class="field"><span id="a-idl">PCI (blank = all)</span><input class="w70" id="a-id"></label>
-        <label class="field"><span>Label</span><input class="w120" id="a-label"></label>
-        <button class="primary" id="a-add">Decode it</button></div>
-        <div class="hint">Leave the PCI / BSIC blank to decode every cell on that channel. Or press <b>Decode</b> on a row in Cells.</div>
+      <div class="card"><h3>Add cells to decode</h3><div id="a-form">${cellForm("decode")}</div>
+        <div class="hint">Kind + channel + PCI / BSIC = that cell (blank PCI = every cell on the channel). Cell ID / TAC / operator: with a channel they are what the cell should be (an alert if it decodes as something else); without a channel the cell is found among those the modems hear. Not heard yet = saved as an auto-decode target. Or press <b>Decode</b> on a row in Cells.</div>
         <div class="row" style="margin-top:6px"><button class="danger sm" id="d-clear">Clear the watch list</button></div></div></div>
       <div id="d-rows"></div><div id="d-units"></div><div class="grid g2"><div id="d-alerts"></div><div id="d-log"></div></div><div id="d-visits"></div>`;
-    const lab = () => { const t = $("#a-tech").value; $("#a-chl").textContent = {LTE: "EARFCN", NR: "NR-ARFCN (SSB)", GSM: "ARFCN"}[t]; $("#a-idl").textContent = (t === "GSM" ? "BSIC" : "PCI") + " (blank = all)"; };
-    $("#a-tech").onchange = lab;
-    $("#a-add").onclick = () => v2("decode", {action: "add", tech: $("#a-tech").value, chan: $("#a-chan").value, id: $("#a-id").value, label: $("#a-label").value});
+    bindCellForm($("#a-form"), "decode");
     $("#d-start").onclick = () => v2("decode", {action: "start"});
     $("#d-restart").onclick = () => v2("decode", {action: "restart"});
     $("#d-stop").onclick = () => v2("decode", {action: "stop"});
@@ -630,6 +643,8 @@ P.decode = {
         {k: "level", l: "Level dBFS", num: 1},
         {k: "modem_dbm", l: "Modem dBm", num: 1, hide: 1},
         {k: "extra", l: "Detail"},
+        {k: "expect", l: "Expected", hide: 1, f: v => v ? esc(Object.entries(v).map(([k, x]) => k + " " + x).join(", ")) : "", v: r => r.expect ? JSON.stringify(r.expect) : ""},
+        {k: "mismatch", l: "Not as expected", f: v => v ? `<span class="st bad">${esc(v)}</span>` : ""},
         {k: "nalerts", l: "Alerts", num: 1, f: v => v ? `<span class="badge bad">${v}</span>` : ""},
       ],
       actions: r => (r.watched ? `<button class="sm danger" data-a="rm">Remove</button>` : `<span class="faint">found on channel</span>`) + (r.id !== null && r.id !== undefined ? `<button class="sm" data-a="df">DF</button>` : ""),
@@ -707,7 +722,9 @@ P.df = {
         <label class="field"><span>Average (readings)</span><input class="w50" id="f-avg" value="${esc(store.get("df-avg", 5))}"></label></div>
         <div class="row" style="margin-top:10px"><button id="f-zero" title="The array points straight at the target now: take the current reading as 0 deg">Zero on target</button><button id="f-unzero">Clear zero</button></div>
         <div class="kv" id="f-cal" style="margin-top:10px"></div>
-        <div class="hint">Pick the cell to DF on the Cells page (one at a time), or a Wi-Fi device on the Wi-Fi page.</div></div></div>
+        <div class="hint">Pick the cell to DF on the Cells page (one at a time), with the form below, or a Wi-Fi device on the Wi-Fi page.</div></div></div>
+      <div class="card section"><h3>DF a cell</h3><div id="f-form">${cellForm("df")}</div>
+        <div class="hint">Give the cell any way you know it. With a channel and PCI / BSIC DF starts straight away; otherwise the strongest heard cell that fits is used. 4G needs a PCI (typed, or found from the modems). Not heard yet = saved as an auto-DF target.</div></div>
       <div class="card section"><h3>Bearing per burst (newest right)</h3><canvas class="chart" id="f-chart"></canvas></div>
       <div class="grid g2"><div id="f-tim"></div><div id="f-log"></div></div><div id="f-bursts"></div>`;
     let svg = `<circle class="ring" r="92"/>`;
@@ -715,6 +732,7 @@ P.df = {
     for (const [a, l] of [[0, "0"], [90, "+90"], [-90, "-90"], [180, "180"]]) svg += `<text class="lbl" x="${Math.sin(a * Math.PI / 180) * 70}" y="${-Math.cos(a * Math.PI / 180) * 70}">${l}</text>`;
     svg += `<path class="fan" id="f-fan" d=""/><line class="needle" id="f-needle" x1="0" y1="0" x2="0" y2="-84"/><circle r="4" fill="var(--accent)"/>`;
     $("#f-compass").innerHTML = svg;
+    bindCellForm($("#f-form"), "df");
     $("#f-start").onclick = () => { store.set("df-avg", $("#f-avg").value); post("/api/control", {action: "start", job: "df", opts: {average: $("#f-avg").value}}); };
     $("#f-auto").onclick = () => post("/api/control", {action: "auto"});
     $("#f-stop").onclick = () => post("/api/control", {action: "stop", job: "df"});
@@ -969,20 +987,18 @@ P.settings = {
       <div class="card"><h3>Look</h3><div class="row"><span>Theme</span><div class="seg" id="st-theme"><button data-th="dark">dark</button><button data-th="light">light</button></div>
         <button id="st-reset">Reset every table layout</button><a href="/classic">old page (/classic)</a></div></div>
       <div class="card"><h3>Automatic actions</h3><div class="row"><button class="toggle" id="st-auto"></button><span class="muted">Targets marked auto-decode go on the decode list; auto-DF starts DF on a matched target when DF is idle.</span></div>
-        <div class="row" style="margin-top:8px"><button class="toggle" id="st-dfgain"></button><span class="muted">DF starts at the learned gain for its cell</span></div></div></div>
+        <div class="row" style="margin-top:8px"><button class="toggle" id="st-dfgain"></button><span class="muted">DF starts at the learned gain for its cell</span></div>
+        <div class="row" style="margin-top:8px"><span>Region</span><div class="seg" id="st-region"><button data-uk="1">UK</button><button data-uk="0">anywhere</button></div>
+        <span class="muted">Anywhere: the 4G scan uses the channels the modems hear, 5G every band (or the ones heard), 2G both bands, the Quectel searches every band.</span></div></div></div>
       <div id="st-blades"></div>
       <div class="card section"><h3>Targets</h3>
-        <div class="row end"><label class="field"><span>Kind</span><select id="tg-tech"><option value="">any</option><option value="LTE">4G</option><option value="NR">5G</option><option value="GSM">2G</option></select></label>
-        <label class="field"><span>Channel</span><input class="w90" id="tg-chan"></label><label class="field"><span>PCI / BSIC</span><input class="w70" id="tg-cid"></label>
-        <label class="field"><span>Cell ID</span><input class="w90" id="tg-cell"></label><label class="field"><span>TAC / LAC</span><input class="w70" id="tg-tac"></label>
-        <label class="field"><span>Operator</span><input class="w90" id="tg-op"></label><label class="field"><span>Label</span><input class="w120" id="tg-label"></label>
-        <label class="chk"><input type="checkbox" id="tg-dec"> auto-decode</label><label class="chk"><input type="checkbox" id="tg-df"> auto-DF</label><button class="primary" id="tg-add">Add target</button></div>
+        <div id="tg-form">${cellForm("target")}</div>
         <div class="hint">A target matches every cell that fits all the fields you fill in. Matched cells are highlighted red on the Cells page. The server can push its list with <code>POST /api/v2/targets {"action":"replace","source":"server","targets":[{"tech":"LTE","chan":6300,"cid":21,"cell_id":123,"label":"...","auto_df":true}]}</code>.</div>
         <details><summary class="muted" style="cursor:pointer">paste a list (JSON)</summary><textarea id="tg-json" rows="5" style="width:100%;margin-top:6px" placeholder='[{"tech":"LTE","chan":6300,"cid":21}]'></textarea><button id="tg-import">Import (replaces earlier imports)</button></details></div>
       <div id="st-targets"></div><div id="st-gain"></div>`;
     $$("#st-theme button").forEach(b => { b.classList.toggle("on", b.dataset.th === store.get("theme", "dark")); b.onclick = () => { store.set("theme", b.dataset.th); document.documentElement.dataset.theme = b.dataset.th; $$("#st-theme button").forEach(x => x.classList.toggle("on", x === b)); }; });
     $("#st-reset").onclick = () => { Object.keys(localStorage).filter(k => k.startsWith("fbs:tbl:")).forEach(k => localStorage.removeItem(k)); toast("table layouts reset"); go(); };
-    $("#tg-add").onclick = () => v2("targets", {action: "add", target: {tech: $("#tg-tech").value, chan: $("#tg-chan").value, cid: $("#tg-cid").value, cell_id: $("#tg-cell").value, tac: $("#tg-tac").value, operator: $("#tg-op").value, label: $("#tg-label").value, auto_decode: $("#tg-dec").checked, auto_df: $("#tg-df").checked}});
+    bindCellForm($("#tg-form"), "target");
     $("#tg-import").onclick = () => { let l; try { l = JSON.parse($("#tg-json").value); } catch (e) { return toast("that is not valid JSON", true); } v2("targets", {action: "replace", source: "import", targets: Array.isArray(l) ? l : (l.targets || [])}); };
     this.blades = new Table($("#st-blades"), {id: "set-blades", title: "BladeRFs - give each one a job", key: r => r.serial, sig: () => 1, empty: "no BladeRF plugged in",
       cols: [{k: "serial", l: "Serial"}, {k: "usb", l: "USB"}, {k: "speed_mbps", l: "USB speed", num: 1, f: v => isNum(v) ? (v >= 5000 ? `<span class="st ok">${v} (USB 3)</span>` : `<span class="st bad">${v} - plug into USB 3</span>`) : ""}, {k: "product", l: "Product"},
@@ -1006,6 +1022,8 @@ P.settings = {
     $("#st-auto").onclick = () => v2("settings", {auto: {enabled: !(s.auto || {}).enabled}});
     $("#st-dfgain").classList.toggle("on", !!(s.df || {}).use_learned_gain);
     $("#st-dfgain").onclick = () => v2("settings", {df: {use_learned_gain: !(s.df || {}).use_learned_gain}});
+    const uk = (s.region || {}).uk !== false;
+    $$("#st-region button").forEach(b => { b.classList.toggle("on", (b.dataset.uk === "1") === uk); b.onclick = () => v2("settings", {region: {uk: b.dataset.uk === "1"}}); });
     if (!document.activeElement || !document.activeElement.dataset || document.activeElement.dataset.serial === undefined) this.blades.set(j.blades || []);
     this.targets.set(j.targets || []);
     const g = j.gain || {};

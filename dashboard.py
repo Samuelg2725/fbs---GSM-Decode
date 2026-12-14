@@ -129,13 +129,13 @@ def modem_cells(path, keep_secs=120, fresh_s=None):
     return sorted(out, key=lambda c: -c["level"])
 
 
-def modem_gsm_cells(path, fresh_s=None):
+def modem_gsm_cells(path, fresh_s=None, rat="GSM"):
     """The 2G cells the CALYX modems reported (modem_cells.csv rows with rat GSM) -> list, latest reading per
     (ARFCN, BSIC), strongest first; with fresh_s only cells heard in the last fresh_s seconds."""
     now, out = time.time(), {}
     for line in tail(path, 4000):
         f = line.strip().split(",")
-        if len(f) < 10 or f[1] != "GSM":
+        if len(f) < 10 or f[1] != rat:
             continue
         try:
             arfcn, bsic, level = int(f[2]), int(f[3]), int(f[9])
@@ -147,6 +147,11 @@ def modem_gsm_cells(path, fresh_s=None):
         out[(arfcn, bsic)] = {"arfcn": arfcn, "bsic": bsic, "plmn": f[4], "lac": f[5], "cell_id": f[6] or None,
                               "level": level, "seen": time.strftime("%H:%M:%S", time.localtime(e)) if e else ""}
     return sorted(out.values(), key=lambda c: -c["level"])
+
+
+def modem_umts_cells(path, fresh_s=None):
+    """The 3G cells the CALYX reported (rat UMTS): same shape as modem_gsm_cells, 'arfcn' = UARFCN, 'bsic' = PSC."""
+    return modem_gsm_cells(path, fresh_s, rat="UMTS")
 
 
 def modem_nr_cells(path, fresh_s=None):

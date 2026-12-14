@@ -125,6 +125,8 @@ class Row(object):
         self.extra = ""
         self.recheck = ""
         self.modem_dbm = None
+        self.expect = None               # {cell_id, tac, operator} the user said this cell should be
+        self.mismatch = ""
         self._taught = 0.0
 
     def to_dict(self):
@@ -168,6 +170,22 @@ def _ident_text(tech, ident):
         return "NCI %s TAC %s %s" % (ident.get("nci", "?"), ident.get("tac", "?"), ident.get("operator") or "?")
     return "Cell ID %s LAC %s %s %s-%s" % (ident.get("cid"), ident.get("lac"), ident.get("operator") or "?",
                                          ident.get("mcc"), ident.get("mnc"))
+
+
+def expect_diff(tech, expect, ident):
+    """What in a decoded identity differs from what the user said to expect (Cell ID / TAC-LAC / operator)."""
+    if not expect or not ident:
+        return []
+    got = {"cell_id": ident.get({"LTE": "cell_id", "NR": "nci", "GSM": "cid"}[tech]),
+           "tac": ident.get("lac" if tech == "GSM" else "tac"), "operator": ident.get("operator") or ""}
+    out = []
+    for k, name in (("cell_id", "Cell ID"), ("tac", "LAC" if tech == "GSM" else "TAC")):
+        if expect.get(k) not in (None, "") and got[k] not in (None, "") and str(expect[k]) != str(got[k]):
+            out.append("%s %s (expected %s)" % (name, got[k], expect[k]))
+    op = str(expect.get("operator") or "").strip().lower()
+    if op and got["operator"] and op not in str(got["operator"]).lower():
+        out.append("operator %s (expected %s)" % (got["operator"], expect["operator"]))
+    return out
 
 
 def _same_ident(tech, a, b):
@@ -496,6 +514,7 @@ class Service(object):
             if k:
                 k["label"] = e.get("label") or ""
                 k["modem_dbm"] = e.get("modem_dbm")
+                k["expect"] = e.get("expect") or None
                 entries.append(k)
         self.entries = entries
         want = {}
@@ -529,6 +548,9 @@ class Service(object):
                 r = self.rows[k] = Row(e["tech"], e["chan"], e["id"], True, k)
             r.watched = True
             r.label = e["label"] or r.label
+            if e.get("expect") != r.expect:
+                r.expect, r.mismatch = e.get("expect"), ""
+                self._check_expect(r)
             if e.get("modem_dbm") not in (None, ""):
                 r.modem_dbm = e["modem_dbm"]
         for k in list(self.rows):
@@ -567,7 +589,7 @@ class Service(object):
         a = {"t": time.time(), "utc": C.utc_iso(), "key": row.key, "kind": kind, "text": text}
         self.alerts.append(a)
         del self.alerts[:-MAX_ALERTS]
-        col = {"changed": "red+bold", "lost": "yellow", "back": "cyan", "new": "green", "clone": "red+bold"}.get(kind, "")
+        col = {"changed": "red+bold", "lost": "yellow", "back": "cyan", "new": "green", "clone": "red+bold", "mismatch": "red+bold"}.get(kind, "")
         print("%s  %s" % (C.c(C.now_stamp(), "grey"), C.c("ALERT %s: %s" % (row.key, text), col)), flush=True)
         self._log({"kind": "alert", "unit": row.key, "result": "%s: %s" % (kind, text)})
 
@@ -660,6 +682,13 @@ class Service(object):
                     break
         return True
 
+    def _check_expect(self, r):
+        diff = expect_diff(r.tech, r.expect, r.ident)
+        text = ", ".join(diff)
+        if text and text != r.mismatch:
+            self.alert(r, "mismatch", "not the cell you asked for: " + text)
+        r.mismatch = text
+
     def _update_row(self, u, r, res, c):
         now = time.time()
         r.visits += 1
@@ -696,6 +725,8 @@ class Service(object):
                 _ident_text(r.tech, r.prev_ident), _ident_text(r.tech, new_ident)))
         elif new_ident and c.get("redecoded"):
             r.ident_t = now
+        if new_ident:
+            self._check_expect(r)
         r.recheck = ("re-checked %s" % time.strftime("%H:%M:%S")) if c.get("redecoded") else (
             "re-check missed" if c.get("recheck_failed") else r.recheck)
         r.extra = c.get("extra") or r.extra

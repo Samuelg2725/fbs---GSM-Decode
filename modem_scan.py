@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Reference cell scan with the Teltonika CALYX (ALA440 module): every LTE/GSM cell the modem hears, with its
+"""Reference cell scan with the Teltonika CALYX (ALA440 module): every LTE/3G/GSM cell the modem hears, with its
 EARFCN, PCI, TAC and Cell ID - then a comparison with what the SDR decoder has decoded.
 
   sudo python3 modem_scan.py                    # scan LTE, all bands (can take a few minutes)
   sudo python3 modem_scan.py --band 20 3        # only band 20 (800) and band 3 (1800) - faster
-  sudo python3 modem_scan.py --rat all          # LTE + GSM (+ 3G)
+  sudo python3 modem_scan.py --rat all          # LTE + GSM + 3G (whatever the modem's firmware lists)
+  sudo python3 modem_scan.py --rat umts         # 3G (UMTS / WCDMA) only: UARFCN, PSC, LAC, Cell ID
   sudo python3 modem_scan.py --earfcn 6300 76 --loop   # only these carriers, scanned again and again
   sudo python3 modem_scan.py --loop             # repeat, adding new cells to the list
   sudo python3 modem_scan.py --sdr              # then decode the same cells with the SDR and compare
@@ -42,6 +43,8 @@ LTE_RE = re.compile(r'"?4G"?\s*,\s*Freq:\s*(\d+)\s*,\s*RSRP:\s*(-?\d+)\s*,\s*RSR
                     r'\s*TAC:\s*(\w+)\s*,\s*CellID:\s*(\w+)(?:\s*,\s*cellBar:\s*(\d+))?', re.I)
 GSM_RE = re.compile(r'"?2G"?\s*,\s*Freq:\s*(\d+)\s*,\s*RSSI:\s*(-?\d+)\s*,\s*bsic:\s*(\d+)\s*,\s*LAC:\s*(\w+)'
                     r'.*?CellID:\s*(\w+)(?:\s*,\s*cellBar:\s*(\d+))?', re.I)
+UMTS_RE = re.compile(r'"?(?:3G|WCDMA|UMTS)"?\s*,\s*(Freq:.*)', re.I)
+KV_RE = re.compile(r'([A-Za-z_]+)\s*:\s*(-?[0-9A-Fa-fx.]+)')
 OP_RE = re.compile(r'\^NETSCAN:\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"')
 
 def user_home():
@@ -267,6 +270,31 @@ def scan(fd, rat, band, timeout, quiet=False):
     return text.splitlines()
 
 
+def umts_cell(text, plmn):
+    """A 3G line's 'Key: value' pairs -> cell. Firmwares differ in names and order (RSCP or RSSI, PSC / SC /
+    PSCode), so this takes them by name instead of position. None if there is no UARFCN or scrambling code."""
+    kv = {k.lower(): v for k, v in KV_RE.findall(text)}
+
+    def pick(*names):
+        for n in names:
+            if kv.get(n) not in (None, ""):
+                try:
+                    return num(kv[n])
+                except ValueError:
+                    try:
+                        return int(float(kv[n]))
+                    except ValueError:
+                        return None
+        return None
+    freq, psc = pick("freq", "uarfcn"), pick("psc", "pscode", "sc", "scramblingcode", "primaryscramblingcode")
+    if freq is None or psc is None:
+        return None
+    return {"rat": "UMTS", "freq": freq, "psc": psc, "level": pick("rscp", "rssi") or -999,
+            "rsrq": pick("ecio", "ecno") if pick("ecio", "ecno") is not None else "",
+            "tac": pick("lac") or 0, "cell_id": pick("cellid", "cid", "ci") or 0,
+            "barred": kv.get("cellbar", ""), "plmn": plmn}
+
+
 def parse(lines):
     """-> list of cells {rat, freq, pci/bsic, tac/lac, cell_id, level, plmn}."""
     cells, plmn = [], ""
@@ -281,6 +309,12 @@ def parse(lines):
             cells.append({"rat": "LTE", "freq": int(m.group(1)), "level": int(m.group(2)), "rsrq": int(m.group(3)),
                           "pci": int(m.group(4)), "tac": num(m.group(5)), "cell_id": cid, "enb": cid >> 8,
                           "sector": cid & 255, "barred": m.group(7) or "", "plmn": plmn})
+            continue
+        m = UMTS_RE.search(line)
+        if m:
+            c = umts_cell(m.group(1), plmn)
+            if c:
+                cells.append(c)
             continue
         m = GSM_RE.search(line)
         if m:
@@ -339,7 +373,7 @@ def save(cells):
             fh.write("utc,rat,freq,pci_or_bsic,plmn,tac_or_lac,cell_id,enb,sector,level_dbm,rsrq,barred\n")
         for c in cells:
             fh.write("%s,%s,%d,%s,%s,%d,%d,%s,%s,%d,%s,%s\n" % (
-                C.utc_iso(), c["rat"], c["freq"], c.get("pci", c.get("bsic")), c["plmn"], c["tac"], c["cell_id"],
+                C.utc_iso(), c["rat"], c["freq"], c.get("pci", c.get("bsic", c.get("psc"))), c["plmn"], c["tac"], c["cell_id"],
                 c.get("enb", ""), c.get("sector", ""), c["level"], c.get("rsrq", ""), c["barred"]))
 
 
@@ -390,6 +424,14 @@ def show(cells, sdr, neigh=()):
             t.add([c["freq"], c["bsic"], C.op_cell(operator(c["plmn"])), c["tac"], (c["cell_id"], "green+bold"),
                    c["level"]])
         t.show("GSM cells the modem decoded: %d" % len(gsm))
+    umts = sorted((c for c in cells if c["rat"] == "UMTS"), key=lambda c: (c["freq"], -c["level"]))
+    if umts:
+        t = C.Table(["UARFCN", "PSC", "Operator", "LAC", "Cell ID", "RSCP", "Ec/Io"],
+                    align={k: "right" for k in ("UARFCN", "PSC", "LAC", "Cell ID", "RSCP", "Ec/Io")})
+        for c in umts:
+            t.add([c["freq"], c["psc"], C.op_cell(operator(c["plmn"])), c["tac"], (c["cell_id"], "green+bold"),
+                   c["level"], c["rsrq"]])
+        t.show("3G cells the modem decoded: %d" % len(umts))
     if todo:
         earfcns = sorted(todo)
         pairs = ["%d:%d" % (f, p) for f in earfcns for p in sorted(set(todo[f]))]
@@ -563,7 +605,7 @@ def main():
                     C.warn("  answer not understood - raw text saved in %s; run with --raw and send it" % RAW)
                 save(cells)
                 for c in cells:
-                    key = (c["rat"], c["freq"], c.get("pci", c.get("bsic")), c["cell_id"])
+                    key = (c["rat"], c["freq"], c.get("pci", c.get("bsic", c.get("psc"))), c["cell_id"])
                     old = seen.get(key)
                     if old is not None:
                         c["first"], c["times"] = old["first"], old.get("times", 1) + 1

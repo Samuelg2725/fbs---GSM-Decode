@@ -64,6 +64,7 @@ body.side-small #side-toggle { transform: rotate(180deg); }
 .tech.GSM { color: var(--g2); border-color: var(--g2); }
 .tech.LTE { color: var(--g4); border-color: var(--g4); }
 .tech.NR { color: var(--g5); border-color: var(--g5); }
+.tech.UMTS { color: var(--warn, #c90); border-color: var(--warn, #c90); }
 .st { display: inline-block; padding: 0 7px; border-radius: 4px; font-size: 11.5px; background: var(--panel2); color: var(--muted); }
 .st.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
 .st.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }

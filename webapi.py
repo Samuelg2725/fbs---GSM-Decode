@@ -40,8 +40,9 @@ CALYX_VENDOR = "1d12"
 QUECTEL_VENDOR = "2c7c"
 
 SLOTS = ("calyx1", "calyx2", "quectel")
-CALYX_ROLES = {"2g": ("2G", ["--rat", "gsm"]), "4g": ("4G", ["--rat", "lte", "--pick"]),
-               "2g4g": ("2G + 4G", ["--rat", "all", "--pick"])}
+CALYX_ROLES = {"2g": ("2G", ["--rat", "gsm"]), "3g": ("3G", ["--rat", "umts"]),
+               "4g": ("4G", ["--rat", "lte", "--pick"]),
+               "2g4g": ("2G + 3G + 4G (all)", ["--rat", "all", "--pick"])}
 QUECTEL_ROLES = {"5g": ("5G", ["--rat", "nr"]), "4g": ("4G", ["--rat", "lte"]), "5g4g": ("5G + 4G", ["--rat", "both"])}
 DEFAULTS = {
     "modems": {"calyx1": {"role": "2g", "usb": ""}, "calyx2": {"role": "4g", "usb": ""},
@@ -50,6 +51,7 @@ DEFAULTS = {
     "decode": {"dual": False, "gain": 30, "full_every_s": 10, "lost_after": 3, "gsm_full_secs": 2.3},
     "df": {"use_learned_gain": True},
     "auto": {"enabled": True},
+    "region": {"uk": True},             # False: scan every band, channels from what the modems hear
 }
 
 
@@ -195,8 +197,8 @@ def slot_cmd(slot):
     if slot == "quectel":
         if role not in QUECTEL_ROLES:
             return None, "the Quectel has no role set"
-        return [sys.executable, "quectel_scan.py", "--loop"] + QUECTEL_ROLES[role][1] + (
-            ["--uk"] if s.get("uk", True) else []), None
+        uk = s.get("uk", True) and settings()["region"].get("uk", True)
+        return [sys.executable, "quectel_scan.py", "--loop"] + QUECTEL_ROLES[role][1] + (["--uk"] if uk else []), None
     if role not in CALYX_ROLES:
         return None, "%s has no role set" % slot
     usb = slot_device(slot)
@@ -213,6 +215,35 @@ def decode_cmd():
     if d.get("dual"):
         cmd.append("--dual")
     return cmd, None
+
+
+def region_default(sup, name, dflt):
+    """-> (default flags, error) for a scan tool started with an empty box. In the UK: the tool's own default.
+    Elsewhere: 4G scans the EARFCNs the modems hear, 5G the bands they hear (else every band), 2G both bands."""
+    if settings()["region"].get("uk", True):
+        return dflt, None
+    if name == "lte":
+        ch = sorted({r["chan"] for r in cells_rows(sup, light=True) if r["tech"] == "LTE"})
+        if not ch:
+            return None, ("outside the UK the 4G scan needs channels: type EARFCNs in its box, or run a 4G modem "
+                          "first so it can use what the modem hears")
+        return ["--earfcn"] + [str(c) for c in ch], None
+    if name == "nr":
+        bands = set()
+        for r in cells_rows(sup, light=True):
+            b = str(r.get("band") or "").split()[-1:] if r["tech"] == "NR" else []
+            if b and b[0] not in ("?", ""):
+                bands.add(b[0] if b[0].startswith("n") else "n" + b[0])
+        try:
+            import nr_decode as N
+            known = set(N.BANDS)
+        except Exception:                                    # noqa: BLE001
+            known = set()
+        bands = sorted(b for b in bands if b in known) or sorted(known)
+        return (["--bands"] + bands) if bands else None, None
+    if name == "gsm":
+        return ["--band", "all"], None
+    return dflt, None
 
 
 def extra_jobs():
@@ -322,7 +353,24 @@ def _ident_text(tech, x):
     return "Cell ID %s LAC %s %s" % (x.get("cid"), x.get("lac"), x.get("operator") or "")
 
 
+# 3G downlink bands: (first UARFCN, last UARFCN, offset MHz, band) - F = offset + UARFCN / 5
+UMTS_DL = ((10562, 10838, 0, "I"), (9662, 9938, 0, "II"), (1162, 1513, 1575, "III"), (1537, 1738, 1805, "IV"),
+           (4357, 4458, 0, "V"), (2937, 3088, 340, "VIII"), (712, 763, 735, "XIX"))
+
+
+def umts_band(chan):
+    for lo, hi, off, b in UMTS_DL:
+        if lo <= chan <= hi:
+            return b, off + chan / 5.0
+    return None, None
+
+
 def _mhz(tech, chan):
+    if tech == "UMTS":
+        try:
+            return umts_band(int(chan))[1]
+        except (TypeError, ValueError):
+            return None
     try:
         if tech == "LTE":
             import lte_decode as L
@@ -365,6 +413,9 @@ def cells_rows(sup, light=False):
     for g in DB.modem_gsm_cells(fpath("modem_cells.csv"), fresh_s=90):
         put("GSM", g["arfcn"], g["bsic"], operator=DB.operator_of(g["plmn"]), plmn=g["plmn"], cell_id=g["cell_id"],
             tac=g["lac"], rsrp=g["level"], t=_seen_epoch(g.get("seen")), source="Calyx")
+    for u in DB.modem_umts_cells(fpath("modem_cells.csv"), fresh_s=90):
+        put("UMTS", u["arfcn"], u["bsic"], operator=DB.operator_of(u["plmn"]), plmn=u["plmn"],
+            cell_id=u["cell_id"], tac=u["lac"], rsrp=u["level"], t=_seen_epoch(u.get("seen")), source="Calyx")
     for n in DB.modem_nr_cells(fpath("modem5g_cells.csv"), fresh_s=400):
         put("NR", n["arfcn"], n["pci"], operator=n["operator"], band=n["band"], cell_id=n["cell_id"], tac=n["tac"],
             rsrp=n["rsrp"], rsrq=n["rsrq"], t=_seen_epoch(n.get("seen")), source="Quectel")
@@ -389,7 +440,8 @@ def cells_rows(sup, light=False):
         model = G.model()
     for r in rows.values():
         tech, chan, cid = r["tech"], r["chan"], r["id"]
-        r["band"] = r.get("band") or G.band_of(tech, chan)
+        r["band"] = r.get("band") or (("3G B%s" % (umts_band(chan)[0] or "?")) if tech == "UMTS"
+                                      else G.band_of(tech, chan))
         mhz = _mhz(tech, chan)
         r["mhz"] = round(mhz, 2) if mhz else None
         s = sdr.get((chan, cid)) if tech == "LTE" else None
@@ -409,12 +461,12 @@ def cells_rows(sup, light=False):
         m = match_targets(r, targets)
         r["target"] = ", ".join(t.get("label") or t["id"] for t in m)
         r["target_ids"] = [t["id"] for t in m]
-        if model is not None:
+        if model is not None and tech != "UMTS":
             g, how = G.suggest(tech, chan, cid, r["rsrp"], _model=model)
             r["start_gain"] = g
             r["start_gain_how"] = how or ""
         r["age_s"] = round(time.time() - r["t"]) if r["t"] else None
-    out = sorted(rows.values(), key=lambda r: ({"GSM": 0, "LTE": 1, "NR": 2}[r["tech"]], r["chan"], r["id"]))
+    out = sorted(rows.values(), key=lambda r: ({"GSM": 0, "UMTS": 1, "LTE": 2, "NR": 3}[r["tech"]], r["chan"], r["id"]))
     _CELL_CACHE.update(t=time.time(), rows=out)
     return out
 
@@ -512,10 +564,14 @@ def decode_action(sup, b):
                 if err:
                     return err
                 k = _wkey(cell)
-                if any(_wkey(x) == k for x in w["entries"]):
-                    continue
                 cell.update(label=str(e.get("label") or "")[:60], modem_dbm=e.get("modem_dbm"), added=time.time(),
-                            source=e.get("source") or "dashboard")
+                            source=e.get("source") or "dashboard", expect=e.get("expect") or None)
+                old = [x for x in w["entries"] if _wkey(x) == k]
+                if old:                                       # already watched: update what it should be
+                    if e.get("expect") or e.get("label"):
+                        old[0].update({kk: cell[kk] for kk in ("expect", "label") if cell[kk]})
+                        added.append(k + " (updated)")
+                    continue
                 w["entries"].append(cell)
                 added.append(k)
             msg = "watching %s" % (", ".join(added) if added else "(already in the list)")
@@ -593,17 +649,17 @@ def _norm_target(t, source):
             return int(str(v).strip())
         except ValueError:
             return None
-    tech = str(t.get("tech") or "").upper().replace("4G", "LTE").replace("5G", "NR").replace("2G", "GSM")
+    tech = _TECH_WORDS.get(str(t.get("tech") or "").upper(), "")
     out = {"id": str(t.get("id") or "t%d" % int(time.time() * 1000 % 1e10)),
-           "tech": tech if tech in ("LTE", "NR", "GSM") else "",
+           "tech": tech,
            "chan": num(t.get("chan")), "cid": num(t.get("cid", t.get("pci", t.get("bsic")))),
            "cell_id": num(t.get("cell_id")), "tac": num(t.get("tac", t.get("lac"))),
            "operator": str(t.get("operator") or "").strip()[:30], "label": str(t.get("label") or "")[:60],
            "note": str(t.get("note") or "")[:200], "auto_decode": bool(t.get("auto_decode")),
            "auto_df": bool(t.get("auto_df")), "priority": num(t.get("priority")) or 0,
            "source": t.get("source") or source, "added": t.get("added") or time.time()}
-    if out["chan"] is None and out["cell_id"] is None:
-        return None, "a target needs at least a channel or a Cell ID"
+    if out["chan"] is None and out["cell_id"] is None and out["tac"] is None and not out["operator"]:
+        return None, "give at least a channel, Cell ID, TAC / LAC or operator"
     return out, None
 
 
@@ -666,6 +722,157 @@ def targets_action(sup, b):
     return {"msg": msg, "targets": ts}
 
 
+# ------------------------------------------------------------------------------------- cell specs (one form)
+_TECH_WORDS = {"2G": "GSM", "GSM": "GSM", "4G": "LTE", "LTE": "LTE", "5G": "NR", "NR": "NR",
+               "3G": "UMTS", "UMTS": "UMTS", "WCDMA": "UMTS"}
+_SPEC_KEYS = {"kind": "tech", "tech": "tech", "rat": "tech",
+              "chan": "chan", "channel": "chan", "earfcn": "chan", "arfcn": "chan", "nrarfcn": "chan",
+              "uarfcn": "chan", "pci": "cid", "bsic": "cid", "psc": "cid", "id": "cid",
+              "cell": "cell_id", "cellid": "cell_id", "cell_id": "cell_id", "eci": "cell_id", "nci": "cell_id",
+              "ci": "cell_id", "tac": "tac", "lac": "tac", "op": "operator", "operator": "operator",
+              "net": "operator", "label": "label", "name": "label", "note": "label"}
+
+
+def parse_specs(text, tech=""):
+    """Lines like  '4G 6400 268'  or  '4G 6400 cell=30802306 tac=49920 op=O2 label=mast 1'  -> (specs, errors).
+    Bare numbers are the channel then the PCI / BSIC; key=value (or key:value) gives anything else."""
+    specs, errs = [], []
+    for n, line in enumerate(str(text or "").splitlines(), 1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        sp, nums, words = {"tech": tech}, [], []
+        m = re.search(r"\b(?:label|name|note)\s*[=:]\s*", line, re.I)    # a label takes the rest of the line
+        if m:
+            sp["label"] = line[m.end():].strip().strip('"')
+            line = line[:m.start()]
+        toks = re.findall(r'(\w+)\s*[=:]\s*("[^"]*"|\S+)|(\S+)', line.replace(",", " ").replace(";", " "))
+        for k, v, bare in toks:
+            if k:
+                key = _SPEC_KEYS.get(k.lower().replace("-", "_"))
+                if not key:
+                    errs.append("line %d: don't know %r" % (n, k))
+                    continue
+                v = v.strip('"')
+                sp[key] = _TECH_WORDS.get(v.upper(), v) if key == "tech" else v
+            elif bare.upper() in _TECH_WORDS:
+                sp["tech"] = _TECH_WORDS[bare.upper()]
+            elif re.fullmatch(r"\d+", bare):
+                nums.append(bare)
+            else:
+                words.append(bare)
+        for key, v in zip(("chan", "cid"), nums):
+            sp.setdefault(key, v)
+        if words and not sp.get("label"):
+            sp["label"] = " ".join(words)
+        sp["_line"] = n
+        specs.append(sp)
+    return specs, errs
+
+
+def _spec_expect(t):
+    e = {k: t.get(k) for k in ("cell_id", "tac", "operator") if t.get(k) not in (None, "")}
+    return e or None
+
+
+def resolve_spec(sup, t, rows=None):
+    """-> (cells, how). A spec with kind + channel + PCI/BSIC is used as it is; anything else is looked up in the
+    cells the modems / SDR hear now (any of channel, Cell ID, TAC, operator)."""
+    if t.get("tech") and t.get("chan") is not None and t.get("cid") is not None:
+        return [{"tech": t["tech"], "chan": t["chan"], "id": t["cid"], "cell_id": t.get("cell_id"),
+                 "operator": t.get("operator") or "", "rsrp": None}], "given"
+    rows = cells_rows(sup, light=True) if rows is None else rows
+    hits = [r for r in rows if r["tech"] != "UMTS" and match_targets(r, [t])]   # the SDR has no 3G decoder
+    return hits, "heard"
+
+
+def spec_action(sup, b):
+    """One form for Decode, DF and Targets. b: {to: decode|df|target, tech, text (many lines) | specs [..],
+    auto_decode, auto_df, save_unheard}."""
+    to = b.get("to") or "decode"
+    specs = list(b.get("specs") or [])
+    perrs = []
+    if b.get("text"):
+        more, perrs = parse_specs(b["text"], b.get("tech") or "")
+        specs += more
+    if not specs:
+        return {"msg": "; ".join(perrs) or "nothing to add - fill in the form or paste some lines", "ok": False}
+    msgs, ok = list(perrs), 0
+    norm = []
+    for sp in specs:
+        if str(sp.get("tech") or "").upper() in ("UMTS", "3G"):
+            if to != "target":
+                msgs.append("line %s: 3G cells can be listed by the modems but not decoded or DF'd by the SDR yet"
+                            % sp.get("_line", "-"))
+                continue
+        t, err = _norm_target(sp, b.get("source") or "manual")
+        if err:
+            msgs.append("line %s: %s" % (sp.get("_line", "-"), err))
+            continue
+        if t["chan"] is not None and t["tech"]:
+            if _mhz(t["tech"], t["chan"]) is None and t["tech"] != "UMTS":
+                msgs.append("%s channel %s is not a downlink channel" % (t["tech"], t["chan"]))
+                continue
+        elif t["chan"] is not None:
+            msgs.append("line %s: pick 2G / 4G / 5G for channel %s" % (sp.get("_line", "-"), t["chan"]))
+            continue
+        norm.append(t)
+    if to == "target":
+        for t in norm:
+            t["auto_decode"] = bool(b.get("auto_decode", t.get("auto_decode")))
+            t["auto_df"] = bool(b.get("auto_df", t.get("auto_df")))
+        if norm:
+            targets_action(sup, {"action": "add", "targets": norm, "source": b.get("source") or "manual"})
+            msgs.insert(0, "%d target(s) saved" % len(norm))
+        return {"msg": "; ".join(msgs), "ok": bool(norm)}
+    rows = cells_rows(sup, light=True)
+    unheard = []
+    if to == "decode":
+        entries = []
+        for t in norm:
+            if t["tech"] and t["chan"] is not None and t["cid"] is None and t["cell_id"] is None and t["tac"] is None:
+                cells, how = [{"tech": t["tech"], "chan": t["chan"], "id": None}], "channel"   # every cell on it
+            else:
+                cells, how = resolve_spec(sup, t, rows)
+            if not cells and t["tech"] and t["chan"] is not None:
+                cells = [{"tech": t["tech"], "chan": t["chan"], "id": None}]          # every cell on the channel
+                how = "channel"
+                unheard.append(t)                                                     # .. and find it later
+            elif not cells:
+                unheard.append(t)
+            for c in cells:
+                entries.append({"tech": c["tech"], "chan": c["chan"], "id": c["id"], "label": t.get("label") or "",
+                                "modem_dbm": c.get("rsrp"), "expect": _spec_expect(t),
+                                "source": "form (%s)" % how})
+        if entries:
+            msgs.insert(0, decode_action(sup, {"action": "add", "entries": entries}))
+            ok = len(entries)
+    elif to == "df":
+        if len(norm) > 1:
+            msgs.append("DF follows one cell - used the first that is heard")
+        for t in norm:
+            cells, how = resolve_spec(sup, t, rows)
+            if t["tech"] == "LTE":
+                cells = [c for c in cells if c.get("id") is not None]
+            if cells:
+                r = max(cells, key=lambda r: r.get("rsrp") if r.get("rsrp") is not None else -999)
+                msgs.insert(0, "DF on %s:%s:%s - %s" % (r["tech"], r["chan"], r["id"], df_cell(sup, r)))
+                ok = 1
+                break
+            unheard.append(t)
+        else:
+            unheard = unheard[:1]
+    if unheard and b.get("save_unheard", True):
+        for t in unheard:
+            t["auto_decode"] = to == "decode"
+            t["auto_df"] = to == "df"
+            t["label"] = t.get("label") or "from %s form" % to
+        targets_action(sup, {"action": "add", "targets": unheard, "source": "manual"})
+        msgs.append("%d not heard yet - saved as target(s) with auto-%s, they start when a modem hears them" % (
+            len(unheard), "decode" if to == "decode" else "DF"))
+    return {"msg": "; ".join(m for m in msgs if m) or "nothing done", "ok": bool(ok)}
+
+
 AUTO = {"df_key": None, "log": []}
 
 
@@ -685,7 +892,7 @@ def auto_tick(sup):
     rows = cells_rows(sup, light=True)
     watch = {_wkey(e) for e in read_watch()["entries"]}
     for t in sorted(ts, key=lambda t: -(t.get("priority") or 0)):
-        hits = [r for r in rows if t["id"] in r.get("target_ids", [])]
+        hits = [r for r in rows if t["id"] in r.get("target_ids", []) and r["tech"] != "UMTS"]
         if not hits:
             continue
         if t.get("auto_decode"):
@@ -693,7 +900,7 @@ def auto_tick(sup):
                 if r["key"] not in watch:
                     m = decode_action(sup, {"action": "add", "tech": r["tech"], "chan": r["chan"], "id": r["id"],
                                             "label": t.get("label") or "target", "modem_dbm": r.get("rsrp"),
-                                            "source": "target %s" % t["id"]})
+                                            "expect": _spec_expect(t), "source": "target %s" % t["id"]})
                     _auto_note("auto-decode %s (%s): %s" % (r["key"], t.get("label") or t["id"], m))
                     watch.add(r["key"])
         if t.get("auto_df") and not sup.running("df"):
@@ -940,14 +1147,20 @@ def post(sup, path, b):
         return {"msg": decode_action(sup, b)}
     if path == "targets":
         return targets_action(sup, b)
+    if path == "spec":
+        return spec_action(sup, b)
     if path == "settings":
-        patch = {k: v for k, v in b.items() if k in ("modems", "blades", "decode", "df", "auto")}
+        patch = {k: v for k, v in b.items() if k in ("modems", "blades", "decode", "df", "auto", "region")}
         if b.get("spacing"):
             sup.spacing = float(b["spacing"])
         save_settings(patch)
         msg = "settings saved"
-        if "modems" in patch:                                  # a running modem picks up its new role
-            for slot in patch["modems"]:
+        if "region" in patch and "modems" not in patch:        # the Quectel's band list follows the region
+            patch_slots = ["quectel"]
+        else:
+            patch_slots = list(patch.get("modems") or [])
+        if patch_slots:                                       # a running modem picks up its new role
+            for slot in patch_slots:
                 name = "m_" + slot
                 if sup.running(name):
                     sup.stop(name)

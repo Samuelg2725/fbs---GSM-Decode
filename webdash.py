@@ -422,8 +422,13 @@ def build_cmd(sup, name, targets="", opts=None):
         elif v not in (None, "", False):
             extra += [o["flag"], str(v)]
     cmd = [sys.executable] + base + tgt_flags + extra
-    if not tgt_flags and spec.get("dflt") and not any(f in extra for f in spec["dflt"]):
-        cmd += spec["dflt"]
+    dflt = spec.get("dflt")
+    if not tgt_flags:                                    # outside the UK the defaults come from the region setting
+        dflt, err = W.region_default(sup, name, dflt)
+        if err:
+            return None, err
+    if not tgt_flags and dflt and not any(f in extra for f in dflt):
+        cmd += dflt
     if name == "gsm" and "--csv" not in cmd:                 # gsm has no default CSV; point it at ~/field so the
         cmd += ["--csv", os.path.join(sup.field, "gsm_cells.csv")]   # dashboard can show its results table
     return cmd, None
