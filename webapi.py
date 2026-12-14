@@ -186,7 +186,12 @@ def slot_device(slot):
     s = settings()["modems"].get(slot, {})
     if s.get("usb"):
         return s["usb"]
+    mods = settings()["modems"]
+    taken = {(mods.get(o) or {}).get("usb") for o in ("calyx1", "calyx2") if o != slot} - {"", None}
     devs = [d["usb"] for d in calyx_devices()]
+    if taken:                                            # the other slot is bound to one: use what is left
+        free = [d for d in devs if d not in taken]
+        return free[0] if free else ""
     i = {"calyx1": 0, "calyx2": 1}.get(slot, 0)
     return devs[i] if i < len(devs) else ""
 
@@ -204,7 +209,8 @@ def slot_cmd(slot):
         return None, "%s has no role set" % slot
     usb = slot_device(slot)
     if not usb and len(calyx_devices()) >= 1:
-        return None, "no second Calyx on the USB - the one plugged in is used by Calyx 1"
+        other = "Calyx 2" if slot == "calyx1" else "Calyx 1"
+        return None, "no free Calyx on the USB - the one plugged in is used by %s" % other
     return [sys.executable, "modem_scan.py", "--loop"] + CALYX_ROLES[role][1] + (["--usb", usb] if usb else []), None
 
 
