@@ -3119,7 +3119,13 @@ def main():
     signal.signal(signal.SIGHUP, on_term)
     W.MON.start()
     W.start_auto_thread(sup)
-    srv = ThreadingHTTPServer((args.bind, args.port), Handler)
+    try:
+        srv = ThreadingHTTPServer((args.bind, args.port), Handler)
+    except OSError as e:
+        if e.errno == 98:
+            sys.exit("the dashboard is ALREADY RUNNING (port %d is taken) - use that one, or stop it first:\n"
+                     "  sudo fuser -k %d/tcp      then start this again" % (args.port, args.port))
+        raise
     ips = []
     try:
         import subprocess
