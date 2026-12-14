@@ -202,7 +202,7 @@ modem power. Targets (`~/field/targets.json`) with auto-decode / auto-DF are act
 
 ## 9. Next steps (agreed / proposed)
 
-1. **Set up the two new BladeRFs** (just arrived) - see the plan below.
+1. **Set up the two new BladeRFs** (just arrived) - **decided plan in section 9b** (1 decode + 4-antenna MUSIC array).
 2. **Fake base station alarm** (proposed, top pick): save a baseline in a clean area, then alert on a new cell
    not in the baseline, a known cell whose LAC/TAC or Cell ID changes, 4G vanishing while a strong 2G appears
    (downgrade), a cell far louder than its site normally is, a cell no neighbour lists.
@@ -226,6 +226,69 @@ modem power. Targets (`~/field/targets.json`) with auto-decode / auto-DF are act
   `bladeRF-cli -e info`); (2) give roles: one decode, one DF, so scans/decode and DF run at the same time with
   no time-sharing; (3) the third blade either as a second decode blade (decode service + scans in parallel) or,
   once clock/trigger cables are in, the second half of a 4-antenna DF array.
+
+---
+
+## 9b. DECIDED: 1 decode blade + 2 blades as one 4-antenna DF array (MUSIC) - start here
+
+Decision (user, December 2026): **blade A = decode only** (finds and identifies the target cell, hands its
+fingerprint to DF); **blades B + C = one 4-element coherent DF array** (2 antennas each), direction found with
+**MUSIC** (plus a simple beamformer / ML estimate alongside it as a cross-check).
+
+### Why MUSIC, and what it needs
+
+- MUSIC splits the 4x4 covariance of the antenna signals into signal and noise subspaces and scans the array
+  manifold for the directions orthogonal to the noise subspace. With 4 elements it can resolve up to 3 sources
+  at once: the target **plus** a strong reflection, or the target **plus** a clone/fake on the same channel and
+  ID - exactly the cases where today's 2-antenna phase comparison gets pulled.
+- For a single clean source a plain beamformer / ML fit is just as accurate; keep both and show both.
+- Feed MUSIC the **gated** signal (only the target cell's own known reference: LTE CRS/PSS/SSS for the PCI,
+  GSM SCH/FCCH for the BSIC, 3G CPICH for the PSC, 5G SSB for the PCI) - the same gating `df_blade.py` already
+  does for 2 antennas. Snapshots = per-antenna channel estimates on the reference (per symbol / per subcarrier
+  group / per burst), so co-channel neighbours with a different ID are already removed before MUSIC.
+- Reflections are **coherent** with the direct path and break plain MUSIC: use forward-backward averaging /
+  spatial smoothing (ULA) or frequency smoothing across subcarriers (works for any geometry, LTE/5G/3G are
+  wideband) to decorrelate them.
+- Source count: estimate from the eigenvalues (MDL/AIC), cap at 3.
+
+### Array geometry
+
+- **4 antennas in a square / circle (UCA)** - full 360 deg with no front/back mirror. Recommended.
+- 4 in a line (ULA) - easier smoothing but a 180 deg front/back ambiguity (a 2-blade line is just a better
+  version of what we have now).
+- Spacing: under half a wavelength between neighbours at the band in use (table in
+  `docs/system_spec_3blade.md`); one array cannot be ideal for 800 MHz and 3.5 GHz - plan per-band spacing or an
+  adjustable mount. Every antenna position is entered in a config file (the manifold is built from it).
+
+### Hardware the array needs (bench-test first, before any code)
+
+1. **Shared reference clock** to blades B and C (one blade's clock out to the other's clock in, or a GPSDO /
+   10 MHz reference into both). CONFIRM the exact BladeRF 2.0 micro clock in/out method (`clock_sel`,
+   `clock_out`, 10 MHz `refin`) and connectors with Nuand's docs.
+2. **Sample-level trigger** between B and C so all 4 channels start on the same sample (BladeRF trigger pins on
+   the mini expansion header, `bladeRF-cli` `trigger` commands / `bladerf_trigger_*` API). CONFIRM pins/cable.
+3. **Phase calibration at every tune.** Even with a shared clock, each AD9361 picks a new random LO phase every
+   time it retunes, so the B-vs-C phase offset must be measured after each frequency change. Plan: a known signal
+   fed equally to all 4 inputs (a 4-way splitter + couplers or RF switches; the source can be **blade A's TX**
+   or a small signal generator) - measure the 4 phases/gains, store, then switch back to the antennas. A known
+   source at a known bearing (a mast you have already located) is the fallback.
+4. **4 matched antennas + equal cables**; any fixed cable/gain difference is taken out by step 3.
+5. **USB**: three blades streaming at once; each should have its own USB3 controller (`lsusb -t`). The mini PC
+   may not have enough - test sample drops at the target rate before trusting it.
+6. Optional but recommended: **GPSDO** (clock for all three blades + time + position for mapping bearings).
+
+### Software work, in order
+
+1. Initial setup: all 3 blades seen (`bladeRF-cli -p`), firmware + FPGA updated, each works alone; serials
+   noted; roles set in Settings (A = decode, B + C = df).
+2. Clock + trigger cabled; a 2-blade capture tool that starts B and C on one trigger at the same rate/frequency
+   and saves 4-channel IQ (SigMF). Check with the splitter: the 4 phases must be stable over minutes.
+3. Calibration routine (per frequency, after every tune) and its store (extends `df_cal.json` to 4 channels).
+4. Array config (positions), manifold, MUSIC + beamformer, source count, smoothing; a synthetic self-test
+   (simulated 4-channel signals: one source, source + reflection, source + clone) like the existing DF self-tests.
+5. Hook into `df_blade.py`'s gated paths (LTE / GSM / 3G / 5G / Wi-Fi), the decode->DF handover from blade A,
+   and the DF page (360 deg compass, MUSIC spectrum plot, number of sources, both estimates).
+6. Field test against a known mast; then bearings + position -> location (map).
 
 ---
 
