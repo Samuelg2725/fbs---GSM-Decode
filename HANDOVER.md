@@ -429,3 +429,14 @@ Every tool moved out of the top folder into a folder by what it does. Behaviour 
   Not checked here: real blades, modems, GNU Radio GSM tools, srsRAN binaries.
 - One-time on the mini PC after pulling: `sudo sh setup/dashboard_service.sh` (points the service at
   `dashboard/server.py`), then `sh setup/update_pi.sh revector@10.1.0.52`.
+
+## 9h. Rig check page (15 Dec)
+New dashboard page **Rig check** (`dashboard/api/rigcheck.py`, `dashboard/web/js/pages/rigcheck.js`): one list of
+every part, green / blue (info) / amber / red, each problem with a one-line fix. Groups: Mini PC (root, ~/field
+writable + free space, CPU temp, memory, clock sync), BladeRF (count, USB 3 speed per blade, roles set but blade
+missing, libbladeRF, which tools hold a blade), Modem box (answers, clock offset > 2 s, temperature), Modems (plugged
+in, scan crashed, running but no new cells for 10 min), Tools (jobs that stopped with an error, decode service stale),
+Software (srsRAN pdsch_ue / nr_decode / mib_stream built, GNU Radio, bladeRF-cli). It only reads (sysfs, files,
+dashboard state). **Test blades** runs `bladeRF-cli -d *:serial=X -e version` on each blade no tool is using.
+`/api/v2/live` carries `rig` (counts, re-checked every 30 s) for the menu badge. Tested here with no hardware and
+with faked Pi / modem states; not yet on the real rig.
