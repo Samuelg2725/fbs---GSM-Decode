@@ -440,3 +440,18 @@ Software (srsRAN pdsch_ue / nr_decode / mib_stream built, GNU Radio, bladeRF-cli
 dashboard state). **Test blades** runs `bladeRF-cli -d *:serial=X -e version` on each blade no tool is using.
 `/api/v2/live` carries `rig` (counts, re-checked every 30 s) for the menu badge. Tested here with no hardware and
 with faked Pi / modem states; not yet on the real rig.
+
+## 9i. Self-healing (15 Dec)
+`dashboard/api/heal.py`, run every 5 s next to the watchdog (mini PC loop in `api/auto.py`; the Pi agent runs the
+modem fixes with `heal_tick(sup, pc=False)` and reports its log in its status). The watchdog already restarts a
+wanted job that died; heal adds:
+- stuck job: a wanted modem scan silent 15 min, or the decode service with log AND status quiet 5 min -> restart
+  (max 3 an hour, then "gave up for now").
+- modem re-plug: a modem job restarted 3+ times in 30 min while its device is on the USB -> sysfs `authorized` 0/1
+  (max 2 an hour per modem; not on the mini PC when the modems are on the Pi).
+- blade re-plug: the decode service restarted 3+ times in 30 min, no other tool on a blade -> re-plug the decode blade.
+- hot CPU: >= 92 °C for 15 s with boost on -> boost off (stays off).
+- ModemManager active where modems are plugged in -> systemctl stop (setup/modem_ignore.sh stops it for good).
+- tool logs over 100 MB -> trimmed in place to the last 10 MB.
+Setting `heal.enabled` (default on), switch on the Rig check page; it is sent to the Pi too. Tested with a fake
+supervisor (each fix, cool-downs, hourly limits, off switch) and in the simulated dashboard; not yet on the real rig.

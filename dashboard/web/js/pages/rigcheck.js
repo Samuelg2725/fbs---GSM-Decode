@@ -12,6 +12,12 @@ P.rigcheck = {
         <div class="hint">Green = fine, blue = for information, amber = worth a look, red = will stop something working.
         This check only reads; it never opens a radio or modem - except <b>Test blades</b>, which opens each free blade once.
         <span id="rc-time" class="faint"></span></div></div>
+      <div class="card section"><h3>Self-healing<span class="spacer"></span><button class="toggle" id="rc-heal" title="Turn self-healing on or off"></button></h3>
+        <div class="hint" style="margin-top:0">On top of restarting a tool that died, the rig fixes these by itself:
+        a modem scan or the decode service that is running but silent (restarted), a modem or blade that keeps failing
+        while it is plugged in (re-plugged in software), a hot CPU (boost off), ModemManager taking the modem ports (stopped),
+        huge logs (trimmed). Each fix has a limit, so a fault that keeps coming back is reported instead of looped on.</div>
+        <div id="rc-heal-log"></div></div>
       <div id="rc-groups" class="grid g2"></div>`;
     $("#rc-again").onclick = () => v2("rigcheck", {});
     $("#rc-probe").onclick = async () => {
@@ -21,6 +27,15 @@ P.rigcheck = {
     };
   },
   update(j) {
+    const h = j.heal || {};
+    const tg = $("#rc-heal");
+    tg.className = "toggle" + (h.enabled ? " on" : "");
+    tg.onclick = () => v2("settings", {heal: {enabled: !h.enabled}});
+    const log = (h.log || []).map(x => Object.assign({where: "PC"}, x)).concat((h.pi_log || []).map(x => Object.assign({where: "Pi"}, x)))
+      .sort((a, b) => b.t - a.t).slice(0, 20);
+    $("#rc-heal-log").innerHTML = !h.enabled ? `<span class="muted">Self-healing is OFF.</span>`
+      : log.length ? log.map(x => `<div class="rc-log"><span class="faint">${esc(x.time)}</span><b>${esc(x.where)}</b><span>${esc(x.text)}</span></div>`).join("")
+      : `<span class="muted">Nothing has needed fixing yet.</span>`;
     const c = j.count || {};
     $("#rc-sum").innerHTML = c.bad ? `<span class="err">${c.bad} problem${c.bad > 1 ? "s" : ""}</span>${c.warn ? ` <span class="sub">+ ${c.warn} to look at</span>` : ""}`
       : c.warn ? `<span style="color:var(--warn)">${c.warn} to look at</span>` : `<span style="color:var(--ok)">All OK</span>`;

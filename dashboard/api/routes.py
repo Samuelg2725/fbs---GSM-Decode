@@ -13,6 +13,7 @@ from dashboard.api.hardware import blade_for, blades, calyx_devices, quectel_dev
 from dashboard.api.lists import decode_status, read_targets
 from dashboard.api.modems import SLOTS, modems_state, slot_cmd
 import dashboard.api.rigcheck as RC
+from dashboard.api.heal import heal_state
 from dashboard.api.pi import PI_ADDR, REMOTE, _pi, pi_on, pi_state, pi_sync_once
 from dashboard.api.system import MON, jobs_with_tree, system_action, system_state
 from dashboard.api.targets import df_cell, spec_action, target_now, targets_action, targets_state
@@ -98,7 +99,12 @@ def part(sup, name, q):
                 "gain": G.summary(), "targets": read_targets(), "spacing": sup.spacing, "auto": AUTO["log"],
                 "field": field()}
     if name == "rigcheck":
-        return RC.check(sup)
+        v = RC.check(sup)
+        v["heal"] = heal_state()
+        if pi_on():
+            ph = (REMOTE.get("status") or {}).get("heal") or {}
+            v["heal"]["pi_log"] = ph.get("log") or []
+        return v
     if name == "targets":
         return targets_state(sup)
     if name == "array":
@@ -142,10 +148,10 @@ def post(sup, path, b):
             REMOTE.update(ok=False, err=str(getattr(e, "reason", e))[:120])
             return {"msg": "saved, but the modem box does not answer yet: %s" % REMOTE["err"]}
     if path == "settings":
-        patch = {k: v for k, v in b.items() if k in ("modems", "blades", "decode", "df", "auto", "region")}
-        if pi_on() and ("modems" in patch or "region" in patch):
+        patch = {k: v for k, v in b.items() if k in ("modems", "blades", "decode", "df", "auto", "region", "heal")}
+        if pi_on() and ("modems" in patch or "region" in patch or "heal" in patch):
             try:
-                _pi("settings", {k: patch[k] for k in ("modems", "region") if k in patch}, timeout=25)
+                _pi("settings", {k: patch[k] for k in ("modems", "region", "heal") if k in patch}, timeout=25)
             except Exception:                            # noqa: BLE001
                 pass
             if "modems" in patch:

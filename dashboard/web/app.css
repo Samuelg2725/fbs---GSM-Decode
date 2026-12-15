@@ -66,6 +66,7 @@ body.side-small #side-toggle { transform: rotate(180deg); }
 .rc-row .dot { align-self: start; margin-top: 5px; }
 .rc-row.info .rc-fix { color: var(--muted, #8a94a6); }
 .rc-row .dot.info { background: var(--info); }
+.rc-log { display: grid; grid-template-columns: 70px 28px 1fr; gap: 10px; padding: 5px 0; border-top: 1px solid var(--line); font-size: 13px; }
 .rc-fix { grid-column: 3; color: var(--warn); font-size: 12px; }
 .rc-row.bad .rc-fix { color: var(--bad); }
 @media (max-width: 640px) { .rc-row { grid-template-columns: 14px 1fr; } .rc-row > :nth-child(3), .rc-fix { grid-column: 2; } }

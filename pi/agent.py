@@ -83,7 +83,7 @@ class Agent(object):
         return {"agent": VERSION, "host": socket.gethostname(), "time": time.time(), "uptime": time.time() - T_START,
                 "modems": st, "jobs": {k: v for k, v in jobs.items() if k.startswith("m_")},
                 "load": os.getloadavg(), "temp": _cpu_temp(), "watch": sorted(W.WATCH["want"]),
-                "auto": W.AUTO["log"][-10:]}
+                "auto": W.AUTO["log"][-10:], "heal": W.heal_state()}
 
     def post(self, path, b):
         if path == "modem":
@@ -91,7 +91,7 @@ class Agent(object):
         if path == "modems":
             return W.post(self.sup, "modems", b)
         if path == "settings":
-            return W.post(self.sup, "settings", {k: v for k, v in b.items() if k in ("modems", "region")})
+            return W.post(self.sup, "settings", {k: v for k, v in b.items() if k in ("modems", "region", "heal")})
         return {"msg": "unknown request"}
 
 
@@ -183,6 +183,10 @@ def main():
                 W.watchdog_tick(agent.sup)
             except Exception as e:                       # noqa: BLE001
                 W._auto_note("watchdog error: %s" % e)
+            try:
+                W.heal_tick(agent.sup, pc=False)
+            except Exception as e:                       # noqa: BLE001
+                W._auto_note("self-heal error: %s" % e)
     threading.Thread(target=watchdog, daemon=True).start()
     if args.start and not args.no_start:
         for slot in W.SLOTS:

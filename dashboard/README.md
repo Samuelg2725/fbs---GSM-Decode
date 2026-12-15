@@ -19,7 +19,7 @@ It runs as the service `fbs-dashboard` and starts at power-on. It does no radio 
 | Page | What it is for |
 |---|---|
 | Overview | Cells heard per technology, the modems, the decode service, the DF and the mini PC at a glance |
-| Rig check | Every part of the rig green / amber / red with what to do: blades (USB 3?), modems (plugged in, still finding cells?), the Pi (answering, clock, temperature), disk, temperature, tools that crashed, srsRAN / GNU Radio installed. Only reads. **Test blades** opens each free blade once with `bladeRF-cli`. The menu badge shows the number of problems |
+| Rig check | Every part of the rig green / amber / red with what to do: blades (USB 3?), modems (plugged in, still finding cells?), the Pi (answering, clock, temperature), disk, temperature, tools that crashed, srsRAN / GNU Radio installed. Only reads. **Test blades** opens each free blade once with `bladeRF-cli`. The menu badge shows the number of problems. The **Self-healing** card (on/off switch) lists the fixes the rig made by itself (see `api/heal.py`) |
 | Cells | ONE table of every 2G / 3G / 4G / 5G cell the modems or the SDR hear; Decode and DF buttons per cell |
 | Modems | The three modem slots, their roles (2G / 3G / 4G / 5G), start / stop, the modem box (Pi) link |
 | Targets | The target list: cells to watch for, with auto-decode / auto-DF |
