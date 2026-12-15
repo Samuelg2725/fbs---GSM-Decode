@@ -380,3 +380,23 @@ New files only, nothing in the running system changed: `df_array.py` (maths + bl
 - array_df Recalibrate (page button) = splitter -> cal -> antennas again on the SAME streams.
 - Not done yet: blade A decode + cal TX in one process (the decode is paused a few seconds instead).
 - When plugged in: `bladeRF-cli -p` (serials), `lsusb -t` (all on USB 3 / 5000M), then array_check, then array_df.
+
+## 9f. DF code split into a library: df/ (15 Dec)
+The old 3,600-line `df_blade.py` and the array code are now a package. Behaviour and commands are the same:
+`df_blade.py ...`, `df_array.py --selftest`, `array_df.py`, `array_check.py` all work as before. `df_blade.py` and
+`df_array.py` are now thin front doors that re-export every old name, so `decode_service`, `gain_learn`, `nr_track`,
+`webapi` and `webdash` did not change (checked: no missing names).
+
+    df/api.py        simple front door for other programs: frequency(), sample_rate(), pair_bearing(),
+                     calibrate(), check(), make_cal(), find_bursts(), array_bearings(), open_array()
+    df/consts.py     constants          df/channels.py  ARFCN / GSCN / NR-ARFCN -> MHz
+    df/dsp.py        shared DSP         df/bearing.py   2-antenna bearing      df/cal.py  2-antenna cal file
+    df/output.py     printing / live json
+    df/gate/         find the target's bursts: lte, nr, gsm, umts, wifi
+    df/run/          the 2-antenna run modes: target, freq, lte, nr, gsm, umts, wifi, watch
+    df/array/        4-antenna array: geometry, doa (MUSIC/Capon/Bartlett), cal, gating, config, control, workflow
+    df/radio/        bladerf (Lib, Blade), stream (Rx/Tx threads), array (ArrayRadio), sim (SimRadio, fake lib)
+    df/tests/        self-tests: python3 -m df.tests [basic wifi lte nr gsm umts array]
+
+All self-tests pass after the split (same bearings as before). NEXT: split the dashboard files
+(`webdash.py`, `webapi.py`, `web/app.js`) the same way.
