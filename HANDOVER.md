@@ -365,3 +365,15 @@ Proposed: SDR A = decode + 38.4 MHz clock master + TX1 calibration source; SDR B
 - Cal without switches = manual: unscrew the 4 cables at the ANTENNA end and plug them into the splitter outputs (so cal covers cables + blades), A TX1 -> splitter input with TX attenuation at max (AD9361 ~90 dB range; no external attenuator needed on the bench). Then move the cables back to the antennas WITHOUT retuning or restarting the streams. Any retune / stream restart = recal. So field use is one frequency per calibration until switches are added.
 - Never connect A's TX to an antenna.
 - Software to write: array_check.py (turn-on checks: lock, drift, phase offset, jitter, B-vs-C timing via wideband burst) and array_df.py (persistent 4-ch stream, cal weights incl. per-channel delay, target-gated MUSIC/Capon, bearing to dashboard).
+
+## 9e. DF array software - WRITTEN, waiting for the blades (15 Dec)
+New files only, nothing in the running system changed: `df_array.py` (maths + blade streaming), `array_check.py`, `array_df.py`.
+- `python3 df_array.py --selftest` (no hardware, ~1 min, 11 checks): calibration recovers lag / delay / phase / gain; a missing clock lead is caught (drift); MUSIC; 2G BSIC, 3G PSC, 4G PCI (incl. a clone at a second bearing), 5G PCI gated bearings among other cells; the real streaming code against a pretend libbladeRF (B/C line-up, unshared clock FAILs, blade A busy message).
+- `python3 array_check.py --sim` / `python3 array_df.py --sim` show the steps without hardware.
+- Blade roles: `--a/--b/--c SERIAL --save` -> `~/field/array.json`; otherwise A = the dashboard's decode blade, B/C = the others in serial order.
+- Clock: `--clock chain` (default) sets A clock out, B external in + out, C external in; B/C go back to their own clock on exit. `--clock own` only for testing (drift FAILs).
+- J51 trigger NOT used: the calibration's cross-correlation measures B-vs-C start offset to the sample (and the fraction), and per-block timestamps zero-fill any USB gap so the line-up holds. Wiring J51 does no harm.
+- Cal: A TX1 at its lowest gain (`--tx-above-min N` to raise), random wideband signal, 0.25 s; A is opened only for ~2 s, so the decode can keep A - if the decode is holding A, stop it for the cal (clear message), or `--cal-tx none` + own signal into the splitter.
+- array_df: one frequency + gain per run (retune / gain change / restart = recal). Square array default (0 deg = B-RX1/B-RX2 edge = front, clockwise, 360 deg), `--geometry line|custom`, `--spacing` metres, `--method music|capon`, `--average N`. Output `~/field/array_df_live.json` (latest, with a 5-deg spectrum for a polar plot) + `~/field/array_df.csv`, cal kept in `~/field/array_cal_last.json`, check report `~/field/array_check_last.json`.
+- Not done yet: dashboard page for the array (reads array_df_live.json), splitter port-imbalance swap test (PD1140/PD2140: up to 4 deg per port goes straight into the cal), blade A decode + cal TX in one process.
+- When plugged in: `bladeRF-cli -p` (serials), `lsusb -t` (all on USB 3 / 5000M), then array_check, then array_df.
