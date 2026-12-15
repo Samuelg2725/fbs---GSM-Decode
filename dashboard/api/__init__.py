@@ -8,6 +8,7 @@
   array.py     the 3-blade array page                          hardware.py modems and blades plugged in
   jobs.py      rules for starting jobs (blade free, defaults)  system.py   htop-style System page
   files.py     Files page                                      wifi.py     Wi-Fi page
+  rigcheck.py  Rig check page: every part green / amber / red
 
 `import dashboard.api as W` then W.live(...), W.post(...): each name is loaded from its file on first use."""
 import importlib
@@ -57,6 +58,8 @@ _WHERE = {
     "resolve_spec": "dashboard.api.targets", "spec_action": "dashboard.api.targets",
     "target_now": "dashboard.api.targets", "targets_action": "dashboard.api.targets",
     "targets_state": "dashboard.api.targets",
+    "check": "dashboard.api.rigcheck", "summary": "dashboard.api.rigcheck",
+    "probe_blades": "dashboard.api.rigcheck",
     "wifi_aps": "dashboard.api.wifi", "wifi_state": "dashboard.api.wifi"
 }
 

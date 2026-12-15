@@ -19,6 +19,7 @@ It runs as the service `fbs-dashboard` and starts at power-on. It does no radio 
 | Page | What it is for |
 |---|---|
 | Overview | Cells heard per technology, the modems, the decode service, the DF and the mini PC at a glance |
+| Rig check | Every part of the rig green / amber / red with what to do: blades (USB 3?), modems (plugged in, still finding cells?), the Pi (answering, clock, temperature), disk, temperature, tools that crashed, srsRAN / GNU Radio installed. Only reads. **Test blades** opens each free blade once with `bladeRF-cli`. The menu badge shows the number of problems |
 | Cells | ONE table of every 2G / 3G / 4G / 5G cell the modems or the SDR hear; Decode and DF buttons per cell |
 | Modems | The three modem slots, their roles (2G / 3G / 4G / 5G), start / stop, the modem box (Pi) link |
 | Targets | The target list: cells to watch for, with auto-decode / auto-DF |
@@ -40,7 +41,7 @@ The old single-file page is still at `/classic`.
 | `server.py` | The web server: serves `web/`, answers `/api/v2/...`, starts the supervisor |
 | `supervisor.py` | Starts and stops the tools (one log each in `~/field/dashboard_logs/`); stops tools an earlier dashboard left behind |
 | `tools.py` | The list of tools the dashboard can start and how each command line is built |
-| `api/` | The page's data and buttons, one file per section (cells, modems, decode, targets, array, system, files ...); `api/routes.py` is the entry |
+| `api/` | The page's data and buttons, one file per section (cells, modems, decode, targets, array, rig check, system, files ...); `api/routes.py` is the entry |
 | `logs/` | Reads the tools' own output back into tables (per technology), timings and results |
 | `status.py`, `stats.py`, `recording.py`, `state.py` | Classic page state, mini PC numbers, field recordings, shared settings |
 | `decode_service.py` | The decode service (one blade, many cells) - started from the Decode page |

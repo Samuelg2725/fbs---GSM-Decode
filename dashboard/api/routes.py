@@ -12,6 +12,7 @@ from dashboard.api.files import delete_file, files_state, log_lines
 from dashboard.api.hardware import blade_for, blades, calyx_devices, quectel_devices
 from dashboard.api.lists import decode_status, read_targets
 from dashboard.api.modems import SLOTS, modems_state, slot_cmd
+import dashboard.api.rigcheck as RC
 from dashboard.api.pi import PI_ADDR, REMOTE, _pi, pi_on, pi_state, pi_sync_once
 from dashboard.api.system import MON, jobs_with_tree, system_action, system_state
 from dashboard.api.targets import df_cell, spec_action, target_now, targets_action, targets_state
@@ -58,6 +59,7 @@ def live(sup):
             "targets_hit": len({i for r in rows for i in r.get("target_ids", [])}),
             "rec": {"on": REC["on"], "label": REC["label"], "rows": REC["rows"]},
             "hw": hw_present(), "blades": len(C.list_blades()), "auto": AUTO["log"][-5:],
+            "rig": RC.summary(sup),
             "pi": {"enabled": pi_on(), "ok": pi_state()["ok"]} if pi_on() else None}
 
 
@@ -95,6 +97,8 @@ def part(sup, name, q):
                 "pi": pi_state(),
                 "gain": G.summary(), "targets": read_targets(), "spacing": sup.spacing, "auto": AUTO["log"],
                 "field": field()}
+    if name == "rigcheck":
+        return RC.check(sup)
     if name == "targets":
         return targets_state(sup)
     if name == "array":
@@ -208,6 +212,10 @@ def post(sup, path, b):
                     else:
                         msgs.append(sup.start(name))
         return {"msg": "; ".join(msgs) or "nothing to do"}
+    if path == "rigcheck":
+        v = RC.check(sup, probe=bool(b.get("probe")))
+        c = v["count"]
+        return {"msg": "rig check: %d OK, %d to look at, %d problems" % (c["ok"], c["warn"], c["bad"])}
     if path == "array":
         return array_action(sup, b)
     if path == "df_cell":

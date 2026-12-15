@@ -60,6 +60,15 @@ body.side-small #side-toggle { transform: rotate(180deg); }
 .badge { display: inline-block; min-width: 18px; padding: 0 6px; border-radius: 9px; background: var(--line2); color: var(--text); font-size: 11px; text-align: center; line-height: 17px; }
 .badge.bad { background: var(--bad); color: #fff; }
 .badge.ok { background: var(--ok); color: #04130c; }
+.badge.warn { background: var(--warn); color: #1a1200; }
+.rc-row { display: grid; grid-template-columns: 14px minmax(140px, 220px) 1fr; gap: 4px 10px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--line); }
+.rc-row:first-of-type { border-top: 0; }
+.rc-row .dot { align-self: start; margin-top: 5px; }
+.rc-row.info .rc-fix { color: var(--muted, #8a94a6); }
+.rc-row .dot.info { background: var(--info); }
+.rc-fix { grid-column: 3; color: var(--warn); font-size: 12px; }
+.rc-row.bad .rc-fix { color: var(--bad); }
+@media (max-width: 640px) { .rc-row { grid-template-columns: 14px 1fr; } .rc-row > :nth-child(3), .rc-fix { grid-column: 2; } }
 .tech { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 700; letter-spacing: .3px; border: 1px solid; }
 .tech.GSM { color: var(--g2); border-color: var(--g2); }
 .tech.LTE { color: var(--g4); border-color: var(--g4); }

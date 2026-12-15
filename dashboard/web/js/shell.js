@@ -4,7 +4,7 @@
 // ------------------------------------------------------------------------------------------------ app shell
 const LIVE = {d: null};
 const NAV = [
-  ["overview", "&#9673;", "Overview"], ["cells", "&#9638;", "Cells"], ["modems", "&#128225;", "Modems"],
+  ["overview", "&#9673;", "Overview"], ["rigcheck", "&#10003;", "Rig check"], ["cells", "&#9638;", "Cells"], ["modems", "&#128225;", "Modems"],
   ["targets", "&#9873;", "Targets"], ["decode", "&#9851;", "Decode"], ["df", "&#10148;", "DF"], ["array", "&#10070;", "Array (3 blades)"], ["tools", "&#9881;", "Tools / scans"],
   ["wifi", "&#8776;", "Wi-Fi"], ["system", "&#9636;", "System"], ["files", "&#128193;", "Files / logs"],
   ["settings", "&#9776;", "Settings"],
@@ -87,5 +87,7 @@ function renderPills(d) {
   nb("cells", (c.GSM || 0) + (c.UMTS || 0) + (c.LTE || 0) + (c.NR || 0));
   nb("modems", mods ? mods + "/3" : "", "ok");
   nb("df", df.running ? "on" : "", "ok");
+  const rc = d.rig || {};
+  nb("rigcheck", rc.bad || rc.warn || "", rc.bad ? "bad" : "warn");
   nb("targets", d.targets ? `${d.targets_hit}/${d.targets}` : "", d.targets_hit ? "bad" : "");
 }
