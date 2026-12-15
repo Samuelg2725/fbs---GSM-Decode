@@ -348,3 +348,13 @@ pi_agent.py no longer starts the modems when it starts (Pi power-on / agent rest
 ## Faulty Calyx found (14 Dec) + auto slot moves
 Doctor runs proved one Calyx is faulty: "device descriptor read/64, error -71" followed that modem across sockets, cables and with the Quectel unplugged; the other Calyx works on the same cable/socket. Try flipping its USB-C plug / cleaning the socket, else replace it. Code: a slot with USB "auto" passes `--usb X --usb-auto`; if nothing answers at X for 60 s, the scan takes any other free Calyx (port lock prevents sharing).
 Confirmed 14 Dec: the faulty Calyx fails ALONE on the Pi ("new full-speed", "Device not responding to setup address", error -71) - hardware, replace it. quectel_scan's USB reset no longer warns about every non-device sysfs entry.
+
+## 9c. DF array hardware plan (cal-bus version) - review notes (15 Dec)
+Proposed: SDR A = decode + 38.4 MHz clock master + TX1 calibration source; SDR B + C = 4 RX channels; TX1 -> attenuators -> 1:4 splitter (In-Stock Wireless PD1140) -> 5x HMC849A SPDT switches (CAL / ANT) -> 4 RX; per-tune cal burst -> cal_weights -> decode-gated MUSIC/Capon. Verdict: right approach (same as 9b), with gaps:
+1. PD1140 is 0.7-2.7 GHz only: no n78 3.3-3.8 GHz, no 5 GHz Wi-Fi. Need a wider splitter (e.g. 0.6-6 GHz) or accept the band limit.
+2. Sample-time alignment between boards B and C is not covered: a single cal tone only fixes phase at one frequency; a timing offset between boards gives a phase slope across a 10-20 MHz LTE/NR channel. Use the bladeRF trigger lines to start B and C together, and/or a wideband cal burst (noise/chirp) to measure per-channel delay + phase. Re-cal after every stream (re)start, not only retunes.
+3. Cal covers splitter -> switch -> RX only, not antenna cables / antennas / switch ANT-vs-CAL difference: need a one-time per-band offset table (known source at a known bearing), equal-length antenna cables, and ideally an array-manifold calibration on the vehicle roof.
+4. Clock: do not let the decode blade's restarts glitch the clock for B/C; prefer a standalone 38.4 MHz (or 10 MHz GPSDO) source through an ACTIVE fan-out buffer to all three. Pick one scheme: 38.4 MHz direct to CLKIN (clock_sel external) OR 10 MHz into the ADF4002 reference input - the plan mixes both.
+5. Switch control: the HMC849A control lines need a driver (USB GPIO e.g. FT232H, or bladeRF expansion GPIO); add a read-back / tone check so "stuck in CAL" is caught.
+6. Antenna spacing: one 4-element square/UCA cannot be ideal from 800 MHz to 2.7 GHz (half-wavelength 18.7 cm vs 5.5 cm); pick the band set or use two arrays.
+7. Keep the TX cal path heavily attenuated (40-60 dB) and only enabled with switches in CAL, so nothing is radiated on licensed bands.
