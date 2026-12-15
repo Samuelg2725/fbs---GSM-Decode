@@ -358,3 +358,10 @@ Proposed: SDR A = decode + 38.4 MHz clock master + TX1 calibration source; SDR B
 5. Switch control: the HMC849A control lines need a driver (USB GPIO e.g. FT232H, or bladeRF expansion GPIO); add a read-back / tone check so "stuck in CAL" is caught.
 6. Antenna spacing: one 4-element square/UCA cannot be ideal from 800 MHz to 2.7 GHz (half-wavelength 18.7 cm vs 5.5 cm); pick the band set or use two arrays.
 7. Keep the TX cal path heavily attenuated (40-60 dB) and only enabled with switches in CAL, so nothing is radiated on licensed bands.
+
+## 9d. DF array - DECIDED for now: existing hardware only (15 Dec)
+3 bladeRF 2.0 micro (A = decode + cal TX + clock master, B + C = 4 RX), In-Stock PD1140 or PD2140 4-way splitter (698-2700 MHz, 4 deg / 0.2 dB max balance), equal-length cables. No RF switches, GPSDO or external attenuators yet (upgrades later only if needed).
+- Clock: daisy chain A CLKOUT -> B CLKIN, B CLKOUT -> C CLKIN (clock_sel external on B and C, clock_out on A and B). Trigger: J51 pin 1 + pin 3 (GND) wired between all three.
+- Cal without switches = manual: unscrew the 4 cables at the ANTENNA end and plug them into the splitter outputs (so cal covers cables + blades), A TX1 -> splitter input with TX attenuation at max (AD9361 ~90 dB range; no external attenuator needed on the bench). Then move the cables back to the antennas WITHOUT retuning or restarting the streams. Any retune / stream restart = recal. So field use is one frequency per calibration until switches are added.
+- Never connect A's TX to an antenna.
+- Software to write: array_check.py (turn-on checks: lock, drift, phase offset, jitter, B-vs-C timing via wideband burst) and array_df.py (persistent 4-ch stream, cal weights incl. per-channel delay, target-gated MUSIC/Capon, bearing to dashboard).
