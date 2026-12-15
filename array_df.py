@@ -31,7 +31,8 @@ import time
 from collections import deque
 
 import common as C
-import df_array as A
+import df.array as A
+from df.tests.array import demo_scene_lte
 
 DEFAULT_SECS = {"lte": 0.1, "gsm": 0.25, "umts": 0.06, "nr": 0.045}
 
@@ -84,7 +85,7 @@ def main():
     C.heading("4-antenna array DF")
     scene = None
     if args.sim:                                     # always the same test scene (any target given is ignored)
-        rate, freq, ident, scene, _want = A.demo_scene_lte()
+        rate, freq, ident, scene, _want = demo_scene_lte()
         args.arfcn = args.uarfcn = args.nr_arfcn = None
         args.earfcn, args.pci = 1300, ident
         C.info("simulation: PCI 21 at 200 deg, a clone of it at 75 deg, PCI 40 at 320 deg on the same channel")

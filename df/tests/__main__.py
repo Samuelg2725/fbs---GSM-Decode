@@ -1,0 +1,29 @@
+"""python3 -m df.tests            every DF self-test (two-antenna and 4-antenna array), ~3 min
+python3 -m df.tests array      only the array; other names: basic lte nr gsm umts wifi"""
+import sys
+
+from df.tests import array, basic, gsm, lte, nr, umts, wifi
+
+SUITES = {
+    "basic": [basic.selftest],
+    "wifi": [wifi.gated_selftest, wifi.stream_selftest],
+    "lte": [lte.cell_gated_selftest, lte.crs_bearing_selftest],
+    "nr": [nr.nr_gated_selftest, nr.nr_stream_selftest],
+    "gsm": [gsm.gsm_gated_selftest, gsm.gsm_stream_selftest],
+    "umts": [umts.umts_gated_selftest],
+    "array": [array.selftest],
+}
+
+
+def main(names):
+    rc = 0
+    for name in names or list(SUITES):
+        for t in SUITES[name]:
+            r = t()
+            rc = rc or r
+    print("ALL DF SELF-TESTS %s" % ("PASSED" if rc == 0 else "FAILED"))
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -33,7 +33,7 @@ import sys
 import time
 
 import common as C
-import df_array as A
+import df.array as A
 
 PORTS = "B-RX1 -> port %d, B-RX2 -> port %d, C-RX1 -> port %d, C-RX2 -> port %d"
 
