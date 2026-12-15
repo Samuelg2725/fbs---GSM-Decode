@@ -1,0 +1,146 @@
+"""The background loop: auto-DF on targets, the watchdog that restarts stopped jobs, Pi sync, array."""
+import threading
+import time
+
+from dashboard.api.array import array_tick
+from dashboard.api.base import AUTO, _auto_note, save_settings, settings
+from dashboard.api.cells import cells_rows
+from dashboard.api.decode import decode_action
+from dashboard.api.lists import _wkey, read_targets, read_watch
+from dashboard.api.pi import PI_ADDR, REMOTE, _pi_find, pi_on, pi_sync_once
+from dashboard.api.targets import _spec_expect, df_cell
+
+
+def auto_tick(sup):
+    """Targets with auto-decode go on the decode watch list; the first matched auto-DF target gets DF when DF is
+    idle (never takes DF away from a cell you chose)."""
+    if not settings()["auto"].get("enabled", True):
+        return
+    ts = [t for t in read_targets() if t.get("auto_decode") or t.get("auto_df")]
+    if not ts:
+        return
+    rows = cells_rows(sup, light=True)
+    watch = {_wkey(e) for e in read_watch()["entries"]}
+    for t in sorted(ts, key=lambda t: -(t.get("priority") or 0)):
+        hits = [r for r in rows if t["id"] in r.get("target_ids", [])]
+        if not hits:
+            continue
+        if t.get("auto_decode"):
+            for r in hits:
+                if r["key"] not in watch:
+                    m = decode_action(sup, {"action": "add", "tech": r["tech"], "chan": r["chan"], "id": r["id"],
+                                            "label": t.get("label") or "target", "modem_dbm": r.get("rsrp"),
+                                            "expect": _spec_expect(t), "source": "target %s" % t["id"]})
+                    _auto_note("auto-decode %s (%s): %s" % (r["key"], t.get("label") or t["id"], m))
+                    watch.add(r["key"])
+        if t.get("auto_df") and not sup.running("df"):
+            r = max(hits, key=lambda r: r.get("rsrp") or -999)
+            msg = df_cell(sup, r)
+            AUTO["df_key"] = r["key"]
+            _auto_note("auto-DF %s (%s): %s" % (r["key"], t.get("label") or t["id"], msg))
+            break
+
+
+
+WATCH = {"want": set(), "down": {}, "restarts": {}}       # jobs you started that should keep running
+
+WATCHED = ("m_calyx1", "m_calyx2", "m_quectel", "decode")
+
+
+
+def _track_wanted(sup):
+    """Remember which modem / decode jobs were started (wanted) and which were stopped on purpose."""
+    start0, stop0 = sup.start, sup.stop
+
+    def start(name, *a, **k):
+        r = start0(name, *a, **k)
+        if name in WATCHED and sup.running(name):
+            WATCH["want"].add(name)
+        return r
+
+    def stop(name, *a, **k):
+        if not WATCH.get("healing"):
+            WATCH["want"].discard(name)
+        return stop0(name, *a, **k)
+    sup.start, sup.stop = start, stop
+
+
+
+def watchdog_tick(sup, now=None):
+    """A wanted job that died is started again after 20 s; at most 6 times in 30 min, then left for you."""
+    now = now or time.time()
+    for name in sorted(WATCH["want"]):
+        if name.startswith("m_") and pi_on():
+            continue
+        if sup.running(name):
+            WATCH["down"].pop(name, None)
+            continue
+        t_down = WATCH["down"].setdefault(name, now)
+        if now - t_down < 20:
+            continue
+        recent = [t for t in WATCH["restarts"].get(name, []) if now - t < 1800]
+        if len(recent) >= 6 and now - recent[-1] < 300:
+            # keeps stopping: slow down to one try every 5 min - but never give up for good (a modem that was
+            # off the USB for a while used to stay stopped until someone noticed)
+            if not WATCH.setdefault("slow", {}).get(name):
+                WATCH["slow"][name] = True
+                _auto_note("watchdog: %s keeps stopping - now trying again every 5 min (see its log)" % name)
+            continue
+        WATCH.setdefault("slow", {}).pop(name, None)
+        WATCH["healing"] = True
+        try:
+            msg = sup.start(name)
+        finally:
+            WATCH["healing"] = False
+        recent.append(now)
+        WATCH["restarts"][name] = recent
+        WATCH["down"].pop(name, None)
+        _auto_note("watchdog: %s had stopped - restarted (%s)" % (name, msg))
+
+
+
+def start_auto_thread(sup):
+    _track_wanted(sup)
+
+    def pi_loop():
+        fails, last_look = 0, 0.0
+        while True:
+            if pi_on():
+                try:
+                    pi_sync_once()
+                    fails = 0
+                except Exception as e:                   # noqa: BLE001
+                    REMOTE.update(ok=False, err=str(getattr(e, "reason", e))[:120])
+                    fails += 1
+                    if fails >= 2:
+                        PI_ADDR[0] = None                # look for it again (new address after a replug)
+                time.sleep(2)
+            else:
+                # not linked: if the modem box is on the network, link to it by itself - unless you turned the
+                # link off on purpose in Settings
+                if not settings()["pi"].get("manual_off") and time.time() - last_look > 15:
+                    last_look = time.time()
+                    ip = _pi_find()
+                    if ip:
+                        PI_ADDR[0] = REMOTE["addr"] = ip
+                        save_settings({"pi": {"enabled": True}})
+                        _auto_note("found the modem box at %s - linked to it" % ip)
+                time.sleep(3)
+    threading.Thread(target=pi_loop, daemon=True).start()
+
+    def loop():
+        while True:
+            time.sleep(5)
+            try:
+                watchdog_tick(sup)
+            except Exception as e:                       # noqa: BLE001
+                _auto_note("watchdog error: %s" % e)
+            try:
+                auto_tick(sup)
+            except Exception as e:                       # noqa: BLE001
+                _auto_note("auto error: %s" % e)
+            try:
+                array_tick(sup)
+            except Exception as e:                       # noqa: BLE001
+                _auto_note("array error: %s" % e)
+    threading.Thread(target=loop, daemon=True).start()

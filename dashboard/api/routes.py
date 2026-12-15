@@ -1,0 +1,227 @@
+"""The page's three calls: live (every second), part (one section) and post (a button)."""
+import os
+import time
+
+import core.common as C
+import core.gain_learn as G
+from dashboard.api.array import array_action, array_state
+from dashboard.api.base import AUTO, DEFAULTS, _CELL_CACHE, field, save_settings, settings
+from dashboard.api.cells import cells_rows, df_cell_key
+from dashboard.api.decode import decode_action, decode_state
+from dashboard.api.files import delete_file, files_state, log_lines
+from dashboard.api.hardware import blade_for, blades, calyx_devices, quectel_devices
+from dashboard.api.lists import decode_status, read_targets
+from dashboard.api.modems import SLOTS, modems_state, slot_cmd
+from dashboard.api.pi import PI_ADDR, REMOTE, _pi, pi_on, pi_state, pi_sync_once
+from dashboard.api.system import MON, jobs_with_tree, system_action, system_state
+from dashboard.api.targets import df_cell, spec_action, target_now, targets_action, targets_state
+from dashboard.api.wifi import wifi_state
+from dashboard.logs.attempts import _attempts
+from dashboard.logs.results import _results
+from dashboard.logs.timings import _timings
+from dashboard.recording import REC
+from dashboard.status import df_state, hw_present
+from dashboard.tools import TOOLS
+
+
+# ------------------------------------------------------------------------------------------------- page parts
+def live(sup):
+    """The light poll every page makes (~1.5 s): jobs, system summary, DF, decode and recording headline."""
+    snap = MON.snapshot()
+    jobs = jobs_with_tree(sup)
+    dec = decode_status()
+    tgt_df = df_cell_key(sup)
+    bearing = None
+    try:
+        df = df_state(sup)
+        bearing = (df or {}).get("bearing")
+    except Exception:                                    # noqa: BLE001
+        df = None
+    if pi_on():
+        for k, v in ((REMOTE.get("status") or {}).get("jobs") or {}).items():
+            jobs[k] = dict(v, remote=True, running=bool(v.get("running")) and pi_state()["ok"])
+    rows = _CELL_CACHE["rows"] if time.time() - _CELL_CACHE["t"] < 10 else cells_rows(sup, light=True)
+    counts = {}
+    for r in rows:
+        counts[r["tech"]] = counts.get(r["tech"], 0) + 1
+    alerts = dec.get("alerts") or []
+    return {"time": time.strftime("%H:%M:%S"), "jobs": jobs, "host": os.uname().nodename,
+            "sys": {"cpu": (snap.get("total") or {}).get("total"), "temp": snap.get("cpu_temp"),
+                    "power": snap.get("power_w"), "mem": snap.get("mem"), "ncpu": snap.get("ncpu"),
+                    "load": snap.get("load")},
+            "df": {"mode": sup.df_mode, "key": tgt_df, "running": sup.running("df"), "bearing": bearing,
+                   "target": (df or {}).get("target"), "gain": getattr(sup, "df_gain_note", "")},
+            "decode": {"running": sup.running("decode"), "rows": len(dec.get("rows") or []),
+                       "alerts": len(alerts), "last_alert": alerts[-1] if alerts else None,
+                       "round_s": dec.get("round_s"), "stale": dec.get("stale", False)},
+            "cells": counts, "targets": len(read_targets()),
+            "targets_hit": len({i for r in rows for i in r.get("target_ids", [])}),
+            "rec": {"on": REC["on"], "label": REC["label"], "rows": REC["rows"]},
+            "hw": hw_present(), "blades": len(C.list_blades()), "auto": AUTO["log"][-5:],
+            "pi": {"enabled": pi_on(), "ok": pi_state()["ok"]} if pi_on() else None}
+
+
+
+def part(sup, name, q):
+    if name == "cells":
+        return {"rows": cells_rows(sup), "targets": read_targets()}
+    if name == "modems":
+        st = modems_state(sup)
+        st["results"] = {k: v for k, v in _results(sup, None).items() if k in ("modem", "modem2g", "modem3g", "modem5g")}
+        return st
+    if name == "decode":
+        return decode_state(sup)
+    if name == "df":
+        d = df_state(sup)
+        return {"df": d, "timings": _timings(sup), "mode": sup.df_mode, "spacing": sup.spacing,
+                "running": sup.running("df"), "gain": getattr(sup, "df_gain_note", ""),
+                "blade": blade_for("df"), "wifi_target": sup.wifi_target, "freq_target": sup.freq_target,
+                "log": log_lines(sup, "df", 80)}
+    if name == "tools":
+        tools = [t for t in TOOLS if t["k"] not in ("modem", "modem2g", "modem5g")]
+        att = _attempts(sup)
+        res = _results(sup, sup.t0)
+        return {"tools": tools, "attempts": att, "results": {k: v for k, v in res.items()
+                                                             if k not in ("modem", "modem2g", "modem5g")},
+                "timings": _timings(sup)}
+    if name == "wifi":
+        return wifi_state(sup)
+    if name == "system":
+        return system_state(sup, (q.get("sort") or ["cpu"])[0])
+    if name == "files":
+        return files_state(sup)
+    if name == "settings":
+        return {"settings": settings(), "blades": blades(), "calyx": calyx_devices(), "quectel": quectel_devices(),
+                "pi": pi_state(),
+                "gain": G.summary(), "targets": read_targets(), "spacing": sup.spacing, "auto": AUTO["log"],
+                "field": field()}
+    if name == "targets":
+        return targets_state(sup)
+    if name == "array":
+        return array_state(sup)
+    if name == "log":
+        return {"lines": log_lines(sup, (q.get("job") or [""])[0], int((q.get("n") or ["400"])[0]))}
+    return {"error": "unknown part %s" % name}
+
+
+
+def post(sup, path, b):
+    """POST /api/v2/<path> -> dict."""
+    if path == "decode":
+        return {"msg": decode_action(sup, b)}
+    if path == "targets":
+        return targets_action(sup, b)
+    if path == "spec":
+        return spec_action(sup, b)
+    if path == "target_now":
+        return target_now(sup, b)
+    if path in ("modem", "modems") and pi_on():
+        try:
+            return _pi(path, b, timeout=25)
+        except Exception as e:                           # noqa: BLE001
+            return {"msg": "the modem box did not answer: %s" % getattr(e, "reason", e)}
+    if path == "pi":
+        patch = {k: b[k] for k in ("enabled", "host", "port") if k in b}
+        if "port" in patch:
+            patch["port"] = int(patch["port"] or 8010)
+        if "enabled" in patch:
+            patch["manual_off"] = not patch["enabled"]      # off on purpose: do not link again by itself
+        save_settings({"pi": patch})
+        PI_ADDR[0] = None
+        REMOTE.update(ok=False, status=None, err="", offsets=None, t_ok=0.0)
+        if not pi_on():
+            return {"msg": "modems are run by this computer again"}
+        try:
+            pi_sync_once()
+            return {"msg": "connected to the modem box %s" % (REMOTE["status"] or {}).get("host")}
+        except Exception as e:                           # noqa: BLE001
+            REMOTE.update(ok=False, err=str(getattr(e, "reason", e))[:120])
+            return {"msg": "saved, but the modem box does not answer yet: %s" % REMOTE["err"]}
+    if path == "settings":
+        patch = {k: v for k, v in b.items() if k in ("modems", "blades", "decode", "df", "auto", "region")}
+        if pi_on() and ("modems" in patch or "region" in patch):
+            try:
+                _pi("settings", {k: patch[k] for k in ("modems", "region") if k in patch}, timeout=25)
+            except Exception:                            # noqa: BLE001
+                pass
+            if "modems" in patch:
+                save_settings({k: v for k, v in patch.items() if k != "modems"})
+                return {"msg": "sent to the modem box"}
+        if b.get("spacing"):
+            sup.spacing = float(b["spacing"])
+        save_settings(patch)
+        msg = "settings saved"
+        if "region" in patch and "modems" not in patch:        # the Quectel's band list follows the region
+            patch_slots = ["quectel"]
+        else:
+            patch_slots = list(patch.get("modems") or [])
+        if patch_slots:                                       # a running modem picks up its new role
+            for slot in patch_slots:
+                name = "m_" + slot
+                if sup.running(name):
+                    sup.stop(name)
+                    msg += "; " + sup.start(name)
+        _CELL_CACHE["t"] = 0
+        return {"msg": msg}
+    if path == "modem":
+        slot = b.get("slot")
+        if slot not in SLOTS:
+            return {"msg": "unknown modem"}
+        if b.get("role") is not None or b.get("usb") is not None or b.get("uk") is not None:
+            patch = {}
+            for k in ("role", "usb", "uk"):
+                if b.get(k) is not None:
+                    patch[k] = b[k]
+            save_settings({"modems": {slot: patch}})
+        name = "m_" + slot
+        act = b.get("action")
+        if act == "start" or (act is None and b.get("role") and sup.running(name)):
+            if sup.running(name):
+                sup.stop(name)
+            return {"msg": sup.start(name)}
+        if act == "stop":
+            return {"msg": sup.stop(name)}
+        return {"msg": "saved"}
+    if path == "modems":                                     # all three at once: start / stop the split
+        act = b.get("action")
+        msgs = []
+        if act == "start" and b.get("default"):
+            # "Start all": back to the usual split (Calyx 1 = 2G, Calyx 2 = 4G, Quectel = 5G); a running modem
+            # on another role restarts on its default one
+            cur = settings()["modems"]
+            for slot in SLOTS:
+                want = DEFAULTS["modems"][slot]["role"]
+                if (cur.get(slot) or {}).get("role") != want:
+                    save_settings({"modems": {slot: {"role": want}}})
+                    if sup.running("m_" + slot):
+                        sup.stop("m_" + slot)
+        for slot in SLOTS:
+            name = "m_" + slot
+            if act == "stop":
+                if sup.running(name):
+                    msgs.append(sup.stop(name))
+            elif act == "start":
+                if not sup.running(name):
+                    cmd, err = slot_cmd(slot)
+                    if err:
+                        msgs.append("%s: %s" % (slot, err))
+                    else:
+                        msgs.append(sup.start(name))
+        return {"msg": "; ".join(msgs) or "nothing to do"}
+    if path == "array":
+        return array_action(sup, b)
+    if path == "df_cell":
+        r = {"tech": str(b.get("tech") or "").upper(), "chan": int(b.get("chan")), "id": b.get("id"),
+             "operator": b.get("operator"), "cell_id": b.get("cell_id")}
+        if r["id"] is not None:
+            r["id"] = int(r["id"])
+        return {"msg": df_cell(sup, r)}
+    if path == "system":
+        return {"msg": system_action(b)}
+    if path == "gain_clear":
+        return {"msg": G.clear()}
+    if path == "file_delete":
+        return {"msg": delete_file(b.get("kind"), b.get("name"))}
+    if path == "log_clear":
+        return {"msg": sup.clear_log(b.get("job") or None)}
+    return {"msg": "unknown request"}

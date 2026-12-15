@@ -4,7 +4,7 @@ import math
 import os
 import time
 
-import common as C
+import core.common as C
 from df.array.cal import apply_cal, cal_burst, correct_splitter, judge, load_splitter, measure
 from df.array.config import config_path, load_config, pick_roles, save_config
 from df.array.control import set_state
@@ -191,7 +191,7 @@ def open_radio(args, roles, freq, rate, scene=None):
 
 def cal_step(args, radio, rate, use_splitter=True):
     """Measure through the splitter -> (meas, clip, rows). The splitter's own port offsets are taken out when
-    array_check.py --splitter measured them near this frequency."""
+    df/array/check.py --splitter measured them near this frequency."""
     if getattr(args, "control", False):
         set_state(step="calibrating", text="measuring through the splitter...", choices=[], needs_a=True)
     try:
@@ -207,7 +207,7 @@ def cal_step(args, radio, rate, use_splitter=True):
         correct_splitter(meas, corr)
         C.info("  splitter port offsets taken out (measured at %.0f MHz, %s)" % (corr["mhz"], corr.get("utc", "?")))
     elif use_splitter:
-        C.info("  (no splitter port measurement near %.0f MHz: up to ~4 deg per port stays in - array_check.py "
+        C.info("  (no splitter port measurement near %.0f MHz: up to ~4 deg per port stays in - df/array/check.py "
                "--splitter fixes that)" % (radio.freq / 1e6))
     print_meas(meas, rate)
     rows = judge(meas, clip=clip)

@@ -2,7 +2,7 @@
 import json
 import os
 
-import common as C
+import core.common as C
 
 
 # ------------------------------------------------------------------------------------------------- configuration

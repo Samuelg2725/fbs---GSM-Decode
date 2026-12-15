@@ -5,8 +5,8 @@ import time
 
 import numpy as np
 
-import common as C
-import lte_decode as L
+import core.common as C
+import lte.decode as L
 from df.bearing import _dial
 from df.cal import _apply_cal
 from df.channels import gsm_arfcn_to_mhz
@@ -140,7 +140,7 @@ def run_gsm_stream(args, stream=None, max_s=None):
     (5 misses in a row), when another BSIC shows up where it should be, and every --reacquire s anyway (that
     full search is what spots a second transmitter with the same BSIC at another timing).
     Returns None if the stream cannot start (the caller falls back to record-decode-repeat)."""
-    import iq_stream as Q
+    import sdr.iq_stream as Q
     from collections import deque
     freq_mhz = gsm_arfcn_to_mhz(args.arfcn)
     freq_hz = freq_mhz * 1e6

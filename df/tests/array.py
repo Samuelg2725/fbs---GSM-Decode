@@ -4,7 +4,7 @@ import time
 
 import numpy as np
 
-import common as C
+import core.common as C
 from df.array.cal import _wrap, cal_from, correct_splitter, judge, solve_splitter
 from df.array.doa import bearing, covariance
 from df.array.geometry import positions, steering
@@ -18,7 +18,7 @@ from df.gate.gsm import gsm_mod, gsm_sch_bits
 
 def demo_scene_lte():
     """Test scene: LTE PCI 21 at 200 deg, a clone of it at 75 deg, PCI 40 at 320 deg (same EARFCN)."""
-    import lte_sync as S
+    import lte.sync as S
     P = S._PERIOD
     nn = 30 * P
     blk = S.synthesize_pair(21, 0, 2 * S.SYMBOL + S.CP)
@@ -123,8 +123,8 @@ def selftest():
         return GSM_FS, 935.2e6, 52, [(30.0, ws[0]), (290.0, ws[1])], [30.0]
 
     def scene_umts():
-        import umts_phy as U
-        import umts_decode as UD
+        import umts.phy as U
+        import umts.decode as UD
         r2 = np.random.default_rng(11)
         frames = 6
         w1 = np.roll(U.shape(UD.synth_cell(123, frames, 0, r2, "234", "15", 1, 1)), 1000).astype(np.complex128)
@@ -132,7 +132,7 @@ def selftest():
         return float(U.FS), U.uarfcn_mhz(10612) * 1e6, 123, [(110.0, w1), (225.0, w2)], [110.0]
 
     def scene_nr():
-        import nr_decode as N
+        import nr.decode as N
         r2 = np.random.default_rng(5)
         scs, freq = 30, 3420.48e6
         rr = 256 * scs * 1e3

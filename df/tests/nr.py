@@ -13,8 +13,8 @@ def nr_stream_selftest(seconds=4.0):
     sharing its N_ID2 at -40 deg) played in real time through the rolling buffer. Every burst set of PCI 32 must
     be followed, at the right bearing, never PCI 35's."""
     import types
-    import iq_stream as Q
-    import nr_decode as N
+    import sdr.iq_stream as Q
+    import nr.decode as N
     rng = np.random.default_rng(15)
     scs, freq = 30, 3420.48e6
     rate = 256 * scs * 1e3
@@ -81,7 +81,7 @@ def nr_stream_selftest(seconds=4.0):
 def nr_gated_selftest():
     """Two gNBs on one SSB channel sharing N_ID2 (PCI 32 and PCI 35) at different bearings, 4 beams each, noisy.
     The gate must give the target's bearing only, and name its beams."""
-    import nr_decode as N
+    import nr.decode as N
     rng = np.random.default_rng(5)
     ok = True
     for scs, freq in ((30, 3420.48e6), (15, 949.25e6)):

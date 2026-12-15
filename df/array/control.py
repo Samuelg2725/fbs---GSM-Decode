@@ -4,7 +4,7 @@ import os
 import sys
 import time
 
-import common as C
+import core.common as C
 
 
 def state_path():

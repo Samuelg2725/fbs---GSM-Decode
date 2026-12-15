@@ -108,7 +108,7 @@ def gsm_stream_selftest(seconds=5.0):
     on the same ARFCN, noise, 800 Hz radio error) played in real time through the rolling buffer. The tracker must
     find BSIC 52 once, then follow nearly every one of its SCH/FCCH bursts, at the right bearing, never BSIC 18's."""
     import types
-    import iq_stream as Q
+    import sdr.iq_stream as Q
     rng = np.random.default_rng(21)
     freq = 935.2e6
     lam = C_LIGHT / freq

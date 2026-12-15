@@ -5,8 +5,8 @@ import time
 
 import numpy as np
 
-import common as C
-import lte_decode as L
+import core.common as C
+import lte.decode as L
 from df.bearing import _dial
 from df.cal import _apply_cal
 from df.consts import C_LIGHT
@@ -16,7 +16,7 @@ from df.output import _cell_bursts_writer, _print_stats, _write_umts_bursts
 
 def run_umts_gated(args):
     """PSC-gated 3G DF: a bearing to ONE cell (by primary scrambling code) on its UARFCN, from its own pilot."""
-    import umts_phy as U
+    import umts.phy as U
     freq_mhz = U.uarfcn_mhz(args.uarfcn)
     if freq_mhz is None:
         C.warn("UARFCN %d is not a 3G downlink channel" % args.uarfcn)

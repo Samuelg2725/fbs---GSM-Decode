@@ -5,7 +5,7 @@ import time
 
 import numpy as np
 
-import common as C
+import core.common as C
 from df.bearing import _dial
 from df.consts import NDBPS
 
@@ -41,7 +41,7 @@ def wifi_target_bursts(xs, rate, band, target):
     2.4 GHz (recorded at 22 Msps): 802.11b frames (1/2 Mbps - what most 2.4 GHz beacons use) decoded on each antenna,
     plus 802.11g (OFDM) frames after resampling to 20 Msps. 5 GHz: OFDM only. Only frames whose checksum is right
     and whose transmitter address is the target count, so a collision or another device never feeds the bearing."""
-    import wifi_phy as W
+    import wifi.phy as W
     target = target.lower()
     x1, x2 = xs[0], xs[1]
     n = min(len(x1), len(x2))
@@ -214,7 +214,7 @@ def _stream_block(raw, rate, band, target, want_iq, gate=True):
     """One block of the continuous stream, in a worker process: decode, gate on the target MAC, and return only
     what the main process needs - the target's bursts with their cross-products, the count of other packets, and
     (if asked) the bursts' IQ slice. -> (bursts, others, (iq_raw, segs) or None, decode ms)."""
-    import iq_stream as Q
+    import sdr.iq_stream as Q
     t = time.perf_counter()
     x1, x2 = Q.to_iq(raw)
     regions = _active_regions(x1, x2, rate) if gate else [(0, len(x1))]
@@ -266,7 +266,7 @@ class WifiDF(object):
         self.iq_writer, self.iq_last = None, [0.0]
         if getattr(args, "save_iq", "none") != "none":
             try:
-                from lte_track import IQWriter
+                from lte.track import IQWriter
                 self.iq_writer = IQWriter(args.iq_dir, args.iq_max_gb, prefix="dfwifi_")
                 C.info("  saving the target's bursts as IQ to %s (%s)" % (args.iq_dir,
                        "every block" if args.save_iq == "all" else "on lock, <=1 per %.0fs" % args.iq_every))

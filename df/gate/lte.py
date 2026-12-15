@@ -3,8 +3,8 @@ import math
 
 import numpy as np
 
-import common as C
-import lte_fastsync
+import core.common as C
+import lte.fastsync as lte_fastsync
 from df.consts import C_LIGHT, LTE_FS, _CAP_RATE, _RATE_NRB
 
 
@@ -39,7 +39,7 @@ def _cell_instances(x1l, x2l, pci, offset_hz, spacing, freq_hz, cal_phase, max_i
     """At LTE rate, fold the target PCI's PSS over 5 ms on both antennas. Each distinct timing peak is one
     physical cell on that PCI+frequency (a clone transmits from elsewhere -> a second peak at a different time
     AND a different bearing). Returns a list of {phase, pci, bearing, coh, strength} strongest first."""
-    import lte_sync as S
+    import lte.sync as S
     nid2 = pci % 3
     tpl = S.pss_time(nid2)
     tpl = tpl / np.linalg.norm(tpl)
@@ -106,7 +106,7 @@ def _crs_bearing(x1, x2, pci, offset_hz, rate, spacing, freq_hz, cal_phase, n_rb
     Only the pilot POSITIONS are needed, and those come straight from the PCI. The slot alignment inside the
     capture buffer is unknown (each capture starts at an arbitrary moment), so we sweep it and keep the offset
     with the highest coherence. Returns {bearing, coh, n_re, align} or None."""
-    import lte_cancel as K
+    import lte.cancel as K
     import scipy.fft as sf
     x1 = np.asarray(x1, dtype=np.complex64)
     x2 = np.asarray(x2, dtype=np.complex64)

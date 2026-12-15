@@ -1,0 +1,66 @@
+# dashboard/ - the web dashboard (mini PC)
+
+One web page to run the whole rig, served by the mini PC and opened in a browser on the Mac (no internet needed):
+
+    http://revector-pc.local:8000          (or http://10.1.0.51:8000)
+
+It runs as the service `fbs-dashboard` and starts at power-on. It does no radio work itself: it starts the tools
+(the same commands you can type) as separate processes, reads what they write in `~/field/`, and shows it.
+
+| Command | What it does |
+|---|---|
+| `sudo systemctl restart fbs-dashboard` | Restart it (after a `git pull`) |
+| `journalctl -u fbs-dashboard -f` | Its log |
+| `sudo sh setup/dashboard_service.sh` | Install the service (once, and again after the files moved into folders) |
+| `sudo python3 dashboard/server.py` | Run it by hand instead (stop the service first) |
+
+## Pages
+
+| Page | What it is for |
+|---|---|
+| Overview | Cells heard per technology, the modems, the decode service, the DF and the mini PC at a glance |
+| Cells | ONE table of every 2G / 3G / 4G / 5G cell the modems or the SDR hear; Decode and DF buttons per cell |
+| Modems | The three modem slots, their roles (2G / 3G / 4G / 5G), start / stop, the modem box (Pi) link |
+| Targets | The target list: cells to watch for, with auto-decode / auto-DF |
+| Decode | The decode service: one blade decoding many cells in turn, its watch list and visit history |
+| DF | Direction finding with one blade (two antennas): live bearing, confidence, clone flag |
+| Array (3 blades) | The 4-antenna array: blade roles, check, calibration steps, bearings (off until 3 blades are plugged in) |
+| Tools / scans | Every scan and check tool with its options |
+| Wi-Fi | Access points and the single-channel watch, with DF on a device |
+| System | htop-style: CPU per core, temperatures, memory, processes, each tool's CPU |
+| Files / logs | pcaps, recordings, IQ, logs, CSVs: download or delete |
+| Settings | A job for each BladeRF (by serial), region, decode defaults, learned gains, modem box address, automatic actions, look |
+
+The old single-file page is still at `/classic`.
+
+## The code
+
+| File / folder | What it holds |
+|---|---|
+| `server.py` | The web server: serves `web/`, answers `/api/v2/...`, starts the supervisor |
+| `supervisor.py` | Starts and stops the tools (one log each in `~/field/dashboard_logs/`); stops tools an earlier dashboard left behind |
+| `tools.py` | The list of tools the dashboard can start and how each command line is built |
+| `api/` | The page's data and buttons, one file per section (cells, modems, decode, targets, array, system, files ...); `api/routes.py` is the entry |
+| `logs/` | Reads the tools' own output back into tables (per technology), timings and results |
+| `status.py`, `stats.py`, `recording.py`, `state.py` | Classic page state, mini PC numbers, field recordings, shared settings |
+| `decode_service.py` | The decode service (one blade, many cells) - started from the Decode page |
+| `sysmon.py` | The numbers for the System page, read from Linux |
+| `terminal.py` | A read-only live screen in a terminal (modem pick + SDR decode + DF) |
+| `classic_page.py` | The old page (`/classic`) |
+| `web/` | The page: `index.html`, `app.css`, `js/` (core, table, shell, shared) and `js/pages/` (one file per page). Plain JavaScript, no libraries |
+
+### Without the web page: three terminals (modem → SDR → DF, three terminals)
+
+The modem finds every cell fast, picks the strongest decodable one, and hands it to the SDR; the SDR decodes it
+and direction-finds it; a dashboard shows the lot on one screen. Each runs in its own terminal, from `~/fbs-upload`:
+
+| Terminal | Command | Does |
+|---|---|---|
+| 1 — discover + pick | `sudo python3 modems/calyx_scan.py --loop --pick` | scans all bands over and over, writes the strongest cell to `~/field/df_target.json` |
+| 2 — decode + DF | `sudo python3 df/blade.py --watch-target ~/field/df_target.json --spacing 0.18 --average 5` | follows that pick, re-targeting automatically when it changes |
+| 3 — dashboard | `python3 dashboard/terminal.py` | one live screen: target, SDR-decode match, bearing + confidence, clone flag, cells heard |
+
+`--pick 6175:181` forces one cell instead of the strongest; `--lock` holds the first pick for the whole run;
+`--relock-margin 6` sets how many dB stronger another cell must be before it switches (default 6); `--pick-floor
+-110` ignores cells too weak for the SDR to decode. The dashboard takes `--dir` (default `~/field`),
+`--interval` (default 0.5 s) and `--rows`.

@@ -3,9 +3,9 @@ import math
 import os
 import time
 
-import common as C
-import df_target
-import lte_decode as L
+import core.common as C
+import df.handover as df_target
+import lte.decode as L
 from df.bearing import _dial
 from df.cal import _apply_cal
 from df.consts import CLONE_MIN_COH, CLONE_MIN_FRAC, CRS_MIN_COH, C_LIGHT, LTE_FS, STOP, SWITCH
@@ -17,8 +17,8 @@ def run_cell_gated(args):
     """PCI-gated LTE DF: a bearing to ONE cell tower (by PCI) on a given EARFCN, separating towers that share the
     frequency - and flagging two towers that share the PCI (a possible clone / fake base station)."""
     _enable_fastsync()                               # vectorised PSS/SSS: ~3 s/bearing -> under 1 s on the mini PC
-    import lte_sync as S
-    from lte_pci_search import resample_to_lte
+    import lte.sync as S
+    from lte.pci_search import resample_to_lte
     freq_mhz = L.earfcn_to_mhz(args.earfcn)
     if not freq_mhz:
         C.warn("could not turn EARFCN %d into a frequency" % args.earfcn)
@@ -70,7 +70,7 @@ def run_cell_gated(args):
     iq_writer = iq_last = None
     if getattr(args, "save_iq", "none") != "none":
         try:
-            from lte_track import IQWriter
+            from lte.track import IQWriter
             iq_writer = IQWriter(args.iq_dir, args.iq_max_gb, prefix="df_")
             iq_last = [0.0]
             C.info("  saving target IQ to %s (%s)" % (args.iq_dir,
@@ -107,7 +107,7 @@ def run_cell_gated(args):
     # frame timing every reading, and the slot alignment is a fixed offset from it (the capture start shifts both
     # together), so after one full sweep we anchor to the PSS peak and then search only a small window - cutting
     # the bearing from seconds to a fraction of a second. A full sweep re-anchors periodically and on a lost lock.
-    import lte_cancel as _K
+    import lte.cancel as _K
     _slot_len = _K.grid(S.FS)[3]
     crs_anchor = [None]                               # (winning align - pss_phase % slot_len), constant per cell
     crs_count = [0]

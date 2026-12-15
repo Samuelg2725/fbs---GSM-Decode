@@ -5,8 +5,8 @@ import time
 
 import numpy as np
 
-import common as C
-import lte_decode as L
+import core.common as C
+import lte.decode as L
 from df.bearing import _dial, bearing
 from df.cal import _apply_cal
 from df.consts import C_LIGHT, RATE

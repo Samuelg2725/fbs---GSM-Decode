@@ -1,0 +1,68 @@
+# modems/ - the cellular modems
+
+Two Teltonika CALYX (ALA440) modems do 2G / 3G / 4G, the Quectel RG255C does 5G (and 4G). They find cells fast,
+like a phone, without a SIM. On the rig they are plugged into the Pi (modem box) and run by `pi/agent.py`; the
+dashboard's **Modems** page sets their roles and starts / stops them. These commands are for running them by hand.
+
+| File | What it does |
+|---|---|
+| `calyx_scan.py` | Cell scan with a CALYX (`AT^NETSCAN`); `--pick` hands the strongest cell to the DF |
+| `quectel_scan.py` | 5G (and 4G) cell scan with the Quectel (`AT+QSCAN`) |
+| `lock.py` | Lock a CALYX onto exact cells / carriers and read the Cell ID it camps on |
+| `timing.py` | How long a full modem scan takes per technology and band, and what it finds |
+| `probe.py` | Find a modem's serial port and send it any AT command |
+| `doctor.py` | Finds out why modems drop or hang (power, USB, ModemManager, ports) - run it on the Pi |
+
+## Commands
+
+| I want to… | Command |
+|---|---|
+| Find out why the modems drop (Pi) | `sudo python3 modems/doctor.py` (add `--fix` to apply the safe fixes) |
+| 5G cells, sweep after sweep | `sudo python3 modems/quectel_scan.py --loop` (`--rat both` adds 4G) |
+| 4G cells with a CALYX | `sudo python3 modems/calyx_scan.py` (`--band 20 3`, `--rat all` adds 2G) |
+| Keep scanning and hand the strongest cell to the DF | `sudo python3 modems/calyx_scan.py --loop --pick` |
+| Lock onto exact cells | `sudo python3 modems/lock.py --cells 6300:21 76:229` |
+| Time a full scan of 2G and 4G | `sudo python3 modems/timing.py` |
+| Send one AT command | `python3 modems/probe.py --cmd 'AT^CELLINFO=1'` |
+
+ModemManager (Ubuntu's mobile-data service) talks to the modems and steals their replies. `setup/modem_ignore.sh`
+tells it to leave them alone (`setup/pi.sh` runs it on the Pi).
+
+### Reference scan with the Teltonika CALYX modem (ALA440)
+
+The CALYX's modem decodes cells like a phone does. `modems/calyx_scan.py` makes it scan (`AT^NETSCAN`, no SIM needed)
+and lists every cell it decoded: EARFCN, PCI, operator, TAC and Cell ID. Each cell is marked with whether the
+SDR (`lte/decode.py` / `lte/track.py`, via `~/field/lte_cells.csv`) has decoded it with the same Cell ID.
+At the end it prints the `lte/decode.py --cells ...` command for the cells the SDR has not decoded yet.
+
+    sudo modprobe option && echo 1d12 0101 | sudo tee /sys/bus/usb-serial/drivers/option1/new_id   # once per boot
+    sudo python3 modems/calyx_scan.py                 # LTE, all bands
+    sudo python3 modems/calyx_scan.py --band 20 3     # only bands 20 and 3 (faster)
+    sudo python3 modems/calyx_scan.py --rat all       # LTE + GSM
+    sudo python3 modems/calyx_scan.py --sdr           # then the SDR decodes the same cells, and the two are compared
+    sudo python3 modems/calyx_scan.py --loop --pick   # loop, and hand the strongest cell to df/blade.py --watch-target
+
+`sudo python3 modems/lock.py --cells 6300:21 76:229` locks the modem to each exact cell (or `--earfcn` to a carrier)
+and reads the Cell ID it camps on, to check the SDR's result (the modem is restarted at the end to undo the lock).
+
+`modems/probe.py --cmd 'AT...'` sends any single AT command. Other useful ALA440 commands:
+`AT^CELLINFO=1` (serving cell), `AT^CELLINFO=2` (neighbour cells with PCI and RSRP),
+`AT^CELLLOCK=1,3,1,<earfcn>,<pci>` (lock onto one cell; set it in flight mode `AT+CFUN=0`, then `AT+CFUN=1`;
+`AT^CELLLOCK=0` unlocks, which needs a modem restart to take effect).
+
+#### Repeated passes (`--loop`): known cells get a quick check
+
+Pass 1 decodes every cell fully (MIB, then SIB1 for the Cell ID). From pass 2 a cell already identified only gets
+its MIB checked (still there, same PCI, same frequency offset) and is printed as `still on air` with its Cell ID.
+SIB1 is decoded again every 10 minutes (`--full-every MINUTES`), and at once if the MIB check fails or the
+frequency offset has jumped (a different transmitter on the same PCI). The time goes to the cells not yet decoded.
+`--always-decode` keeps the old behaviour (full decode every pass, to measure how reliably each cell decodes).
+
+#### Full modem scan of 2G and 4G with timings: `modems/timing.py`
+
+    sudo python3 modems/timing.py               # 2G, 4G band by band, then everything at once; no 3G scan
+
+Each technology is scanned in full (all its bands in one command, which finds the most) and the whole set is
+repeated, because each modem scan is a snapshot and weak cells come and go. Every cell found in any round is kept,
+with how many rounds saw it and when it was first found; each scan is timed. `--per-band` adds the quick 4G
+band-by-band scans. Results: ~/field/modem_timing.csv.

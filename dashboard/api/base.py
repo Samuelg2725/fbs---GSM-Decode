@@ -1,0 +1,96 @@
+"""Shared by the API sections: the field folder, JSON files, the settings file."""
+import json
+import os
+import re
+import threading
+import time
+
+import core.common as C
+import dashboard.state as S
+
+
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+_LOCK = threading.Lock()
+
+DEFAULTS = {
+    "modems": {"calyx1": {"role": "2g", "usb": ""}, "calyx2": {"role": "4g", "usb": ""},
+               "quectel": {"role": "5g", "uk": True}},
+    "blades": {},                       # serial -> "decode" | "df" | "spare"
+    "decode": {"dual": False, "gain": 30, "full_every_s": 10, "lost_after": 3, "gsm_full_secs": 2.3},
+    "df": {"use_learned_gain": True},
+    "auto": {"enabled": True},
+    "region": {"uk": True},
+    "array": {"tech": "lte", "chan": None, "id": None, "mhz": 1842.5, "spacing": 0.05, "geometry": "square",
+              "method": "music", "average": 3, "gain": 30, "clock": "chain"},   # 4-antenna array (3 blades)
+    "pi": {"enabled": False, "host": "fbs-pi.local", "port": 8010},   # modems on a Pi (pi/agent.py)             # False: scan every band, channels from what the modems hear
+}
+
+
+
+def field():
+    return S.FIELD_DIR or C.field_dir()
+
+
+
+def fpath(name):
+    return os.path.join(field(), name)
+
+
+
+def _read_json(path, default):
+    try:
+        with open(path) as fh:
+            v = json.load(fh)
+        return v if isinstance(v, type(default)) else default
+    except (OSError, ValueError):
+        return default
+
+
+
+def _write_json(path, obj):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(obj, fh, indent=1, default=str)
+    os.replace(tmp, path)
+
+
+
+def _merge(base, extra):
+    out = json.loads(json.dumps(base))
+    for k, v in (extra or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+
+# ------------------------------------------------------------------------------------------------- settings
+def settings():
+    return _merge(DEFAULTS, _read_json(fpath("dash_settings.json"), {}))
+
+
+
+def save_settings(patch):
+    with _LOCK:
+        s = _merge(settings(), patch)
+        _write_json(fpath("dash_settings.json"), s)
+    return s
+
+
+
+_CELL_CACHE = {"t": 0.0, "rows": []}
+
+TSEEN = {}                                               # target id -> when a cell matching it was last heard
+
+AUTO = {"df_key": None, "log": []}
+
+
+
+def _auto_note(text):
+    AUTO["log"].append({"t": time.strftime("%H:%M:%S"), "text": text})
+    del AUTO["log"][:-50]

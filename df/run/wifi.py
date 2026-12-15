@@ -3,16 +3,16 @@ import time
 
 import numpy as np
 
-import common as C
-import lte_decode as L
+import core.common as C
+import lte.decode as L
 from df.cal import _apply_cal
 from df.consts import C_LIGHT, WIFI_RATE
 from df.gate.wifi import WifiDF, _EnergyGate, _annotate, _stream_block, wifi_iq_slice, wifi_target_bursts
 
 
 def _wifi_setup(args):
-    import wifi_decode as WD
-    import wifi_phy as W
+    import wifi.decode as WD
+    import wifi.phy as W
     band = args.band
     freq = WD.ch_freq(band, args.channel)
     lam = C_LIGHT / (freq * 1e6)
@@ -41,7 +41,7 @@ def run_wifi_gated(args):
         if rc is not None:
             return rc
         C.warn("falling back to capture mode (record %.2f s, decode, repeat)" % args.secs)
-    import wifi_decode as WD
+    import wifi.decode as WD
     band, freq, lam, rate = _wifi_setup(args)
     target = args.mac.lower()
     C.info("MAC-gated DF: bearing to %s on %s GHz channel %d (%d MHz), ignoring other devices. Ctrl-C to stop."
@@ -102,7 +102,7 @@ def run_wifi_stream(args, stream=None, max_s=None):
     decoded"). Every second a 'stream:' line says how far behind the radio we are, how much of the air time was
     analysed, gaps, decode time per block and the burst on-air -> bearing delay. Returns None if the stream cannot
     start (the caller falls back to capture mode). stream/max_s: a ready stream and a time limit, for the self-test."""
-    import iq_stream as Q
+    import sdr.iq_stream as Q
     from collections import deque
     band, freq, lam, rate = _wifi_setup(args)
     target = args.mac.lower()

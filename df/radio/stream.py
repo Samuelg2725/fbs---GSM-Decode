@@ -11,7 +11,7 @@ class RxThread(object):
     on every block: a gap (USB overrun) is zero-filled, so the timeline - and the calibration - stay valid."""
 
     def __init__(self, blade, rate, buffer_s):
-        from iq_stream import RingBuffer
+        from sdr.iq_stream import RingBuffer
         self.b, self.rate = blade, float(rate)
         self.ring = RingBuffer(int(rate * buffer_s))
         self.block = max(4096, int(rate * 0.004) // 1024 * 1024)

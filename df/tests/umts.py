@@ -3,7 +3,7 @@ import math
 
 import numpy as np
 
-import common as C
+import core.common as C
 from df.consts import C_LIGHT
 from df.gate.umts import _umts_bursts
 
@@ -11,8 +11,8 @@ from df.gate.umts import _umts_bursts
 def umts_gated_selftest():
     """Two 3G cells on one UARFCN from two directions (and a clone of the target from a third): the PSC gate must
     give each its own bearing."""
-    import umts_phy as U
-    import umts_decode as UD
+    import umts.phy as U
+    import umts.decode as UD
     C.heading("3G PSC-gated DF self-test")
     rng = np.random.default_rng(11)
     f = U.uarfcn_mhz(10612) * 1e6

@@ -13,7 +13,7 @@ from df.run.wifi import run_wifi_stream
 def gated_selftest():
     """Two devices on one channel at different angles. The gate must lock to the target and ignore the decoy -
     on 5 GHz (OFDM only) and on 2.4 GHz with the target's beacon in 802.11b (1 Mbps) and a decoy in 802.11g."""
-    import wifi_phy as W
+    import wifi.phy as W
     from scipy.signal import resample_poly
     rng = np.random.default_rng(5)
     target = "66:77:88:99:aa:bb"
@@ -79,8 +79,8 @@ def stream_selftest(seconds=6.0):
     come out once (no duplicates from the block overlap), with the right bearing and ~102.4 ms apart."""
     import tempfile
     import types
-    import iq_stream as Q
-    import wifi_phy as W
+    import sdr.iq_stream as Q
+    import wifi.phy as W
     from scipy.signal import resample_poly
     rng = np.random.default_rng(11)
     rate, band, ch = W.DSSS_RATE, "2.4", 6

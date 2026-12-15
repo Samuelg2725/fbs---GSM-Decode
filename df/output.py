@@ -5,7 +5,7 @@ import time
 
 import numpy as np
 
-import common as C
+import core.common as C
 from df.consts import GSM_FS
 from df.gate.wifi import WifiDF
 
@@ -44,7 +44,7 @@ def _write_cell_bursts(fh, args, pci, freq_mhz, inst_list, t_first, spacing, lam
     A second instance (same PCI, other timing = possible clone) is labelled sync#2."""
     if fh is None or t_first is None:
         return
-    import lte_sync as S
+    import lte.sync as S
     now = time.time()
     rows = []
     half = S.FS * 0.005                            # PSS comes twice a 10 ms frame (subframes 0 and 5)

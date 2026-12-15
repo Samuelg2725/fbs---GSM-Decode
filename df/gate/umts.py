@@ -11,7 +11,7 @@ def _umts_instances(y1, y2, psc, psch_thr=8.0):
     -> list of (sample of a frame start, score). Every slot-timing peak of the P-SCH (both antennas) is tried
     against the target's own pilot (CPICH) at all 15 frame positions; another cell on the channel never matches.
     Two instances = two transmitters with the same PSC (a clone)."""
-    import umts_phy as U
+    import umts.phy as U
     code = U.primary_code(psc)
     nsl = U.SLOT * U.OS
     peaks = []
@@ -48,7 +48,7 @@ def _umts_bursts(x1, x2, psc, rate, spacing, lam, cal_phase):
     powers, instance). The bearing of a frame uses its whole pilot (CPICH): 150 symbols of 256 chips, despread
     with the cell's own scrambling code on both antennas - other cells on the channel and the radio's DC are
     spread away (24 dB)."""
-    import umts_phy as U
+    import umts.phy as U
     x1 = x1 - np.mean(x1)
     x2 = x2 - np.mean(x2)
     y1 = U.to_baseband(x1, rate, 0.0)

@@ -5,8 +5,8 @@ import time
 
 import numpy as np
 
-import common as C
-import lte_decode as L
+import core.common as C
+import lte.decode as L
 from df.bearing import _dial
 from df.cal import _apply_cal
 from df.channels import nr_arfcn_to_mhz
@@ -134,7 +134,7 @@ def run_nr_stream(args, stream=None, max_s=None):
     period that hold its blocks are read and checked (PSS, then SSS must say this PCI), so every burst set gets
     a bearing, not 1 in 10. Searches again after 10 empty periods, when it falls behind the buffer, and every
     --reacquire s. Returns None if the stream cannot start (the caller falls back to record-decode-repeat)."""
-    import iq_stream as Q
+    import sdr.iq_stream as Q
     from collections import deque
     freq_mhz = nr_arfcn_to_mhz(args.nr_arfcn)
     freq_hz = freq_mhz * 1e6

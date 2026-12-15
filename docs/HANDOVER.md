@@ -1,7 +1,7 @@
 # FBS rig - handover notes (December 2026)
 
-Everything another assistant needs to carry on with this project. Read this first, then `README.md` (every
-tool and command) and `NOTES.md` (test findings). The 3-blade plan is in `docs/system_spec_3blade.md`.
+Everything another assistant needs to carry on with this project. Read this first, then `README.md` (the folder map;
+each folder has its own README with its commands) and `docs/NOTES.md` (test findings). The 3-blade plan is in `docs/system_spec_3blade.md`.
 
 ---
 
@@ -20,7 +20,7 @@ It runs **offline in the field**: no internet, no CDN. Everything (web page, lib
 | Mini PC `revector-pc` | Ryzen 5 7430U, Ubuntu 26.04, Python 3.14, user `revector` | runs the dashboard and all SDR work |
 | BladeRF 2.0 micro x1 (in use) | SDR, 2 RX channels on one tuner (phase-coherent) | mini PC USB |
 | BladeRF 2.0 micro x2 (**just arrived, not set up yet**) | for the 3-blade plan (see section 9) | - |
-| Raspberry Pi 5 `fbs-pi` | "modem box", user `revector`, runs `pi_agent.py` as service `fbs-pi-agent` | network-linked to the mini PC |
+| Raspberry Pi 5 `fbs-pi` | "modem box", user `revector`, runs `pi/agent.py` as service `fbs-pi-agent` | network-linked to the mini PC |
 | 2x Calyx / Teltonika ALA440 | 2G/3G/4G modems, `AT^NETSCAN` cell scans, no SIM needed. USB ID 1d12:0101 (shows as 2ecc:3001 "WUKONG" while booting). **Both report the same serial**, so they are told apart by USB socket path (e.g. 3-1, 3-2) | Pi USB |
 | Quectel RG255C | 5G (and 4G) modem, USB ID 2c7c:0316 | Pi USB |
 
@@ -49,41 +49,46 @@ cd ~/fbs-upload && git pull
 The Pi has no git. The mini PC copies the code over and restarts the agent (asks for the Pi password):
 
 ```bash
-sh update_pi.sh
+sh setup/update_pi.sh revector@10.1.0.52
 ```
 
-Start the dashboard (Ctrl-C stops it and every tool it started):
+The dashboard runs as the service `fbs-dashboard` (set up by `sudo sh setup/dashboard_service.sh`). After a pull:
 
 ```bash
-sudo python3 webdash.py
+sudo systemctl restart fbs-dashboard
 ```
 
-If it says "Address already in use", an old copy is still running:
+Run it by hand instead (stop the service first; Ctrl-C stops it and every tool it started):
 
 ```bash
-sudo fuser -k 8000/tcp
+sudo python3 dashboard/server.py
 ```
+
+Tools are run by path from the repo folder, e.g. `python3 lte/decode.py`, `sudo python3 df/blade.py`,
+`sudo python3 modems/doctor.py`. All DF self-tests: `python3 -m df.tests`.
 
 After a front-end change the browser needs a hard refresh: **Cmd + Shift + R**.
 
 Self-tests that need no radio:
 
 ```bash
-sudo python3 umts_decode.py --selftest
+sudo python3 umts/decode.py --selftest
 ```
 
 ```bash
-sudo python3 df_blade.py --selftest
+sudo python3 df/blade.py --selftest
 ```
 
 ---
 
-## 3. The dashboard (`webdash.py` + `webapi.py` + `web/`)
+## 3. The dashboard (`dashboard/`)
 
-`webdash.py` = server, tool registry (`TOOLS`), results tables (`RESULTS`), DF state, Supervisor (starts/stops
-tools as process groups, logs to `~/field/logs`). `webapi.py` = the new page's API (`/api/v2/...`): modems,
-cells, decode list, targets, settings, Pi link. `web/app.js`, `web/app.css`, `web/index.html` = the page
-(plain JS, no framework, no CDN).
+`dashboard/server.py` = the web server (start here). `dashboard/tools.py` = tool registry (`TOOLS`),
+`dashboard/supervisor.py` = starts/stops tools as process groups (logs to `~/field/logs`), `dashboard/logs/` =
+reads each tool's log into results tables, `dashboard/state.py` = shared HERE / FIELD_DIR.
+`dashboard/api/` = the page's API (`/api/v2/...`), one file per area: modems, pi, cells, decode, targets, auto,
+array, settings (base), routes. `dashboard/web/` = the page: `index.html`, `app.css`, `js/core.js` ... `js/pages/*.js`
+(plain JS, no framework, no CDN). See `dashboard/README.md` for the full file table.
 
 Pages:
 
@@ -112,13 +117,13 @@ that differs raises an alert. A cell nobody hears yet is saved as a target and a
 
 ---
 
-## 4. Modem box (Pi) - `pi_agent.py`, `update_pi.sh`, `setup_pi.sh`
+## 4. Modem box (Pi) - `pi/agent.py`, `setup/update_pi.sh`, `setup/pi.sh`
 
 The Pi runs the three modem scans and serves `/agent/status`, `/agent/modem`, `/agent/modems` on port 8010.
-The mini PC syncs from it every couple of seconds (`webapi.py` "pi" settings) and forwards modem actions.
-The Pi uses the same `webapi.py` code, so **both must be updated** after a change (`update_pi.sh`).
+The mini PC syncs from it every couple of seconds (`dashboard/api/pi.py`) and forwards modem actions.
+The Pi uses the same `dashboard/api/` code, so **both must be updated** after a change (`setup/update_pi.sh`).
 
-- `modem_scan.py` - Calyx `AT^NETSCAN` scans. `--rat gsm|umts|lte|all`, and several at once
+- `modems/calyx_scan.py` - Calyx `AT^NETSCAN` scans. `--rat gsm|umts|lte|all`, and several at once
   (`--rat gsm umts`). `--usb 3-1` binds to one socket. `--pick` hands the strongest 4G cell to DF auto mode.
   A port lock (`/tmp/fbs_modem_<usb>.lock`) stops two scans sharing a modem.
   **Fixed this session:** a port that hung up mid-scan (modem reset / USB drop) used to spin at 100% CPU with
@@ -126,17 +131,17 @@ The Pi uses the same `webapi.py` code, so **both must be updated** after a chang
   back", waits up to 60 s, else exits and the watchdog restarts it after 20 s.
   **Hung scans:** a scan with no answer after `--timeout` (now 180 s, was 600 s) counts as a hang: the modem's
   radio is restarted (AT+CFUN=0 / 1) and the loop carries on; 3 hangs in a row -> exit, the watchdog restarts it.
-- `quectel_scan.py` - Quectel 5G/4G scans (`--rat nr|lte|both`, `--uk`).
+- `modems/quectel_scan.py` - Quectel 5G/4G scans (`--rat nr|lte|both`, `--uk`).
 - Results: `~/field/modem_cells.csv` (`utc,rat,freq,pci_or_bsic,plmn,tac_or_lac,cell_id,enb,sector,level_dbm,rsrq,barred`),
   `~/field/modem5g_cells.csv`.
-- **Auto-link:** the dashboard finds the Pi by itself (`webapi._pi_find`): the Settings address, then
+- **Auto-link:** the dashboard finds the Pi by itself (`dashboard/api/pi.py` `_pi_find`): the Settings address, then
   `fbs-pi.local` (mDNS), `fbs-pi`, `10.1.0.52`, then `avahi-resolve`; a candidate must answer `/agent/status` as a
   pi_agent. Not linked -> it looks every 15 s and links on its own (unless the link was switched off by hand:
   `manual_off`). After two failed syncs it looks for the address again (replug / new DHCP address). On the
   user's network the Pi was at 192.168.2.10 (DHCP), not 10.1.0.52.
-- **Never run `setup_pi.sh` on the mini PC** (it renames the machine, installs the Pi agent and overwrites the
-  time server). It now refuses unless `/proc/device-tree/model` says Raspberry Pi. Mini PC = `setup_timeserver.sh`.
-- Watchdog (`webapi.watchdog_tick`): a wanted modem job that died restarts after 20 s, max 6 times in 30 min.
+- **Never run `setup/pi.sh` on the mini PC** (it renames the machine, installs the Pi agent and overwrites the
+  time server). It now refuses unless `/proc/device-tree/model` says Raspberry Pi. Mini PC = `setup/timeserver.sh`.
+- Watchdog (`dashboard/api/auto.py` `watchdog_tick`): a wanted modem job that died restarts after 20 s, max 6 times in 30 min.
 
 ---
 
@@ -144,17 +149,17 @@ The Pi uses the same `webapi.py` code, so **both must be updated** after a chang
 
 | Tech | Tool | Gives | CSV |
 |---|---|---|---|
-| 2G GSM | `gsm_arfcn_fast.py` (`--band 900/1800/all`, `--arfcn`) | BSIC, operator, LAC, Cell ID | `gsm_cells.csv` |
-| 3G UMTS | `umts_decode.py` (`--bands I VIII`, `--uarfcn`, `--loop`) | PSC, operator, LAC, RAC, Cell ID (RNC + C-ID), Ec/Io | `umts_cells.csv` |
-| 4G LTE | `lte_decode.py` (`--uk`, `--earfcn`, `--dual`) | PCI, operator, Cell ID, eNB/sector, TAC, bandwidth | `lte_cells.csv` |
-| 5G NR | `nr_decode.py` (`--bands n78 ...`) | PCI, beams, MIB, SIB1 (NCI, TAC) for standalone cells | `nr_cells.csv` |
-| Wi-Fi | `wifi_decode.py`, `wifi_watch.py` | APs / devices, MACs | `wifi_aps.csv` |
+| 2G GSM | `gsm/scan.py` (`--band 900/1800/all`, `--arfcn`) | BSIC, operator, LAC, Cell ID | `gsm_cells.csv` |
+| 3G UMTS | `umts/decode.py` (`--bands I VIII`, `--uarfcn`, `--loop`) | PSC, operator, LAC, RAC, Cell ID (RNC + C-ID), Ec/Io | `umts_cells.csv` |
+| 4G LTE | `lte/decode.py` (`--uk`, `--earfcn`, `--dual`) | PCI, operator, Cell ID, eNB/sector, TAC, bandwidth | `lte_cells.csv` |
+| 5G NR | `nr/decode.py` (`--bands n78 ...`) | PCI, beams, MIB, SIB1 (NCI, TAC) for standalone cells | `nr_cells.csv` |
+| Wi-Fi | `wifi/decode.py`, `wifi/watch.py` | APs / devices, MACs | `wifi_aps.csv` |
 
-LTE decoding uses a patched srsRAN (`pdsch_ue`, SIB1 soft combining, `sib1_regen`) built by `setup_ubuntu.sh`;
-5G uses a srsRAN-based `nr_decode` helper. Track tools (`lte_track.py`, `nr_track.py`, GSM track) stay on chosen
+LTE decoding uses a patched srsRAN (`pdsch_ue`, SIB1 soft combining, `sib1_regen`) built by `setup/ubuntu.sh`;
+5G uses a srsRAN-based `nr_decode` helper. Track tools (`lte/track.py`, `nr/track.py`, GSM track) stay on chosen
 channels: quick "still there" check each cycle, full decode every N cycles.
 
-### 3G (added this session) - `umts_phy.py`, `umts_rrc.py`, `umts_decode.py`, `third_party/pycrate`
+### 3G (added this session) - `umts/phy.py`, `umts/rrc.py`, `umts/decode.py`, `third_party/pycrate`
 
 - Records each band at 30.72 Msps, finds 5 MHz carriers, P-SCH search (robust z-score), brute-force primary
   scrambling code search on the CPICH (PSC 0-511), CFO + timing tracking, BCH (P-CCPCH, conv K=9 Viterbi +
@@ -166,7 +171,7 @@ channels: quick "still there" check each cycle, full decode every N cycles.
 
 ---
 
-## 6. Direction finding - `df_blade.py`
+## 6. Direction finding - `df/blade.py`
 
 Two antennas on RX1/RX2 of one blade (same tuner = phase-coherent). Bearing = asin(dphi * lambda /
 (2 pi * spacing)); antenna spacing must be under half a wavelength (dashboard warns). Calibration ("zero"):
@@ -175,25 +180,25 @@ point the array at the target, press Zero; stored per frequency in `~/field/df_c
 
 Gated modes (only the chosen cell's own signal feeds the bearing, so a clone or neighbour on the same channel
 does not pull it): LTE EARFCN+PCI, GSM ARFCN+BSIC (`--stream`), 5G NR-ARFCN+PCI (`--stream`), Wi-Fi MAC, and
-**3G UARFCN+PSC** (`df_blade.py --uarfcn 10737 --psc 123 --spacing 0.1`, CPICH-gated, added this session; self-
+**3G UARFCN+PSC** (`df/blade.py --uarfcn 10737 --psc 123 --spacing 0.1`, CPICH-gated, added this session; self-
 test: 24.6 deg for an expected 25). Per-burst readings: `~/field/df_bursts.csv`; readings: `~/field/df.csv`.
 
 ---
 
-## 7. Decode service and targets - `decode_service.py`, `gain_learn.py`
+## 7. Decode service and targets - `dashboard/decode_service.py`, `core/gain_learn.py`
 
 The decode service hops the blade round every cell on the Decode list (`~/field/decode_watch.json`): first
 visit = full decode; later visits = quick check (0.2-0.5 s); full decode again every N seconds or when a cell
 goes missing; a changed identity raises an alert. Units for LTE, NR, GSM and **UMTS** (added). Status:
-`~/field/decode_status.json`, log `decode_log.csv`. `gain_learn.py` learns a starting gain per cell from
-modem power. Targets (`~/field/targets.json`) with auto-decode / auto-DF are acted on by `webapi.auto_tick`.
+`~/field/decode_status.json`, log `decode_log.csv`. `core/gain_learn.py` learns a starting gain per cell from
+modem power. Targets (`~/field/targets.json`) with auto-decode / auto-DF are acted on by `dashboard/api/auto.py` `auto_tick`.
 
 ---
 
 ## 8. Everything changed in the last sessions (newest last)
 
 1. Second Calyx on the dashboard: USB slot binding so two Calyx with the same serial each keep their own
-   socket (`webapi.slot_device`); clearer "no free Calyx" message.
+   socket (`dashboard/api/modems.py` `slot_device`); clearer "no free Calyx" message.
 2. All three modems on the Pi (power fix above).
 3. **SDR 3G decode** (section 5) + dashboard tool "UMTS 3G", results table, 3G rows in Cells with DF/Decode.
 4. **3G DF** per PSC (section 6), 3G in the DF form and Targets.
@@ -208,7 +213,7 @@ modem power. Targets (`~/field/targets.json`) with auto-decode / auto-DF are act
     old status file). 3G filter button (3G rows were hidden before), 3G in header counts and Overview.
 12. Decode timings: every visit now logs air recorded (s), sample rate (Msps), samples, recordings, time getting
     the samples and processing time (`decode_log.csv` columns air_s, msps, samples, captures, radio_s, proc_s;
-    counted by wrapping the radio's `.raw()` in `decode_service.py`). Decode page: "Every visit" table shows them;
+    counted by wrapping the radio's `.raw()` in `dashboard/decode_service.py`). Decode page: "Every visit" table shows them;
     each channel in "Channels the blade hops" has a **History** button (every visit + averages for full decodes
     and quick checks). Full decode is every N **seconds** (setting "Full decode every (s)", default 10), not every
     N visits; sooner if a cell goes missing.
@@ -235,7 +240,7 @@ modem power. Targets (`~/field/targets.json`) with auto-decode / auto-DF are act
   (also gives time and position). Validate this on the bench before anything else.
 - **USB bandwidth**: each blade wants its own USB3 controller; three blades on the mini PC's controller(s) may
   drop samples. Check with `lsusb -t`.
-- Software today: blade roles are already set by serial in Settings (decode / df / spare); `df_blade.py` is
+- Software today: blade roles are already set by serial in Settings (decode / df / spare); `df/blade.py` is
   2-antenna only. Four-antenna DF (combining two blades) is new work.
 - Suggested order: (1) plug in, flash/update firmware, confirm each blade works alone (`bladeRF-cli -p`,
   `bladeRF-cli -e info`); (2) give roles: one decode, one DF, so scans/decode and DF run at the same time with
@@ -258,7 +263,7 @@ fingerprint to DF); **blades B + C = one 4-element coherent DF array** (2 antenn
   ID - exactly the cases where today's 2-antenna phase comparison gets pulled.
 - For a single clean source a plain beamformer / ML fit is just as accurate; keep both and show both.
 - Feed MUSIC the **gated** signal (only the target cell's own known reference: LTE CRS/PSS/SSS for the PCI,
-  GSM SCH/FCCH for the BSIC, 3G CPICH for the PSC, 5G SSB for the PCI) - the same gating `df_blade.py` already
+  GSM SCH/FCCH for the BSIC, 3G CPICH for the PSC, 5G SSB for the PCI) - the same gating `df/blade.py` already
   does for 2 antennas. Snapshots = per-antenna channel estimates on the reference (per symbol / per subcarrier
   group / per burst), so co-channel neighbours with a different ID are already removed before MUSIC.
 - Reflections are **coherent** with the direct path and break plain MUSIC: use forward-backward averaging /
@@ -301,7 +306,7 @@ fingerprint to DF); **blades B + C = one 4-element coherent DF array** (2 antenn
 3. Calibration routine (per frequency, after every tune) and its store (extends `df_cal.json` to 4 channels).
 4. Array config (positions), manifold, MUSIC + beamformer, source count, smoothing; a synthetic self-test
    (simulated 4-channel signals: one source, source + reflection, source + clone) like the existing DF self-tests.
-5. Hook into `df_blade.py`'s gated paths (LTE / GSM / 3G / 5G / Wi-Fi), the decode->DF handover from blade A,
+5. Hook into `df/blade.py`'s gated paths (LTE / GSM / 3G / 5G / Wi-Fi), the decode->DF handover from blade A,
    and the DF page (360 deg compass, MUSIC spectrum plot, number of sources, both estimates).
 6. Field test against a known mast; then bearings + position -> location (map).
 
@@ -323,27 +328,27 @@ fingerprint to DF); **blades B + C = one 4-element coherent DF array** (2 antenn
 - Short, simple, practical answers. Plain language.
 - Commands to type on the rig: each in its own code block, ready to copy.
 - Test before saying it works; say plainly what was tested on real hardware vs simulated.
-- Commit to `claude/wifi-df-per-burst` and push; then give the update commands (git pull, update_pi.sh if the
-  Pi is affected, restart webdash, hard refresh).
+- Commit to `claude/wifi-df-per-burst` and push; then give the update commands (git pull, setup/update_pi.sh if the
+  Pi is affected, restart fbs-dashboard, hard refresh).
 
 
 ## Decode page: time explanations
 Every time column on the Decode page has a hover tooltip, and a "What the times mean" box (click to open) sits under the tables. Took = Record + Processing; Processing = Check/search + Decode; Record < Air because the radio streams non-stop; full decode every N seconds (default 10), not every N cycles.
 
-## Modem connectivity: modem_doctor.py
-`sudo python3 modem_doctor.py` on the Pi (from ~/fbs-upload after update_pi.sh) checks power (vcgencmd get_throttled, usb_max_current_enable), USB drops in the kernel log (-71, disconnect, over-current), each modem's USB position/speed/autosuspend, ModemManager/brltty, who holds each port, AT on free ports, the Modems page USB bindings, and the agent + modem logs, then prints a SUMMARY. `--fix` applies the safe fixes (USB current, ModemManager ignore rule, autosuspend off udev rule, brltty masked, Calyx driver). Also: a Calyx slot bound to a USB socket that is now empty falls back to a free Calyx (webapi.slot_device) instead of failing for ever.
+## Modem connectivity: modems/doctor.py
+`sudo python3 modems/doctor.py` on the Pi (from ~/fbs-upload after setup/update_pi.sh) checks power (vcgencmd get_throttled, usb_max_current_enable), USB drops in the kernel log (-71, disconnect, over-current), each modem's USB position/speed/autosuspend, ModemManager/brltty, who holds each port, AT on free ports, the Modems page USB bindings, and the agent + modem logs, then prints a SUMMARY. `--fix` applies the safe fixes (USB current, ModemManager ignore rule, autosuspend off udev rule, brltty masked, Calyx driver). Also: a Calyx slot bound to a USB socket that is now empty falls back to a free Calyx (dashboard/api/modems.py slot_device) instead of failing for ever.
 
-## Soak test: rig_watch.py (mini PC)
-`python3 rig_watch.py` (or under nohup; log at ~/field/rig_watch.log) polls the Pi agent (10.1.0.52, then fbs-pi.local), the dashboard /api/v2/live, the Pi clock offset and this PC's IPv4 addresses every 3 s and prints only changes: link lost/back with gap, modem stopped / restarted by itself (uptime went down) / gone from USB, jobs started/stopped, addresses added/gone. Ctrl-C prints a summary. Used for the no-internet-sharing test: Mac on manual 10.1.0.50/24, SSH and dashboard by 10.1.0.x addresses only (the 192.168.2.x DHCP addresses from the Mac's sharing disappear when the lease ends), Settings -> Modem box = 10.1.0.52.
+## Soak test: tools/rig_watch.py (mini PC)
+`python3 tools/rig_watch.py` (or under nohup; log at ~/field/rig_watch.log) polls the Pi agent (10.1.0.52, then fbs-pi.local), the dashboard /api/v2/live, the Pi clock offset and this PC's IPv4 addresses every 3 s and prints only changes: link lost/back with gap, modem stopped / restarted by itself (uptime went down) / gone from USB, jobs started/stopped, addresses added/gone. Ctrl-C prints a summary. Used for the no-internet-sharing test: Mac on manual 10.1.0.50/24, SSH and dashboard by 10.1.0.x addresses only (the 192.168.2.x DHCP addresses from the Mac's sharing disappear when the lease ends), Settings -> Modem box = 10.1.0.52.
 
-## Modem never stays off after a reset (modem_scan.py + watchdog)
+## Modem never stays off after a reset (modems/calyx_scan.py + watchdog)
 A Calyx that resets / drops off the USB used to make modem_scan exit after 60 s (Calyx boot can take longer), and the watchdog gave up after 6 restarts in 30 min, so the modem stayed "off (exit 1)". Now: `wait_for_modem()` waits as long as it takes (status line every 30 s), reloads the driver and soft re-plugs the modem's USB socket (`/sys/bus/usb/devices/<usb>/authorized` 0 -> 1, `usb_rebind`) every 2 min (5 min after 10 min); 3 hung scans in a row -> re-plug + wait instead of exit; `--loop` start-up waits too instead of "No modem AT port found"; the new port name is kept after a reconnect; the watchdog backs off to one try every 5 min instead of giving up. Field note: on both Pis the drops were on USB 3-1 - swap the Calyx / cable / socket to see whether it follows the modem.
 
 ## Dashboard as a service (mini PC)
-`sudo sh setup_dashboard_service.sh` installs fbs-dashboard.service (root, SUDO_USER=revector, LD_LIBRARY_PATH=/usr/local/lib, Restart=always, enabled at boot). After that do NOT run webdash.py by hand; after a pull: `sudo systemctl restart fbs-dashboard`; log `journalctl -u fbs-dashboard -f`.
+`sudo sh setup/dashboard_service.sh` installs fbs-dashboard.service (root, SUDO_USER=revector, LD_LIBRARY_PATH=/usr/local/lib, Restart=always, enabled at boot). After that do NOT run dashboard/server.py by hand; after a pull: `sudo systemctl restart fbs-dashboard`; log `journalctl -u fbs-dashboard -f`.
 
 ## Pi agent: modems stay off at boot
-pi_agent.py no longer starts the modems when it starts (Pi power-on / agent restart / update_pi.sh). The Pi still links to the mini PC by itself; start modems from the Modems page (switch or Start all). `--start` brings back the old behaviour. Mini PC: one link every time, http://revector-pc.local:8000 (avahi); dashboard is a service (setup_dashboard_service.sh, once).
+pi/agent.py no longer starts the modems when it starts (Pi power-on / agent restart / setup/update_pi.sh). The Pi still links to the mini PC by itself; start modems from the Modems page (switch or Start all). `--start` brings back the old behaviour. Mini PC: one link every time, http://revector-pc.local:8000 (avahi); dashboard is a service (setup/dashboard_service.sh, once).
 
 ## Faulty Calyx found (14 Dec) + auto slot moves
 Doctor runs proved one Calyx is faulty: "device descriptor read/64, error -71" followed that modem across sockets, cables and with the Quectel unplugged; the other Calyx works on the same cable/socket. Try flipping its USB-C plug / cleaning the socket, else replace it. Code: a slot with USB "auto" passes `--usb X --usb-auto`; if nothing answers at X for 60 s, the scan takes any other free Calyx (port lock prevents sharing).
@@ -364,27 +369,26 @@ Proposed: SDR A = decode + 38.4 MHz clock master + TX1 calibration source; SDR B
 - Clock: daisy chain A CLKOUT -> B CLKIN, B CLKOUT -> C CLKIN (clock_sel external on B and C, clock_out on A and B). Trigger: J51 pin 1 + pin 3 (GND) wired between all three.
 - Cal without switches = manual: unscrew the 4 cables at the ANTENNA end and plug them into the splitter outputs (so cal covers cables + blades), A TX1 -> splitter input with TX attenuation at max (AD9361 ~90 dB range; no external attenuator needed on the bench). Then move the cables back to the antennas WITHOUT retuning or restarting the streams. Any retune / stream restart = recal. So field use is one frequency per calibration until switches are added.
 - Never connect A's TX to an antenna.
-- Software to write: array_check.py (turn-on checks: lock, drift, phase offset, jitter, B-vs-C timing via wideband burst) and array_df.py (persistent 4-ch stream, cal weights incl. per-channel delay, target-gated MUSIC/Capon, bearing to dashboard).
+- Software to write: df/array/check.py (turn-on checks: lock, drift, phase offset, jitter, B-vs-C timing via wideband burst) and df/array/bearings.py (persistent 4-ch stream, cal weights incl. per-channel delay, target-gated MUSIC/Capon, bearing to dashboard).
 
 ## 9e. DF array software - WRITTEN, waiting for the blades (15 Dec)
-New files only, nothing in the running system changed: `df_array.py` (maths + blade streaming), `array_check.py`, `array_df.py`.
-- `python3 df_array.py --selftest` (no hardware, ~1 min, 12 checks): calibration recovers lag / delay / phase / gain; a missing clock lead is caught (drift); MUSIC; 2G BSIC, 3G PSC, 4G PCI (incl. a clone at a second bearing), 5G PCI gated bearings among other cells; the real streaming code against a pretend libbladeRF (B/C line-up, unshared clock FAILs, blade A busy message).
-- `python3 array_check.py --sim` / `python3 array_df.py --sim` show the steps without hardware.
+New files only, nothing in the running system changed: the array maths + blade streaming (now `df/array/` and `df/radio/`), `df/array/check.py`, `df/array/bearings.py`.
+- `python3 -m df.tests array` (no hardware, ~1 min, 12 checks): calibration recovers lag / delay / phase / gain; a missing clock lead is caught (drift); MUSIC; 2G BSIC, 3G PSC, 4G PCI (incl. a clone at a second bearing), 5G PCI gated bearings among other cells; the real streaming code against a pretend libbladeRF (B/C line-up, unshared clock FAILs, blade A busy message).
+- `python3 df/array/check.py --sim` / `python3 df/array/bearings.py --sim` show the steps without hardware.
 - Blade roles: `--a/--b/--c SERIAL --save` -> `~/field/array.json`; otherwise A = the dashboard's decode blade, B/C = the others in serial order.
 - Clock: `--clock chain` (default) sets A clock out, B external in + out, C external in; B/C go back to their own clock on exit. `--clock own` only for testing (drift FAILs).
 - J51 trigger NOT used: the calibration's cross-correlation measures B-vs-C start offset to the sample (and the fraction), and per-block timestamps zero-fill any USB gap so the line-up holds. Wiring J51 does no harm.
 - Cal: A TX1 at its lowest gain (`--tx-above-min N` to raise), random wideband signal, 0.25 s; A is opened only for ~2 s, so the decode can keep A - if the decode is holding A, stop it for the cal (clear message), or `--cal-tx none` + own signal into the splitter.
 - array_df: one frequency + gain per run (retune / gain change / restart = recal). Square array default (0 deg = B-RX1/B-RX2 edge = front, clockwise, 360 deg), `--geometry line|custom`, `--spacing` metres, `--method music|capon`, `--average N`. Output `~/field/array_df_live.json` (latest, with a 5-deg spectrum for a polar plot) + `~/field/array_df.csv`, cal kept in `~/field/array_cal_last.json`, check report `~/field/array_check_last.json`.
-- Dashboard: **Array (3 blades)** page (web/app.js P.array, webapi.py "4-antenna array" section). Jobs `array` (array_df.py --control) and `array_check` (array_check.py --control [--splitter]); cable steps are buttons (tools wait on ~/field/array_go.json, report in ~/field/array_state.json). Jobs refuse to start with < 3 blades, so the one-blade system is untouched. Blade roles A/B/C picked on the page -> ~/field/array.json. While a cal needs A (`needs_a` in the state), array_tick stops the decode and starts it again right after. Clashes: array vs DF/SDR tools on B or C (or with no role) blocked; decode on A allowed. `FBS_ARRAY_SIM=1 python3 webdash.py` = the page with a simulated array (no blades) for trying the steps.
-- Splitter port test: `array_check.py --splitter` (or the page's Splitter test button) - the 4 cables go round the 4 ports in 4 steps, each port's phase / level solved by least squares (~/field/splitter.json per MHz, used within 60 MHz) and taken out of every later calibration. Normal cal must then be channel k on port k (B-RX1->1, B-RX2->2, C-RX1->3, C-RX2->4). Self-test: 3.2 deg error -> 0.00.
+- Dashboard: **Array (3 blades)** page (`dashboard/web/js/pages/array.js`, `dashboard/api/array.py`). Jobs `array` (df/array/bearings.py --control) and `array_check` (df/array/check.py --control [--splitter]); cable steps are buttons (tools wait on ~/field/array_go.json, report in ~/field/array_state.json). Jobs refuse to start with < 3 blades, so the one-blade system is untouched. Blade roles A/B/C picked on the page -> ~/field/array.json. While a cal needs A (`needs_a` in the state), array_tick stops the decode and starts it again right after. Clashes: array vs DF/SDR tools on B or C (or with no role) blocked; decode on A allowed. `FBS_ARRAY_SIM=1 python3 dashboard/server.py` = the page with a simulated array (no blades) for trying the steps.
+- Splitter port test: `df/array/check.py --splitter` (or the page's Splitter test button) - the 4 cables go round the 4 ports in 4 steps, each port's phase / level solved by least squares (~/field/splitter.json per MHz, used within 60 MHz) and taken out of every later calibration. Normal cal must then be channel k on port k (B-RX1->1, B-RX2->2, C-RX1->3, C-RX2->4). Self-test: 3.2 deg error -> 0.00.
 - array_df Recalibrate (page button) = splitter -> cal -> antennas again on the SAME streams.
 - Not done yet: blade A decode + cal TX in one process (the decode is paused a few seconds instead).
 - When plugged in: `bladeRF-cli -p` (serials), `lsusb -t` (all on USB 3 / 5000M), then array_check, then array_df.
 
 ## 9f. DF code split into a library: df/ (15 Dec)
-The old 3,600-line `df_blade.py` and the array code are now a package. Behaviour and commands are the same:
-`df_blade.py ...`, `df_array.py --selftest`, `array_df.py`, `array_check.py` all work as before. `df_blade.py` and
-`df_array.py` are now thin front doors that re-export every old name, so `decode_service`, `gain_learn`, `nr_track`,
+The old 3,600-line `df/blade.py` and the array code are now a package. Behaviour and commands are the same:
+`df/blade.py ...`, the array self-test, `df/array/bearings.py`, `df/array/check.py` all work as before. `df/blade.py` (and the old `df_array.py`, removed in 9g) are thin front doors that re-export every old name, so `decode_service`, `gain_learn`, `nr_track`,
 `webapi` and `webdash` did not change (checked: no missing names).
 
     df/api.py        simple front door for other programs: frequency(), sample_rate(), pair_bearing(),
@@ -398,5 +402,30 @@ The old 3,600-line `df_blade.py` and the array code are now a package. Behaviour
     df/radio/        bladerf (Lib, Blade), stream (Rx/Tx threads), array (ArrayRadio), sim (SimRadio, fake lib)
     df/tests/        self-tests: python3 -m df.tests [basic wifi lte nr gsm umts array]
 
-All self-tests pass after the split (same bearings as before). NEXT: split the dashboard files
-(`webdash.py`, `webapi.py`, `web/app.js`) the same way.
+All self-tests pass after the split (same bearings as before).
+
+## 9g. Files reorganised into folders + dashboard split (15 Dec)
+Every tool moved out of the top folder into a folder by what it does. Behaviour is the same; only paths changed.
+
+    core/     shared code: common.py, pcap.py, gain_learn.py, cell_freq.py
+    gsm/ umts/ lte/ nr/ wifi/   decoders and scanners per technology (e.g. lte/decode.py, gsm/scan.py)
+    df/       direction finding (blade.py, handover.py, array/check.py, array/bearings.py, api.py, tests)
+    modems/   calyx_scan.py, quectel_scan.py, probe.py, lock.py, timing.py, doctor.py
+    sdr/      lime.py, iq_stream.py, sigmf_join.py, hackrf_capture.py
+    tools/    compare_scan.py, sync_check.py, rig_watch.py, spectrum_check.py
+    dashboard/  server.py (start), api/ (one file per area), logs/, web/ (js split per page), terminal.py
+    pi/       agent.py        setup/  every install script        native/srsran/  C helpers (was "osprey 2")
+    docs/     HANDOVER.md, NOTES.md
+
+- Run tools by path from the repo folder (`python3 lte/decode.py`); each runnable file puts the repo folder on
+  sys.path itself. Imports are absolute (`import lte.decode as L`, `import core.common as C`).
+- `df_array.py` removed: use `python3 -m df.tests array`. `webapi.py` and `web/app.js` removed (split).
+- `webdash.py` is now a small stub that starts `dashboard/server.py`, so the old service unit keeps working.
+- New `setup/pi_service.sh` installs the Pi agent service; `setup/update_pi.sh` now replaces the Pi's copy
+  completely and re-runs it.
+- `dashboard/api/__init__.py` and `df/array/__init__.py` load their parts lazily (avoids import loops).
+- Checked here: every module imports (GSM ones need GNU Radio), all self-tests pass, the dashboard in
+  `FBS_ARRAY_SIM=1` mode loads all 12 pages + /classic with no errors, array check/run jobs start.
+  Not checked here: real blades, modems, GNU Radio GSM tools, srsRAN binaries.
+- One-time on the mini PC after pulling: `sudo sh setup/dashboard_service.sh` (points the service at
+  `dashboard/server.py`), then `sh setup/update_pi.sh revector@10.1.0.52`.

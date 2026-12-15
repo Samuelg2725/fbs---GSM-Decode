@@ -9,7 +9,7 @@ from df.dsp import _dc_notch
 
 def _nr_scs_for(freq_mhz):
     """SS/PBCH subcarrier spacing (kHz) on this frequency: 30 kHz in the TDD mid-bands (n77/n78/n40), 15 below."""
-    import nr_decode as N
+    import nr.decode as N
     b = N.band_of(freq_mhz)
     if b and b in N.BANDS:
         return N.BANDS[b]["scs"], b
@@ -40,7 +40,7 @@ def _nr_ssb_bursts(x1, x2, pci, scs_khz, freq_hz, spacing, lam, cal_phase, thr=N
     bearing, cross vector, powers). The PSS finds N_ID2 = PCI mod 3 candidates; the SSS must then say N_ID1 =
     PCI div 3, so another gNB on the same channel (any other PCI) never feeds the bearing. The bearing of a block
     uses all 4 of its OFDM symbols (PSS, SSS, PBCH) on the 240 SSB subcarriers of both antennas."""
-    import nr_decode as N
+    import nr.decode as N
     # we tune exactly to the SSB centre, so the radio's own LO leakage sits in the middle of the block - and it is the
     # SAME on both antennas (one shared LO), so on a weak cell it reads as a source dead ahead (0 deg, low confidence).
     # Remove each antenna's mean, and leave the few subcarriers around the centre out of the bearing.

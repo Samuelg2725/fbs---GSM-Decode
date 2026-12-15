@@ -3,7 +3,7 @@ import time
 
 import numpy as np
 
-import common as C
+import core.common as C
 from df.radio.bladerf import Blade, Lib
 from df.radio.stream import RxThread, TxThread
 

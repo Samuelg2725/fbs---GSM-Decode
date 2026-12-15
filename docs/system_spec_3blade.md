@@ -11,8 +11,8 @@ ordering.
 
 | Blade | Role | Antennas | Runs |
 |-------|------|----------|------|
-| #1 + #2 | **Direction finding** — one coherent array | 4 total (2 per blade) | phase/bearing processing (`df_blade.py`) |
-| #3 | **Decoding** — 2G/4G/5G cell identity | 1–2 | `lte_decode.py`, `nr_decode.py`, `gsm_arfcn_fast.py` |
+| #1 + #2 | **Direction finding** — one coherent array | 4 total (2 per blade) | phase/bearing processing (`df/blade.py`) |
+| #3 | **Decoding** — 2G/4G/5G cell identity | 1–2 | `lte/decode.py`, `nr/decode.py`, `gsm/scan.py` |
 | modems | reference / cross-check | their own | modem tools |
 
 Workflow: the decode blade identifies the target cell and hands its full fingerprint (PCI, CFO, bandwidth,
@@ -48,7 +48,7 @@ the blades' reference input.
 ## 3. Antennas and cabling
 
 - **Four matched antennas** for the DF array; identical model, identical **cable length** to each (any cable-
-  length difference is a fixed phase offset — measure once with `df_blade.py --cal`, feed back `--cal-phase`).
+  length difference is a fixed phase offset — measure once with `df/blade.py --cal`, feed back `--cal-phase`).
 - **Spacing ≤ half a wavelength** at the target band, or bearings are ambiguous. One spacing cannot serve all
   bands — plan adjustable mounts or per-band arrays:
 
@@ -76,7 +76,7 @@ order of how often they get missed:
   memory leak, and wide DF captures are large.
 - **Storage:** fast NVMe SSD. Recording IQ at 15.36 Msps is ~123 MB/s *per channel* in cf32; several channels at
   once is a GB/s burst. NVMe (or enough RAM to stay in memory) avoids dropped samples.
-- **OS:** Ubuntu (matches the current mini-PC setup; `setup_ubuntu.sh` installs the stack).
+- **OS:** Ubuntu (matches the current mini-PC setup; `setup/ubuntu.sh` installs the stack).
 - **Power/thermal:** three SDRs + modems + sustained CPU load run hot and draw real power — size cooling and PSU
   (and any vehicle/drone power) for continuous load, not idle.
 

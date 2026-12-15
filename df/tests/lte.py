@@ -11,7 +11,7 @@ from df.output import _write_cell_bursts
 def cell_gated_selftest():
     """Two towers on the SAME EARFCN and SAME PCI (a clone) at different timings and bearings. The gate must
     report two instances at the two angles - the fake-cell giveaway."""
-    import lte_sync as S
+    import lte.sync as S
     rng = np.random.default_rng(9)
     pci = 21
     freq = 806e6
@@ -80,7 +80,7 @@ def crs_bearing_selftest():
     bearing must come back near the true angle, using many pilots across the band - the "decoding helps DF"
     path. Tested at 1.92 MHz (6 RB, central comb) and 15.36 MHz (50 RB, a MIB-wide 10 MHz cell) to show the
     pilot count climbing with bandwidth."""
-    import lte_cancel as K
+    import lte.cancel as K
     rng = np.random.default_rng(3)
     pci = 21
     freq = 806e6

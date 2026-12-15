@@ -6,7 +6,7 @@ import time
 
 import numpy as np
 
-import common as C
+import core.common as C
 from df.array.geometry import CH_NAMES
 
 
@@ -200,7 +200,7 @@ def judge(meas, repeats=None, clip=None):
 
 # ------------------------------------------------------------------------------------- splitter port correction
 # The splitter's 4 outputs are not perfectly equal (PD1140 / PD2140: up to 4 deg and 0.2 dB). Calibrating through it
-# puts that error straight into every bearing. Rotating the 4 cables round the 4 ports (array_check.py --splitter)
+# puts that error straight into every bearing. Rotating the 4 cables round the 4 ports (df/array/check.py --splitter)
 # measures each port's own phase and level - the cables move, the ports stay - and from then on it is taken out.
 # Normal calibration then needs channel k on port k: B-RX1 -> port 1, B-RX2 -> 2, C-RX1 -> 3, C-RX2 -> 4.
 def splitter_path():

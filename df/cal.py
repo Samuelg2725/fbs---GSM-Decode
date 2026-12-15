@@ -1,7 +1,7 @@
 """Two-antenna zero offset (the dashboard's 'zero on target'), per frequency."""
 import json
 
-import common as C
+import core.common as C
 
 
 def _apply_cal(args, key):

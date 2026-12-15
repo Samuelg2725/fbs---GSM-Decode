@@ -1,5 +1,5 @@
 """Command-line target (--earfcn / --arfcn / --mhz ...) -> frequency and label."""
-import lte_decode as L
+import lte.decode as L
 from df.channels import gscn_to_mhz, gsm_arfcn_to_mhz, nr_arfcn_to_mhz
 
 

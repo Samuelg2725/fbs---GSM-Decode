@@ -1,0 +1,165 @@
+"""ONE table of every cell the modems hear, joined with the SDR decodes, the decode service and the targets."""
+import time
+
+import core.gain_learn as G
+import dashboard.terminal as DB
+from dashboard.api.base import TSEEN, _CELL_CACHE, fpath
+from dashboard.api.channels import _ident_text, _mhz, umts_band
+from dashboard.api.lists import _wkey, decode_status, match_targets, read_targets, read_watch
+
+
+# ------------------------------------------------------------------------------------------------------ cells
+def _quectel_lte(path, fresh_s):
+    """4G rows the Quectel wrote into modem5g_cells.csv (rat LTE) - same shape as DB.modem_cells."""
+    now, out = time.time(), {}
+    for line in DB.tail(path, 4000):
+        f = line.strip().split(",")
+        if len(f) < 17 or f[2] != "LTE":
+            continue
+        try:
+            earfcn, pci = int(f[3]), int(f[6])
+            rsrp = int(f[11]) if f[11] else None
+        except ValueError:
+            continue
+        e = DB._epoch(f[0])
+        if fresh_s is not None and (e is None or e < now - fresh_s):
+            continue
+        out[(earfcn, pci)] = {"earfcn": earfcn, "pci": pci, "plmn": f[8], "operator": f[7], "tac": f[9],
+                              "cell_id": f[10] or None, "level": rsrp, "rsrq": f[12], "t": e,
+                              "seen": time.strftime("%H:%M:%S", time.localtime(e)) if e else ""}
+    return list(out.values())
+
+
+
+def cells_rows(sup, light=False):
+    """Every cell the modems hear now (2G, 4G, 5G) plus the ones the decode service found, one row each."""
+    if light and time.time() - _CELL_CACHE["t"] < 3:
+        return _CELL_CACHE["rows"]
+    rows = {}
+
+    def put(tech, chan, cid, **kw):
+        key = "%s:%s:%s" % (tech, chan, cid)
+        r = rows.get(key)
+        if r is None:
+            r = rows[key] = {"key": key, "tech": tech, "chan": chan, "id": cid, "operator": "", "cell_id": None,
+                             "tac": "", "rsrp": None, "rsrq": "", "seen": "", "t": None, "source": ""}
+        lvl = kw.pop("rsrp", None)
+        src = kw.pop("source", "")
+        t = kw.pop("t", None)
+        if lvl is not None and (r["rsrp"] is None or (t or 0) >= (r["t"] or 0)):
+            r["rsrp"] = lvl
+        if t and (r["t"] or 0) < t:
+            r["t"] = t
+            r["seen"] = time.strftime("%H:%M:%S", time.localtime(t))
+        r["source"] = ", ".join(sorted(set(filter(None, r["source"].split(", ") + [src]))))
+        for k, v in kw.items():
+            if v not in (None, "") and r.get(k) in (None, ""):
+                r[k] = v
+        return r
+
+    for m in DB.modem_cells(fpath("modem_cells.csv"), fresh_s=90):
+        put("LTE", m["earfcn"], m["pci"], operator=DB.operator_of(m["plmn"]), plmn=m["plmn"], cell_id=m["cell_id"],
+            rsrp=m["level"], rsrq=m["rsrq"], t=_seen_epoch(m.get("seen")), source="Calyx")
+    for g in DB.modem_gsm_cells(fpath("modem_cells.csv"), fresh_s=90):
+        put("GSM", g["arfcn"], g["bsic"], operator=DB.operator_of(g["plmn"]), plmn=g["plmn"], cell_id=g["cell_id"],
+            tac=g["lac"], rsrp=g["level"], t=_seen_epoch(g.get("seen")), source="Calyx")
+    for u in DB.modem_umts_cells(fpath("modem_cells.csv"), fresh_s=90):
+        put("UMTS", u["arfcn"], u["bsic"], operator=DB.operator_of(u["plmn"]), plmn=u["plmn"],
+            cell_id=u["cell_id"], tac=u["lac"], rsrp=u["level"], t=_seen_epoch(u.get("seen")), source="Calyx")
+    for n in DB.modem_nr_cells(fpath("modem5g_cells.csv"), fresh_s=400):
+        put("NR", n["arfcn"], n["pci"], operator=n["operator"], band=n["band"], cell_id=n["cell_id"], tac=n["tac"],
+            rsrp=n["rsrp"], rsrq=n["rsrq"], t=_seen_epoch(n.get("seen")), source="Quectel")
+    for q in _quectel_lte(fpath("modem5g_cells.csv"), 400):
+        put("LTE", q["earfcn"], q["pci"], operator=q["operator"] or DB.operator_of(q["plmn"]), cell_id=q["cell_id"],
+            tac=q["tac"], rsrp=q["level"], rsrq=q["rsrq"], t=q["t"], source="Quectel")
+    sdr = DB.sdr_cells(fpath("lte_cells.csv"), since=sup.t0)
+    for (ua, psc), u in DB.sdr_umts_cells(fpath("umts_cells.csv"), since=sup.t0).items():
+        try:
+            lvl = float(u.get("rscp_dbfs") or "")
+        except ValueError:
+            lvl = None
+        cid = u.get("cell_id") or ""
+        put("UMTS", ua, psc, operator=u.get("operator") or "", plmn=(u.get("mcc") or "") + (u.get("mnc") or ""),
+            cell_id=int(cid) if cid.isdigit() else None, tac=u.get("lac") or "", t=u.get("_t"),
+            source="SDR 3G scan", sdr_dbfs=lvl, ecio=u.get("ecio") or "")
+    dec = decode_status()
+    watch = {_wkey(e) for e in read_watch()["entries"]}
+    for d in dec.get("rows", []):
+        if d.get("id") is None:
+            continue
+        r = put(d["tech"], d["chan"], d["id"], source="SDR decode", t=d.get("last_seen"))
+        x = d.get("ident") or {}
+        r.setdefault("operator", "")
+        if not r["operator"]:
+            r["operator"] = x.get("operator") or ""
+    df_key = df_cell_key(sup)
+    targets = read_targets()
+    model = None
+    if not light:
+        model = G.model()
+    for r in rows.values():
+        tech, chan, cid = r["tech"], r["chan"], r["id"]
+        r["band"] = r.get("band") or (("3G B%s" % (umts_band(chan)[0] or "?")) if tech == "UMTS"
+                                      else G.band_of(tech, chan))
+        mhz = _mhz(tech, chan)
+        r["mhz"] = round(mhz, 2) if mhz else None
+        s = sdr.get((chan, cid)) if tech == "LTE" else None
+        if tech == "UMTS" and "SDR 3G scan" in r["source"]:
+            s = {"cell_id": r["cell_id"], "operator": r["operator"]}
+        r["sdr"] = bool(s)
+        dk = "%s:%s:%s" % (tech, chan, cid)
+        d = next((x for x in dec.get("rows", []) if x.get("key") == dk), None)
+        r["watched"] = dk in watch or ("%s:%s" % (tech, chan)) in watch
+        r["decode"] = (d or {}).get("status") or ("watching" if r["watched"] else "")
+        r["identity"] = _ident_text(tech, (d or {}).get("ident")) or (
+            "Cell ID %s %s" % (s.get("cell_id"), s.get("operator") or "") if s else "")
+        if d and d.get("ident"):
+            x = d["ident"]
+            r["cell_id"] = r["cell_id"] or x.get("cell_id") or x.get("cid") or x.get("nci")
+            r["tac"] = r["tac"] or x.get("tac") or x.get("lac") or ""
+        r["alerts"] = len([a for a in dec.get("alerts", []) if a.get("key") == dk])
+        r["df"] = dk == df_key
+        m = match_targets(r, targets)
+        for t in m:
+            if r["t"] and r["t"] > TSEEN.get(t["id"], 0):
+                TSEEN[t["id"]] = r["t"]
+        r["target"] = ", ".join(t.get("label") or t["id"] for t in m)
+        r["target_ids"] = [t["id"] for t in m]
+        if model is not None and tech != "UMTS":
+            g, how = G.suggest(tech, chan, cid, r["rsrp"], _model=model)
+            r["start_gain"] = g
+            r["start_gain_how"] = how or ""
+        r["age_s"] = round(time.time() - r["t"]) if r["t"] else None
+    out = sorted(rows.values(), key=lambda r: ({"GSM": 0, "UMTS": 1, "LTE": 2, "NR": 3}[r["tech"]], r["chan"], r["id"]))
+    _CELL_CACHE.update(t=time.time(), rows=out)
+    return out
+
+
+
+def _seen_epoch(hms):
+    """'HH:MM:SS' (local, today) -> epoch."""
+    if not hms:
+        return None
+    try:
+        h, m, s = (int(x) for x in hms.split(":"))
+    except ValueError:
+        return None
+    lt = time.localtime()
+    e = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, h, m, s, 0, 0, -1))
+    return e - 86400 if e > time.time() + 60 else e
+
+
+
+def df_cell_key(sup):
+    try:
+        if sup.df_mode == "freq" and sup.freq_target:
+            f = sup.freq_target
+            return "%s:%s:%s" % (f["tech"], f["chan"], f.get("id"))
+        if sup.df_mode == "wifi":
+            return None
+        t = DB.read_target(sup.df_target_path()) or {}
+        if t.get("earfcn") is not None:
+            return "LTE:%s:%s" % (t["earfcn"], t.get("pci"))
+    except Exception:                                    # noqa: BLE001
+        return None
+    return None
