@@ -784,7 +784,15 @@ class ArrayRadio(object):
     def cal_on(self, sig):
         if self.cal_tx == "none":
             return
-        self.a = Blade(self.L, self.roles.get("A"), "A")
+        t_end = time.time() + (12 if not self.fake_lib else 0.2)
+        while True:                                  # the decode may still be letting go of A (it was just stopped)
+            try:
+                self.a = Blade(self.L, self.roles.get("A"), "A")
+                break
+            except RuntimeError:
+                if time.time() > t_end:
+                    raise
+                time.sleep(0.5)
         try:
             self.tx = TxThread(self.a, self.freq, self.rate, sig, self.tx_above_min).start()
             C.info("  blade A TX1 on at %.3f MHz, gain %d dB (lowest %s)" % (self.freq / 1e6, self.tx.gain,
@@ -932,6 +940,8 @@ class SimRadio(object):
         self.rng = np.random.default_rng(seed)
         self.lags, self.frac, self.phase, self.gain = list(lags), list(frac), list(phase), list(gain)
         self.split = np.radians(self.rng.uniform(-splitter_deg, splitter_deg, 4))   # splitter port mismatch
+        self.split_g = self.rng.uniform(-0.2, 0.2, 4) if splitter_deg else np.zeros(4)
+        self.rot = 0                                              # channel k on splitter port (k + rot) % 4
         self.drift_hz, self.snr_db = drift_hz, snr_db
         self.pos = positions(geom, spacing)
         self.mode, self.buf, self.tx = "air", None, None
@@ -947,7 +957,8 @@ class SimRadio(object):
         if self.mode == "cal":
             s = self.cal_sig
             n = len(s)
-            sk = [s * np.exp(1j * self.split[k]) for k in range(4)]
+            sk = [s * np.exp(1j * self.split[(k + self.rot) % 4]) * 10 ** (self.split_g[(k + self.rot) % 4] / 20)
+                  for k in range(4)]
         else:
             n = len(self.scene[0][1])
             sk = [np.zeros(n, np.complex128) for _ in range(4)]
@@ -1097,6 +1108,8 @@ def add_common_args(ap):
     g.add_argument("--gain", type=int, default=None, help="RX gain dB on all four (default 30; fixed once calibrated)")
     g.add_argument("--yes", action="store_true", help="do not wait for Enter at the cable steps")
     g.add_argument("--sim", action="store_true", help="no hardware: a simulated array (to try the steps)")
+    g.add_argument("--control", action="store_true",
+                   help="run from the dashboard: the cable steps wait for its buttons instead of Enter")
     t = ap.add_argument_group("target / frequency")
     t.add_argument("--mhz", type=float, help="just a frequency (array_check)")
     t.add_argument("--earfcn", type=int, help="4G channel (with --pci)")
@@ -1154,15 +1167,162 @@ def setup(args):
     return roles, cfg
 
 
-def ask(args, text):
+def state_path():
+    return os.path.join(C.field_dir(), "array_state.json")
+
+
+def go_path():
+    return os.path.join(C.field_dir(), "array_go.json")
+
+
+def set_state(**kw):
+    """What the array tool is doing now, for the dashboard's Array page (merged into ~/field/array_state.json)."""
+    try:
+        with open(state_path()) as f:
+            st = json.load(f) or {}
+    except (OSError, ValueError):
+        st = {}
+    if kw.pop("fresh", False):
+        st = {}
+    st.update(kw)
+    st["pid"], st["t"] = os.getpid(), time.time()
+    try:
+        os.makedirs(C.field_dir(), exist_ok=True)
+        tmp = state_path() + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(st, f, default=float)
+        os.replace(tmp, state_path())
+    except OSError:
+        pass
+
+
+def take_go(step=None):
+    """The dashboard's answer for `step` (or any step when None) -> answer text, or None if there is none yet."""
+    try:
+        with open(go_path()) as f:
+            g = json.load(f) or {}
+    except (OSError, ValueError):
+        return None
+    if step is not None and g.get("step") != step:
+        return None
+    try:
+        os.remove(go_path())
+    except OSError:
+        pass
+    return str(g.get("answer") or "ok")
+
+
+def ask(args, text, step="go", choices=None, needs_a=False, **extra):
+    """A cable step: wait for Enter (terminal) or the dashboard's button (--control). -> the answer ("ok" or one of
+    choices)."""
     print()
     print(C.c(">>> " + text, "yellow"))
+    if getattr(args, "control", False):
+        try:
+            os.remove(go_path())
+        except OSError:
+            pass
+        set_state(step=step, text=text, choices=choices or ["ok"], needs_a=needs_a, **extra)
+        print("    waiting for the dashboard (Array page)")
+        while True:
+            a = take_go(step)
+            if a is not None:
+                set_state(step=step + ":answered", text="", choices=[])
+                return a
+            time.sleep(0.25)
     if args.yes or args.sim:
         print("    (carrying on)")
-        return
+        return (choices or ["ok"])[-1] if choices else "ok"
     if not sys.stdin.isatty():
         raise SystemExit("this step needs you at the keyboard (or give --yes)")
+    if choices:
+        while True:
+            a = input("    %s: " % " / ".join(choices)).strip().lower()
+            for c in choices:
+                if a and c.startswith(a):
+                    return c
     input("    press Enter when done ")
+    return "ok"
+
+
+# ------------------------------------------------------------------------------------- splitter port correction
+# The splitter's 4 outputs are not perfectly equal (PD1140 / PD2140: up to 4 deg and 0.2 dB). Calibrating through it
+# puts that error straight into every bearing. Rotating the 4 cables round the 4 ports (array_check.py --splitter)
+# measures each port's own phase and level - the cables move, the ports stay - and from then on it is taken out.
+# Normal calibration then needs channel k on port k: B-RX1 -> port 1, B-RX2 -> 2, C-RX1 -> 3, C-RX2 -> 4.
+def splitter_path():
+    return os.path.join(C.field_dir(), "splitter.json")
+
+
+def _wrap(a):
+    return (np.asarray(a) + math.pi) % (2 * math.pi) - math.pi
+
+
+def solve_splitter(rot_meas):
+    """rot_meas[r] = measure() with channel k on port (k + r) % 4, r = 0..3. -> (port phase rad [4], port gain dB [4]),
+    port 1 = 0. Model: chan k vs chan 0 = cable_k + port[(k+r)%4] - port[r]."""
+    rows, rhs_p, rhs_g = [], [], []
+    for r in range(1, len(rot_meas)):
+        for k in range(1, 4):
+            a = np.zeros(3)                               # unknowns: port 2, 3, 4 (port 1 = 0)
+            for p, sgn in (((k + r) % 4, 1), (r % 4, -1), (k % 4, -1), (0, 1)):
+                if p:
+                    a[p - 1] += sgn
+            rows.append(a)
+            rhs_p.append(float(_wrap(rot_meas[r][k]["phase"] - rot_meas[0][k]["phase"])))
+            rhs_g.append(20 * math.log10(rot_meas[r][k]["gain"] / rot_meas[0][k]["gain"]))
+    A = np.array(rows)
+    sp = np.linalg.lstsq(A, np.array(rhs_p), rcond=None)[0]
+    sg = np.linalg.lstsq(A, np.array(rhs_g), rcond=None)[0]
+    resid = float(np.degrees(np.sqrt(np.mean((A @ sp - np.array(rhs_p)) ** 2))))
+    return [0.0] + [float(v) for v in sp], [0.0] + [float(v) for v in sg], resid
+
+
+def save_splitter(freq_hz, phase, gain_db, resid_deg):
+    try:
+        with open(splitter_path()) as f:
+            d = json.load(f) or {}
+    except (OSError, ValueError):
+        d = {}
+    d["%.0f" % (freq_hz / 1e6)] = {"phase_deg": [round(math.degrees(v), 3) for v in phase],
+                                   "gain_db": [round(v, 3) for v in gain_db], "fit_deg": round(resid_deg, 3),
+                                   "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    os.makedirs(C.field_dir(), exist_ok=True)
+    with open(splitter_path(), "w") as f:
+        json.dump(d, f, indent=1)
+
+
+def load_splitter(freq_hz, within_mhz=60.0):
+    """The port correction measured nearest this frequency (within within_mhz), or None."""
+    try:
+        with open(splitter_path()) as f:
+            d = json.load(f) or {}
+    except (OSError, ValueError):
+        return None
+    best = None
+    for k, v in d.items():
+        try:
+            dm = abs(float(k) - freq_hz / 1e6)
+        except ValueError:
+            continue
+        if dm <= within_mhz and (best is None or dm < best[0]):
+            best = (dm, k, v)
+    if not best:
+        return None
+    v = dict(best[2])
+    v["mhz"] = float(best[1])
+    return v
+
+
+def correct_splitter(meas, corr):
+    """Take the splitter's own port offsets out of a calibration taken with channel k on port k."""
+    p0, g0 = math.radians(corr["phase_deg"][0]), corr["gain_db"][0]
+    for k, m in enumerate(meas):
+        if k == 0:
+            continue
+        m["phase"] = float(_wrap(m["phase"] - (math.radians(corr["phase_deg"][k]) - p0)))
+        m["gain"] = m["gain"] / 10 ** ((corr["gain_db"][k] - g0) / 20)
+    return meas
 
 
 def open_radio(args, roles, freq, rate, scene=None):
@@ -1173,8 +1333,11 @@ def open_radio(args, roles, freq, rate, scene=None):
     return ArrayRadio(roles, freq, rate, args.gain, args.clock, args.cal_tx, args.tx_above_min).start()
 
 
-def cal_step(args, radio, rate):
-    """Measure through the splitter; returns (meas, rows, ok)."""
+def cal_step(args, radio, rate, use_splitter=True):
+    """Measure through the splitter -> (meas, clip, rows). The splitter's own port offsets are taken out when
+    array_check.py --splitter measured them near this frequency."""
+    if getattr(args, "control", False):
+        set_state(step="calibrating", text="measuring through the splitter...", choices=[], needs_a=True)
     try:
         meas, clip = capture_cal(radio, rate)
     except RuntimeError as e:
@@ -1183,8 +1346,22 @@ def cal_step(args, radio, rate):
                              "the calibration (a few seconds) and start it again after, or use --cal-tx none with "
                              "your own steady signal into the splitter." % e)
         raise
+    corr = load_splitter(radio.freq) if use_splitter else None
+    if corr:
+        correct_splitter(meas, corr)
+        C.info("  splitter port offsets taken out (measured at %.0f MHz, %s)" % (corr["mhz"], corr.get("utc", "?")))
+    elif use_splitter:
+        C.info("  (no splitter port measurement near %.0f MHz: up to ~4 deg per port stays in - array_check.py "
+               "--splitter fixes that)" % (radio.freq / 1e6))
     print_meas(meas, rate)
     rows = judge(meas, clip=clip)
+    if getattr(args, "control", False):
+        set_state(cal=[{"chan": CH_NAMES[k], "offset": m["lag"], "delay_ns": m["frac"] / rate * 1e9,
+                        "phase_deg": math.degrees(m["phase"]), "gain_db": 20 * math.log10(m["gain"] + 1e-12),
+                        "coh": m["coh"], "snr_db": None if k == 0 else m["snr_db"], "jitter_deg": m["jitter_deg"],
+                        "drift_hz": m["drift_hz"]} for k, m in enumerate(meas)],
+                  checks=[{"check": r[0], "chan": r[1], "value": r[2], "ok": bool(r[3]), "why": r[4]} for r in rows],
+                  splitter=corr)
     return meas, clip, rows
 
 
@@ -1239,6 +1416,24 @@ def selftest():
     ok &= good
     print("  %s unshared clock on C caught (drift %+.2f Hz)" % (C.c("PASS", "green") if good else C.c("FAIL", "red"),
                                                                 meas2[2]["drift_hz"]))
+
+    # 2b. splitter ports 4 deg off: the cable-rotation test finds them and the calibration then comes out true
+    sim3 = SimRadio(1842.5e6, rate, None, splitter_deg=4.0, seed=7).start()
+    rots = []
+    for r in range(4):
+        sim3.rot = r
+        rots.append(capture_cal(sim3, rate)[0])
+    ph, gdb, fit = solve_splitter(rots)
+    sim3.rot = 0
+    raw = capture_cal(sim3, rate)[0]
+    true = [float(_wrap(sim3.phase[k] - sim3.phase[0])) for k in range(4)]
+    before = max(abs(math.degrees(float(_wrap(raw[k]["phase"] - true[k])))) for k in range(1, 4))
+    fixed = correct_splitter([dict(m) for m in raw], {"phase_deg": [math.degrees(v) for v in ph], "gain_db": gdb})
+    after = max(abs(math.degrees(float(_wrap(fixed[k]["phase"] - true[k])))) for k in range(1, 4))
+    good = after < 0.3 and fit < 0.5 and before > 1.0
+    ok &= good
+    print("  %s splitter ports: calibration error %.1f deg -> %.2f deg after the rotation test"
+          % (C.c("PASS", "green") if good else C.c("FAIL", "red"), before, after))
 
     # 3. MUSIC: two sources, full circle, square array
     lam = C_LIGHT / 1800e6

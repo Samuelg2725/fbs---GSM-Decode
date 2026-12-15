@@ -36,6 +36,38 @@ import df_array as A
 DEFAULT_SECS = {"lte": 0.1, "gsm": 0.25, "umts": 0.06, "nr": 0.045}
 
 
+def calibrate(args, radio, rate, freq):
+    """Cables onto the splitter -> measure (retry while it fails, if you want) -> cables back onto the antennas.
+    -> the calibration, or None to quit. The streams keep running throughout."""
+    A.ask(args, "Put the 4 array cables on the splitter: B-RX1 -> port 1, B-RX2 -> 2, C-RX1 -> 3, C-RX2 -> 4, and "
+                "blade A TX1 into the splitter's input.", step="splitter", needs_a=True)
+    while True:
+        meas, _clip, rows = A.cal_step(args, radio, rate)
+        if A.print_rows(rows):
+            break
+        if args.yes or args.sim:
+            C.warn("calibration checks failed - carrying on (--yes)")
+            break
+        ans = A.ask(args, "The calibration has FAIL lines (see the checks). Retry, carry on anyway, or quit?",
+                    step="cal_failed", choices=["retry", "carry on", "quit"], needs_a=True)
+        if ans.startswith("q"):
+            return None
+        if ans.startswith("c"):
+            break
+    cal = A.cal_from(meas, rate, freq, args.gain)
+    try:
+        import json
+        with open(os.path.join(C.field_dir(), "array_cal_last.json"), "w") as f:
+            json.dump(cal, f, indent=1)
+    except OSError:
+        pass
+    A.ask(args, "Move the 4 cables back onto the antennas - the SAME cable on the SAME antenna as before. "
+                "Disconnect blade A TX1 from the splitter.", step="antennas")
+    if args.control:
+        A.set_state(step="starting_df", text="first bearing coming...", choices=[], needs_a=False)
+    return cal
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0], epilog=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -51,8 +83,9 @@ def main():
 
     C.heading("4-antenna array DF")
     scene = None
-    if args.sim and args.earfcn is None and args.arfcn is None and args.uarfcn is None and args.nr_arfcn is None:
+    if args.sim:                                     # always the same test scene (any target given is ignored)
         rate, freq, ident, scene, _want = A.demo_scene_lte()
+        args.arfcn = args.uarfcn = args.nr_arfcn = None
         args.earfcn, args.pci = 1300, ident
         C.info("simulation: PCI 21 at 200 deg, a clone of it at 75 deg, PCI 40 at 320 deg on the same channel")
     roles, cfg = A.setup(args)
@@ -84,35 +117,16 @@ def main():
 
     radio = None
     out_csv = os.path.join(C.field_dir(), "array_df.csv")
+    if args.control:
+        A.set_state(fresh=True, tool="df", step="starting", text="starting blades B and C...", target=label)
     try:
         if args.sim:
             radio = A.SimRadio(freq, rate, scene, lags=(0, 0, 2345, 2345), geom=geom, spacing=spacing).start()
         else:
-            A.ask(args, "Put the 4 array cables on the splitter's outputs, blade A TX1 into its input.")
             radio = A.open_radio(args, roles, freq, rate)
-        if args.sim:
-            A.ask(args, "Put the 4 array cables on the splitter's outputs, blade A TX1 into its input.")
-        while True:
-            meas, _clip, rows = A.cal_step(args, radio, rate)
-            ok = A.print_rows(rows)
-            if ok:
-                break
-            if args.yes or args.sim:
-                C.warn("calibration checks failed - carrying on (--yes)")
-                break
-            ans = input("    calibration has FAIL lines. r = retry, c = carry on anyway, q = quit: ").strip().lower()
-            if ans.startswith("q"):
-                return 1
-            if ans.startswith("c"):
-                break
-        cal = A.cal_from(meas, rate, freq, args.gain)
-        try:
-            import json
-            with open(os.path.join(C.field_dir(), "array_cal_last.json"), "w") as f:
-                json.dump(cal, f, indent=1)
-        except OSError:
-            pass
-        A.ask(args, "Move the 4 cables back onto the antennas - the SAME cable on the SAME antenna as before.")
+        cal = calibrate(args, radio, rate, freq)
+        if cal is None:
+            return 1
         os.makedirs(C.field_dir(), exist_ok=True)
         new = not os.path.exists(out_csv)
         fh = open(out_csv, "a", newline="")
@@ -125,6 +139,10 @@ def main():
         t_cal = time.time()
         C.info("bearings every %.2f s of air (Ctrl-C to stop)" % secs)
         while True:
+            if args.control and A.take_go("recal") is not None:
+                cal = calibrate(args, radio, rate, freq) or cal       # same streams: no restart, no retune
+                hist.clear()
+                t_cal = time.time()
             errs = radio.errors()
             if errs:
                 raise RuntimeError("the stream stopped (%s) - the calibration is lost, run again" % "; ".join(errs))
@@ -153,12 +171,17 @@ def main():
                 live["instances"].append({k: v for k, v in b.items()} | {"label": r["label"], "bursts": r["bursts"]})
             fh.flush()
             A.write_live(live)
+            if args.control and n_read == 1:
+                A.set_state(step="running", text="Recalibrate = cables onto the splitter and back, without stopping. "
+                            "A new frequency or gain = Stop and Start again.", choices=[], needs_a=False)
             if args.readings and n_read >= args.readings:
                 break
     except KeyboardInterrupt:
         print()
     except RuntimeError as e:
         C.warn(str(e))
+        if args.control:
+            A.set_state(step="error", text=str(e), choices=[], needs_a=False)
         return 1
     finally:
         if radio:
