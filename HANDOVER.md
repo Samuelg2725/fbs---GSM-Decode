@@ -465,15 +465,13 @@ Things that work with the hardware there is now (one blade, two working modems):
   often to recalibrate. Covers the board's "Phase coherence" items (lock health, drift, inter-channel offset,
   stability) on one blade now; the same checks run across blades in `df/array/check.py` later.
   Self-test: `python3 -m df.tests coherence`.
-- Fans: `sysmon.fans()` reads hwmon fans; System page "Fan full speed" switch where Linux can drive the fan
-  (pwm). On most mini PCs the BIOS runs the fan, so the page says to set the BIOS fan mode to Performance / Full.
-  Self-heal: CPU >= 85 °C for 15 s -> fan full (back to auto after 5 min under 70 °C); >= 92 °C -> boost off.
+- Fans: removed later (see 9n) - the mini PC's fan is not visible to Linux. Self-heal: >= 92 °C -> boost off.
 - CPU load / temperature: the decoders do their heavy work in ONE thread, so one core runs flat out at full
   boost (~4.3 GHz) while the total is low - that is why it runs 85-90 °C at "low CPU". Normal for this kind of
   code, not the PC failing to share the load; boost off is the biggest cure. Rig check now says this when it
   sees it and names the busy process.
 - Rig check additions: which USB controller each blade is on (warns when two blades share one), blade
-  temperature (warn >= 80 °C), fan, CPU load, Pi power (`vcgencmd get_throttled` from the Pi agent: under-voltage
+  temperature (warn >= 80 °C), CPU load, Pi power (`vcgencmd get_throttled` from the Pi agent: under-voltage
   now = red, since boot = amber). "Test blades" also reads back clock source / clock out / RF chip temperature.
 Tested: self-tests (array + coherence), Rig check items with fake data, simulated dashboard pages, no JS
 errors. Not yet on the real rig. Needs 2 × SMA 50 Ω terminators for the splitter.
@@ -534,3 +532,10 @@ Guide: `docs/LIBRARIES.md` (layers, each library's API and dependencies, how to 
   `python3 -m df.tests` is now DF only.
 - Wording pass over READMEs, docs and comments: consistent with the current files and commands, no personal
   names, no informal notes.
+
+## 9n. Fan control removed (16 Dec)
+`sensors-detect` on the mini PC found no fan sensor: the fan is run by the board's embedded controller (ITE, chip
+ID 0x5570), which has no Linux driver, so software can neither read nor set it. Removed: `sysmon.fans()` /
+`set_fans_full()`, the System page "Fan full speed" switch and fan list, the Rig check "Fan" row, and the self-heal
+fan step. Kept: the CPU temperature check (warn 80 °C, bad 90 °C) and self-heal turning CPU boost off at 92 °C.
+If it runs hot: BIOS fan mode Performance / Full (Del or F2 at power-on).
