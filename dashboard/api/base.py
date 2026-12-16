@@ -21,7 +21,8 @@ DEFAULTS = {
     "decode": {"dual": False, "gain": 30, "full_every_s": 10, "lost_after": 3, "gsm_full_secs": 2.3},
     "df": {"use_learned_gain": True},
     "auto": {"enabled": True},
-    "heal": {"enabled": True},          # self-healing (dashboard/api/heal.py)
+    "heal": {"enabled": True},
+    "gps": {"df_offset": 0.0, "array_offset": 0.0, "manual_heading": None, "auto": True},   # gps/reader.py          # self-healing (dashboard/api/heal.py)
     "region": {"uk": True},
     "array": {"tech": "lte", "chan": None, "id": None, "mhz": 1842.5, "spacing": 0.05, "geometry": "square",
               "method": "music", "average": 3, "gain": 30, "clock": "chain"},   # 4-antenna array (3 blades)

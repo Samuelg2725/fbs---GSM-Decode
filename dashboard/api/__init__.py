@@ -9,6 +9,7 @@
   jobs.py      rules for starting jobs (blade free, defaults)  system.py   htop-style System page
   files.py     Files page                                      wifi.py     Wi-Fi page
   rigcheck.py  Rig check page: every part green / amber / red  heal.py     self-healing fixes
+  gps.py       GPS + heading (gps/reader.py), true bearings, locate
 
 `import dashboard.api as W` then W.live(...), W.post(...): each name is loaded from its file on first use."""
 import importlib

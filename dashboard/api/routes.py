@@ -13,6 +13,7 @@ from dashboard.api.hardware import blade_for, blades, calyx_devices, quectel_dev
 from dashboard.api.lists import decode_status, read_targets
 from dashboard.api.modems import SLOTS, modems_state, slot_cmd
 import dashboard.api.rigcheck as RC
+from dashboard.api.gps import gps_action, gps_brief, gps_state, true_of
 from dashboard.api.heal import heal_state
 from dashboard.api.pi import PI_ADDR, REMOTE, _pi, pi_on, pi_state, pi_sync_once
 from dashboard.api.system import MON, jobs_with_tree, system_action, system_state
@@ -34,6 +35,7 @@ def live(sup):
     dec = decode_status()
     tgt_df = df_cell_key(sup)
     bearing = None
+    gbrief = gps_brief(sup)
     try:
         df = df_state(sup)
         bearing = (df or {}).get("bearing")
@@ -52,6 +54,7 @@ def live(sup):
                     "power": snap.get("power_w"), "mem": snap.get("mem"), "ncpu": snap.get("ncpu"),
                     "load": snap.get("load")},
             "df": {"mode": sup.df_mode, "key": tgt_df, "running": sup.running("df"), "bearing": bearing,
+                   "true": true_of((bearing or {}).get("bearing"), gbrief),
                    "target": (df or {}).get("target"), "gain": getattr(sup, "df_gain_note", "")},
             "decode": {"running": sup.running("decode"), "rows": len(dec.get("rows") or []),
                        "alerts": len(alerts), "last_alert": alerts[-1] if alerts else None,
@@ -60,7 +63,7 @@ def live(sup):
             "targets_hit": len({i for r in rows for i in r.get("target_ids", [])}),
             "rec": {"on": REC["on"], "label": REC["label"], "rows": REC["rows"]},
             "hw": hw_present(), "blades": len(C.list_blades()), "auto": AUTO["log"][-5:],
-            "rig": RC.summary(sup),
+            "rig": RC.summary(sup), "gps": gbrief,
             "pi": {"enabled": pi_on(), "ok": pi_state()["ok"]} if pi_on() else None}
 
 
@@ -79,7 +82,7 @@ def part(sup, name, q):
         return {"df": d, "timings": _timings(sup), "mode": sup.df_mode, "spacing": sup.spacing,
                 "running": sup.running("df"), "gain": getattr(sup, "df_gain_note", ""),
                 "blade": blade_for("df"), "wifi_target": sup.wifi_target, "freq_target": sup.freq_target,
-                "log": log_lines(sup, "df", 80)}
+                "log": log_lines(sup, "df", 80), "gps": gps_state(sup)}
     if name == "tools":
         tools = [t for t in TOOLS if t["k"] not in ("modem", "modem2g", "modem5g")]
         att = _attempts(sup)
@@ -98,6 +101,8 @@ def part(sup, name, q):
                 "pi": pi_state(),
                 "gain": G.summary(), "targets": read_targets(), "spacing": sup.spacing, "auto": AUTO["log"],
                 "field": field()}
+    if name == "gps":
+        return gps_state(sup)
     if name == "rigcheck":
         v = RC.check(sup)
         v["heal"] = heal_state()
@@ -218,6 +223,8 @@ def post(sup, path, b):
                     else:
                         msgs.append(sup.start(name))
         return {"msg": "; ".join(msgs) or "nothing to do"}
+    if path == "gps":
+        return gps_action(sup, b)
     if path == "rigcheck":
         v = RC.check(sup, probe=bool(b.get("probe")))
         c = v["count"]

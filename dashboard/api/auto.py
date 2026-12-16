@@ -141,6 +141,11 @@ def start_auto_thread(sup):
             except Exception as e:                       # noqa: BLE001
                 _auto_note("self-heal error: %s" % e)
             try:
+                from dashboard.api.gps import gps_tick
+                gps_tick(sup)
+            except Exception as e:                       # noqa: BLE001
+                _auto_note("GPS error: %s" % e)
+            try:
                 auto_tick(sup)
             except Exception as e:                       # noqa: BLE001
                 _auto_note("auto error: %s" % e)

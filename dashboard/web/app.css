@@ -239,3 +239,14 @@ pre.term { margin: 0; background: #07090c; color: #c9d4df; padding: 8px 10px; bo
   .g2 { grid-template-columns: 1fr; }
   #page { padding: 10px 10px 40px; }
 }
+
+/* DF page: Where is it? map (no tiles: track, bearing lines, best fit) */
+.locmap { width: 100%; height: auto; max-height: 300px; display: block; }
+.locmap .map-bg { fill: var(--bg2, rgba(127,127,127,.06)); stroke: var(--line, rgba(127,127,127,.25)); }
+.locmap .ray { stroke: var(--accent); stroke-width: 1; opacity: .35; fill: none; }
+.locmap .ray.back { stroke-dasharray: 3 3; opacity: .15; }
+.locmap .track { stroke: var(--text, #888); stroke-width: 2; fill: none; opacity: .8; }
+.locmap .est { fill: var(--bad, #e5484d); stroke: #fff; stroke-width: 1.5; }
+.locmap .r95 { fill: var(--bad, #e5484d); fill-opacity: .12; stroke: var(--bad, #e5484d); stroke-width: 1; }
+.locmap .scale { stroke: var(--muted, #888); stroke-width: 2; }
+.locmap .lbl { fill: var(--muted, #888); font-size: 11px; text-anchor: middle; }

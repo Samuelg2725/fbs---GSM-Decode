@@ -389,13 +389,71 @@ def software_items():
 
 
 # --------------------------------------------------------------------------------------------- all
+def gps_items(sup):
+    """The ZED-F9R: plugged in, reader running, fix, heading, PC clock against GPS time."""
+    from dashboard.api.gps import _present
+    from gps import nav as N
+    present, run = _present(), sup.running("gps")
+    st = N.read_state(field(), max_age=None) or {}
+    if not run:
+        if present:
+            return [_item("GPS", "warn", "the ZED-F9R is plugged in but its reader is stopped",
+                          "Start it on the DF page (GPS and heading card)")]
+        return [_item("GPS", "info", "ZED-F9R not plugged in - bearings stay relative to the antennas",
+                      "plug its USB-C into the mini PC; the reader starts by itself")]
+    age = time.time() - float(st.get("t") or 0)
+    if age > 10:
+        return [_item("GPS", "bad", "the reader is running but has written nothing for %.0f s" % age,
+                      "Stop and Start it on the DF page; see the gps log on the Tools page")]
+    if not st.get("connected"):
+        return [_item("GPS", "bad", st.get("err") or "board not found", "check the USB-C cable; if it says "
+                      "permission denied, the dashboard must run with sudo")]
+    out = []
+    if st.get("sim"):
+        out.append(_item("GPS", "info", "SIMULATED drive (the 'simulate' box on the Tools page)"))
+    if st.get("fix_ok"):
+        out.append(_item("GPS fix", "ok", "%s, %s satellites%s" % (st.get("fix_name"), st.get("sats"),
+                         ", ±%.1f m" % st["h_acc_m"] if st.get("h_acc_m") is not None else "")))
+    else:
+        out.append(_item("GPS fix", "warn", "no fix yet (%s satellites)" % (st.get("sats") or 0),
+                         "the GPS antenna needs open sky - on the roof, not inside the van; first fix ~30 s"))
+    src = st.get("heading_src") or ""
+    if st.get("heading") is not None:
+        out.append(_item("Heading", "ok", "%.0f° from %s" % (st["heading"], {"fused": "the GPS + motion sensors",
+                         "course": "the direction of travel", "manual": "the one typed in"}.get(src, src))))
+    else:
+        out.append(_item("Heading", "info", src or "none yet",
+                         "drive a few minutes with turns so the F9R calibrates; until then bearings have no compass "
+                         "direction while parked (or type a heading in on the DF page)"))
+    if not st.get("ubx") and st.get("fix_ok"):
+        out.append(_item("GPS messages", "warn", "only NMEA - no fused heading",
+                         "the board did not take the settings; unplug and plug it in again"))
+    try:
+        with open("/etc/udev/rules.d/77-fbs-modem-ignore.rules") as fh:
+            ruled = "1546" in fh.read()
+    except OSError:
+        ruled = False
+    if not ruled and not st.get("sim") and shutil.which("ModemManager") and subprocess.run(
+            ["systemctl", "is-active", "--quiet", "ModemManager"], timeout=3).returncode == 0:
+        out.append(_item("GPS vs ModemManager", "warn", "ModemManager may poke the GPS board and garble it",
+                         "run once: sudo sh setup/modem_ignore.sh"))
+    off = st.get("clock_offset_s")
+    if off is not None and st.get("fix_ok"):
+        bad = abs(off) > 1.0
+        out.append(_item("PC clock vs GPS", "warn" if bad else "ok", "%+.2f s" % off,
+                         "the mini PC clock is off: DF readings get the wrong position when moving. "
+                         "Turn on time sync: sudo timedatectl set-ntp true" if bad else ""))
+    return out
+
+
 def check(sup, probe=False):
     if probe:
         probe_blades(sup)
     groups = []
     for name, fn in (("Mini PC", lambda: mini_pc(sup)), ("BladeRF", lambda: blade_items(sup)),
                      ("Modem box (Pi)", pi_items), ("Modems", lambda: modem_items(sup)),
-                     ("Tools", lambda: job_items(sup)), ("Software", software_items)):
+                     ("GPS", lambda: gps_items(sup)), ("Tools", lambda: job_items(sup)),
+                     ("Software", software_items)):
         try:
             items = fn()
         except Exception as e:                           # noqa: BLE001 - one broken check must not hide the rest

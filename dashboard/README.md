@@ -24,7 +24,7 @@ It runs as the service `fbs-dashboard` and starts at power-on. It does no radio 
 | Modems | The three modem slots, their roles (2G / 3G / 4G / 5G), start / stop, the modem box (Pi) link |
 | Targets | The target list: cells to watch for, with auto-decode / auto-DF |
 | Decode | The decode service: one blade decoding many cells in turn, its watch list and visit history |
-| DF | Direction finding with one blade (two antennas): live bearing, confidence, clone flag |
+| DF | Direction finding with one blade (two antennas): live bearing, confidence, clone flag; with the GPS (ZED-F9R) the compass bearing, the **GPS and heading** card (fix, heading, antenna offsets) and **Where is it?** (crosses the compass bearings on a small map) |
 | Array (3 blades) | The 4-antenna array: blade roles, check, calibration steps, bearings (off until 3 blades are plugged in) |
 | Tools / scans | Every scan and check tool with its options |
 | Wi-Fi | Access points and the single-channel watch, with DF on a device |

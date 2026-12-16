@@ -56,6 +56,7 @@ python3 lte/decode.py --earfcn 6300
 |---|---|---|
 | `dashboard/` | The web dashboard: server, its API (`api/`), the page (`web/`), the decode service | [dashboard](dashboard/README.md) |
 | `df/` | Direction finding: one blade (2 antennas) and the 3-blade, 4-antenna array; `df/api.py` is the simple API | [df](df/README.md) |
+| `gps/` | Position + heading from the ZED-F9R: compass bearings on every DF reading, "where is it?" | [gps](gps/README.md) |
 | `lte/` | 4G: decode, track a carrier, MIB stream, neighbour lists, interference cancellation | [lte](lte/README.md) |
 | `nr/` | 5G: decode, track | [nr](nr/README.md) |
 | `gsm/` | 2G: scan, track, two antennas, neighbour lists | [gsm](gsm/README.md) |
