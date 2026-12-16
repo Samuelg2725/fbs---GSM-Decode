@@ -40,16 +40,22 @@ P.system = {
       {color: css.getPropertyValue("--bad").trim(), values: h.map(x => x.temp), min: 30, max: 100, unit: "°"},
       {color: css.getPropertyValue("--warn").trim(), values: h.map(x => x.power), min: 0, max: Math.max(30, ...h.map(x => x.power || 0))},
     ]);
-    if (!this.pwrBuilt || this.pwrSig !== JSON.stringify([s.boost, s.profile, s.profiles])) {
-      this.pwrSig = JSON.stringify([s.boost, s.profile, s.profiles]); this.pwrBuilt = true;
+    const fans = s.fans || [];
+    const fanCtl = fans.some(f => f.control), fanFull = fans.some(f => f.full);
+    if (!this.pwrBuilt || this.pwrSig !== JSON.stringify([s.boost, s.profile, s.profiles, fanCtl, fanFull])) {
+      this.pwrSig = JSON.stringify([s.boost, s.profile, s.profiles, fanCtl, fanFull]); this.pwrBuilt = true;
       $("#s-pwr").innerHTML = `<h3>Power and boost</h3><div class="row"><span>CPU boost</span>${s.boost === null || s.boost === undefined ? `<span class="muted">not available on this PC</span>` : `<button class="toggle ${s.boost ? "on" : ""}" id="s-boost"></button><span class="muted">${s.boost ? "on - fastest, hottest" : "off - cooler, less power"}</span>`}</div>
         <div class="row" style="margin-top:10px"><span>Power profile</span>${(s.profiles || []).length ? `<div class="seg">${s.profiles.map(p => `<button data-prof="${esc(p)}" class="${p === s.profile ? "on" : ""}">${esc(p)}</button>`).join("")}</div>` : `<span class="muted">not available on this PC</span>`}</div>
-        <div class="hint">Boost off keeps the CPU well under its temperature limit for long field runs; the decoders lose a little speed. Needs the dashboard run with sudo.</div>`;
+        <div class="row" style="margin-top:10px"><span>Fan full speed</span>${fanCtl ? `<button class="toggle ${fanFull ? "on" : ""}" id="s-fan"></button><span class="muted">${fanFull ? "full speed" : "automatic"}</span>` : `<span class="muted">run by the BIOS on this PC - set its fan mode to Performance / Full (Del or F2 at boot)</span>`}</div>
+        <div class="hint">Boost off keeps the CPU well under its temperature limit for long field runs; the decoders lose a little speed. Needs the dashboard run with sudo.
+        A high temperature at low total CPU is normal on this PC: one busy decoder runs one core at full boost (see the per-thread bars) - boost off cools it most.</div>`;
       if ($("#s-boost")) $("#s-boost").onclick = () => v2("system", {boost: !s.boost});
+      if ($("#s-fan")) $("#s-fan").onclick = () => v2("system", {fan_full: !fanFull});
       $$("[data-prof]", $("#s-pwr")).forEach(b => b.onclick = () => v2("system", {profile: b.dataset.prof}));
     }
     const temps = s.temps || [];
-    $("#s-temps").innerHTML = `<h3>Temperatures</h3>${temps.length ? `<div class="kv">${temps.map(t => `<span>${esc(t.chip)} ${esc(t.label || "")}</span><span class="${t.c >= 85 ? "err" : ""}">${fx(t.c, 1)} &deg;C${t.crit ? ` <span class="faint">(limit ${t.crit})</span>` : ""}</span>`).join("")}</div>` : `<span class="muted">no temperature sensors found</span>`}`;
+    const fanTxt = fans.length ? `<div class="kv" style="margin-top:8px">${fans.map(f => `<span>${esc(f.chip)} ${esc(f.label)}</span><span>${isNum(f.rpm) ? f.rpm + " rpm" : "&ndash;"}${f.full ? ` <span class="faint">(full)</span>` : ""}</span>`).join("")}</div>` : `<div class="hint">No fan sensor visible to Linux (the BIOS runs the fan).</div>`;
+    $("#s-temps").innerHTML = `<h3>Temperatures</h3>${temps.length ? `<div class="kv">${temps.map(t => `<span>${esc(t.chip)} ${esc(t.label || "")}</span><span class="${t.c >= 85 ? "err" : ""}">${fx(t.c, 1)} &deg;C${t.crit ? ` <span class="faint">(limit ${t.crit})</span>` : ""}</span>`).join("")}</div>` : `<span class="muted">no temperature sensors found</span>`}${fanTxt}`;
     const jobs = Object.entries(j.jobs || {}).filter(([, v]) => v.running).map(([k, v]) => Object.assign({name: k}, v));
     this.jobs.set(jobs);
     this.procs.set(j.top || []);

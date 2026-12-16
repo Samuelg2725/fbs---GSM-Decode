@@ -84,7 +84,32 @@ def mini_pc(sup):
     if t is not None:
         st = "bad" if t >= 90 else "warn" if t >= 80 else "ok"
         out.append(_item("CPU temperature", st, "%.0f °C" % t,
-                         "" if st == "ok" else "give it air, or turn CPU boost off on the System page"))
+                         "" if st == "ok" else "CPU boost off on the System page (cools it most), fan full speed, "
+                                               "keep its vents clear"))
+    fl = snap.get("fans") or []
+    if fl:
+        rpms = [f["rpm"] for f in fl if f.get("rpm") is not None]
+        if rpms and not any(rpms) and t is not None and t >= 70:
+            out.append(_item("Fan", "bad", "not spinning at %.0f °C" % t, "check the fan; set the BIOS fan mode to "
+                                                                          "Performance / Full"))
+        else:
+            out.append(_item("Fan", "ok", ", ".join("%s rpm" % r for r in rpms) or "found (no speed sensor)"))
+    else:
+        out.append(_item("Fan", "info", "not visible to Linux - the BIOS runs it",
+                         "if it runs hot: BIOS fan mode Performance / Full (Del or F2 at boot)"))
+    hist = [h for h in MON.history()[-15:] if h.get("per")]
+    if len(hist) >= 5:
+        busy = sum(1 for h in hist if max(h["per"]) >= 90)
+        tot = sum(h["cpu"] or 0 for h in hist) / len(hist)
+        if busy >= 0.7 * len(hist) and tot < 50:
+            top = (MON.top(1, "cpu") or [{}])[0]
+            out.append(_item("CPU load", "info", "one core flat out while the total is only %.0f%% - busiest: %s "
+                             "(%.0f%% = one core)" % (tot, (top.get("cmd") or "?")[:60], top.get("cpu") or 0),
+                             "normal: that tool does its heavy work in one thread, so it runs one core at full boost - "
+                             "that is why the temperature is high at low total CPU. CPU boost off cools it most"))
+        else:
+            out.append(_item("CPU load", "ok", "%.0f%% total, spread over the cores" % tot))
+
     mem = snap.get("mem") or {}
     if mem.get("total_mb"):
         pc = 100.0 * mem.get("used_mb", 0) / mem["total_mb"]
@@ -120,7 +145,12 @@ def probe_blades(sup):
             fw = [ln.split(":", 1)[1].strip() for ln in txt.splitlines() if "Firmware version" in ln]
             fpga = [ln.split(":", 1)[1].strip() for ln in txt.splitlines() if "FPGA version" in ln]
             if rc == 0 and fpga and "unknown" not in fpga[0].lower():
-                res[s] = _item(name, "ok", "opens OK - firmware %s, FPGA %s" % ((fw or ["?"])[0], fpga[0]))
+                try:
+                    rb = _readback(s)
+                except Exception as e:                   # noqa: BLE001
+                    rb = "clock read-back failed: %s" % e
+                res[s] = _item(name, "ok", "opens OK - firmware %s, FPGA %s%s" % ((fw or ["?"])[0], fpga[0],
+                                                                               "; " + rb if rb else ""))
             elif rc == 0:
                 res[s] = _item(name, "warn", "opens, but no FPGA loaded (%s)" % (fpga or ["?"])[0],
                                "check the FPGA image is installed (setup/ubuntu.sh)")
@@ -128,6 +158,43 @@ def probe_blades(sup):
                 last = (txt.splitlines() or ["no answer"])[-1][:160]
                 res[s] = _item(name, "bad", "did not open: %s" % last, "unplug it, plug it back in, test again")
     _PROBE.update(t=time.time(), v=res)
+
+
+def _usb_controller(usb):
+    """The PCI address of the USB host controller a device hangs off (USB 2 and 3 ports of one controller share it)."""
+    try:
+        p = "/sys/bus/usb/devices/usb%s" % usb.split("-")[0]
+        if not os.path.exists(p):
+            return None
+        return os.path.basename(os.path.dirname(os.path.realpath(p))) or None
+    except (OSError, IndexError):
+        return None
+
+
+def _readback(serial):
+    """Open a blade and read its clock source, clock out and RF chip temperature -> text."""
+    import ctypes as ct
+    from df.radio.bladerf import Blade, Lib
+    b = Blade(Lib(), serial, "probe")
+    got = []
+    try:
+        lib, dev = b.L.lib, b.dev
+        for fn, typ, show in (("bladerf_get_clock_select", ct.c_int,
+                               lambda v: "clock: %s" % ("EXTERNAL (from CLK IN)" if v == 1 else "own (onboard)")),
+                              ("bladerf_get_clock_output", ct.c_bool,
+                               lambda v: "clock out: %s" % ("ON" if v else "off")),
+                              ("bladerf_get_rfic_temperature", ct.c_float, lambda v: "RF chip %.0f °C" % v)):
+            try:
+                f = getattr(lib, fn)
+                f.argtypes = [ct.c_void_p, ct.POINTER(typ)]
+                v = typ()
+                if f(dev, ct.byref(v)) == 0:
+                    got.append(show(v.value))
+            except Exception:                            # noqa: BLE001 - an older library lacks some calls
+                continue
+    finally:
+        b.close()
+    return ", ".join(got)
 
 
 def blade_items(sup):
@@ -144,13 +211,32 @@ def blade_items(sup):
         sp = b.get("speed_mbps")
         role = {"decode": "decode", "df": "DF"}.get(b.get("role"), b.get("role") or "no role set")
         name = "Blade %s… (%s)" % (b["serial"][:8], role)
+        ctl = _usb_controller(b["usb"])
+        b["ctl"] = ctl
         if sp and sp >= 5000:
-            out.append(_item(name, "ok", "USB 3 (%d Mb/s) on port %s" % (sp, b["usb"])))
+            out.append(_item(name, "ok", "USB 3 (%d Mb/s) on port %s, USB controller %s" % (sp, b["usb"], ctl or "?")))
         else:
             out.append(_item(name, "warn", "only USB 2 (%s Mb/s) on port %s - too slow for wide captures" %
                              (sp or "?", b["usb"]), "use a blue USB 3 port and a USB 3 cable, no hub"))
         if b["serial"] in _PROBE["v"]:
             out.append(_PROBE["v"][b["serial"]])
+    by_ctl = {}
+    for b in bl:
+        if b.get("ctl"):
+            by_ctl.setdefault(b["ctl"], []).append(b["serial"][:8])
+    for ctl, ser in by_ctl.items():
+        if len(ser) >= 2:
+            out.append(_item("USB sharing", "warn", "blades %s share one USB controller (%s) - they split its bandwidth"
+                             % (" + ".join(ser), ctl), "move one blade to a port on another controller (often the "
+                             "other side or the back of the PC), then Check again"))
+    try:
+        from dashboard.stats import blade_temp
+        bt = blade_temp(probe=False)
+    except Exception:                                    # noqa: BLE001
+        bt = None
+    if bt is not None:
+        out.append(_item("Blade temperature", "warn" if bt >= 80 else "ok", "%.0f °C" % bt,
+                         "give the blade air / a heatsink; phase drifts as it heats" if bt >= 80 else ""))
     present = {b["serial"] for b in bl}
     for serial, role in roles.items():
         if role and serial not in present:
@@ -187,6 +273,18 @@ def pi_items():
         st = "warn" if abs(off) > 2 else "ok"
         out.append(_item("Pi clock", st, "%+.1f s from this PC" % off,
                          "" if st == "ok" else "run setup/timeserver.sh so the Pi takes its time from this PC"))
+    th = ps.get("pi_throttled")
+    if th is not None:
+        if th & 0x1:
+            out.append(_item("Pi power", "bad", "UNDER-VOLTAGE now - the modems will drop out",
+                             "use the official 27 W Pi 5 supply and a short cable; a powered USB hub for the modems"))
+        elif th & 0x10000:
+            out.append(_item("Pi power", "warn", "under-voltage happened since it started (OK now)",
+                             "the supply dips under load (modems starting): official 27 W supply / powered USB hub"))
+        elif th & 0x4 or th & 0x40000:
+            out.append(_item("Pi power", "warn", "the Pi slowed itself down (heat or power)", "check its fan / supply"))
+        else:
+            out.append(_item("Pi power", "ok", "no under-voltage"))
     t = ps.get("pi_temp")
     if t is not None:
         st = "bad" if t >= 85 else "warn" if t >= 75 else "ok"

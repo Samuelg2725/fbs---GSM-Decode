@@ -1,7 +1,8 @@
 """python3 -m df.tests            every DF self-test (two-antenna and 4-antenna array), ~3 min
-python3 -m df.tests array      only the array; other names: basic lte nr gsm umts wifi"""
+python3 -m df.tests array      only the array; other names: basic lte nr gsm umts wifi coherence"""
 import sys
 
+from df.coherence import selftest as coherence_selftest
 from df.tests import array, basic, gsm, lte, nr, umts, wifi
 
 SUITES = {
@@ -12,6 +13,7 @@ SUITES = {
     "gsm": [gsm.gsm_gated_selftest, gsm.gsm_stream_selftest],
     "umts": [umts.umts_gated_selftest],
     "array": [array.selftest],
+    "coherence": [coherence_selftest],
 }
 
 

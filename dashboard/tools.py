@@ -197,6 +197,10 @@ TOOLS = [
  {"k": "modem_timing", "desc": "Times how fast the modems scan each band.", "label": "Modem timing (2G+4G)", "group": "Check - modem and SDR side by side", "family": "none",
   "base": ["modems/timing.py"], "cont": True, "sdr": False, "target": None,
   "opts": [{"k": "perband", "label": "per-band", "type": "check", "flag": "--per-band"}]},
+ {"k": "coherence", "desc": "Bench test for direction finding with ONE blade: TX1 -> splitter -> RX1 + RX2 (50-ohm caps on spare splitter outputs, no antennas). Checks frequency lock, drift, phase offset and jitter. 'watch min' logs thermal phase drift for that many minutes.", "label": "Phase coherence (1 blade)", "group": "Check - DF hardware", "family": "none",
+  "base": ["df/coherence.py"], "cont": False, "sdr": True, "target": None,
+  "opts": [{"k": "mhz", "label": "MHz", "type": "num", "flag": "--mhz"},
+           {"k": "watch", "label": "watch min", "type": "num", "flag": "--watch"}]},
  # ---- neighbours & signal -----------------------------------------------------------------------------------
  {"k": "gsm_neigh", "desc": "Reads a 2G cell's neighbour list.", "label": "GSM neighbours", "group": "Extras", "family": "gsm",
   "base": ["gsm/neighbours.py"], "cont": False, "sdr": True, "need_target": True,

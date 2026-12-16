@@ -79,6 +79,8 @@ class FakeLibBladeRF(object):
             d["start"] = int((time.time() - self.t0) * self.rate)
         if ch == 1:
             self.tx_on = bool(on)
+            if on:
+                self.sig = None                               # a new TX signal: taken from the next sync_tx
         return 0
 
     def bladerf_sync_tx(self, dev, ptr, n, meta, timeout):

@@ -455,3 +455,26 @@ wanted job that died; heal adds:
 - tool logs over 100 MB -> trimmed in place to the last 10 MB.
 Setting `heal.enabled` (default on), switch on the Rig check page; it is sent to the Pi too. Tested with a fake
 supervisor (each fix, cool-downs, hourly limits, off switch) and in the simulated dashboard; not yet on the real rig.
+
+## 9j. One-blade coherence test, fans, CPU load, more Rig check (16 Dec)
+Things that work with the hardware there is now (one blade, two working modems):
+- `df/coherence.py` (Tools page: "Phase coherence (1 blade)"): bench test for the DF hardware with ONE blade.
+  TX1 -> splitter in, splitter out 1 -> RX1, out 2 -> RX2, 50 Ω caps on the spare outputs, no antennas. Stop the
+  decode first (it needs the blade). Checks frequency lock (250 kHz tone found within 50 Hz), drift, phase offset
+  RX1 vs RX2, jitter and repeatability against the array limits. `--watch MIN` logs the phase every 30 s with the
+  blade and CPU temperature to `~/field/coherence_watch.csv` and says how many degrees it moves per °C and how
+  often to recalibrate. Covers the board's "Phase coherence" items (lock health, drift, inter-channel offset,
+  stability) on one blade now; the same checks run across blades in `df/array/check.py` later.
+  Self-test: `python3 -m df.tests coherence`.
+- Fans: `sysmon.fans()` reads hwmon fans; System page "Fan full speed" switch where Linux can drive the fan
+  (pwm). On most mini PCs the BIOS runs the fan, so the page says to set the BIOS fan mode to Performance / Full.
+  Self-heal: CPU >= 85 °C for 15 s -> fan full (back to auto after 5 min under 70 °C); >= 92 °C -> boost off.
+- CPU load / temperature: the decoders do their heavy work in ONE thread, so one core runs flat out at full
+  boost (~4.3 GHz) while the total is low - that is why it runs 85-90 °C at "low CPU". Normal for this kind of
+  code, not the PC failing to share the load; boost off is the biggest cure. Rig check now says this when it
+  sees it and names the busy process.
+- Rig check additions: which USB controller each blade is on (warns when two blades share one), blade
+  temperature (warn >= 80 °C), fan, CPU load, Pi power (`vcgencmd get_throttled` from the Pi agent: under-voltage
+  now = red, since boot = amber). "Test blades" also reads back clock source / clock out / RF chip temperature.
+Tested: self-tests (array + coherence), Rig check items with fake data, simulated dashboard pages, no JS
+errors. Not yet on the real rig. Needs 2 × SMA 50 Ω terminators for the splitter.

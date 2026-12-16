@@ -83,7 +83,7 @@ class Agent(object):
         return {"agent": VERSION, "host": socket.gethostname(), "time": time.time(), "uptime": time.time() - T_START,
                 "modems": st, "jobs": {k: v for k, v in jobs.items() if k.startswith("m_")},
                 "load": os.getloadavg(), "temp": _cpu_temp(), "watch": sorted(W.WATCH["want"]),
-                "auto": W.AUTO["log"][-10:], "heal": W.heal_state()}
+                "auto": W.AUTO["log"][-10:], "heal": W.heal_state(), "throttled": _throttled()}
 
     def post(self, path, b):
         if path == "modem":
@@ -93,6 +93,25 @@ class Agent(object):
         if path == "settings":
             return W.post(self.sup, "settings", {k: v for k, v in b.items() if k in ("modems", "region", "heal")})
         return {"msg": "unknown request"}
+
+
+_THR = [0.0, None]
+
+
+def _throttled():
+    """The Pi's power / heat flags from `vcgencmd get_throttled` (bit 0 under-voltage now, bit 16 since boot,
+    bit 2 throttled now, bit 18 since boot) -> int, or None. Read at most every 10 s."""
+    if time.time() - _THR[0] < 10:
+        return _THR[1]
+    _THR[0] = time.time()
+    try:
+        import subprocess
+        out = subprocess.run(["vcgencmd", "get_throttled"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             text=True, timeout=3).stdout
+        _THR[1] = int(out.strip().split("=")[1], 16)
+    except Exception:                                    # noqa: BLE001 - not a Pi, or no vcgencmd
+        _THR[1] = None
+    return _THR[1]
 
 
 def _cpu_temp():

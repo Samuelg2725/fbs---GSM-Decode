@@ -32,6 +32,8 @@ Two set-ups:
 | …5 GHz, saving the target's frames as IQ on lock | `sudo python3 df/blade.py --channel 36 --band 5 --mac AA:BB:CC:DD:EE:FF --spacing 0.025 --save-iq lock` |
 | Wi-Fi, continuous (radio never stops; 2 s rolling buffer decoded by 3 workers) | add `--stream` (`--buffer 2 --workers 3`); every burst's own bearing, time and delay goes to `~/field/df_bursts.csv` |
 | Calibrate the cable phase offset on a known source | `sudo python3 df/blade.py --mhz 942.6 --cal 0` then reuse `--cal-phase <rad>` |
+| One blade: phase-coherence bench test (TX1 -> splitter -> RX1 + RX2, 50 Ω caps on spare outputs, no antennas) | `sudo python3 df/coherence.py --mhz 1842.5` (`--sim` / `--selftest` without hardware) |
+| One blade: log how the phase drifts as it warms up | `sudo python3 df/coherence.py --mhz 1842.5 --watch 30` -> `~/field/coherence_watch.csv` |
 | Array: check it without hardware | `python3 df/array/check.py --sim` and `python3 df/array/bearings.py --sim` |
 | Array: name the blades (first time) | `python3 df/array/check.py --a SERIAL_A --b SERIAL_B --c SERIAL_C --save` |
 | Array: check clocks, cables, channels | `python3 df/array/check.py --mhz 1842.5` |

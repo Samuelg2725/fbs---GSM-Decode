@@ -185,6 +185,58 @@ def temperatures():
     return out
 
 
+FAN_SAVED = {}          # pwm path -> its pwm*_enable mode before we set full speed (restored after)
+
+
+def fans():
+    """Every fan the PC shows to Linux -> [{chip, label, rpm, pwm (0-255 or None), control}].
+    control = the PWM file software may write (needs root and a driver that allows it), else None:
+    then the BIOS runs the fan and only the BIOS fan setting changes it."""
+    out = []
+    for d in sorted(glob.glob("/sys/class/hwmon/hwmon*")):
+        chip = _read(os.path.join(d, "name"), "?")
+        idx = set()
+        for f in glob.glob(os.path.join(d, "fan*_input")):
+            idx.add(os.path.basename(f)[3:-len("_input")])
+        for f in glob.glob(os.path.join(d, "pwm[0-9]")):
+            idx.add(os.path.basename(f)[3:])
+        for i in sorted(idx):
+            pwm = os.path.join(d, "pwm%s" % i)
+            ctrl = pwm if (os.path.exists(pwm) and os.path.exists(pwm + "_enable") and os.geteuid() == 0) else None
+            out.append({"chip": chip, "label": _read(os.path.join(d, "fan%s_label" % i)) or "fan %s" % i,
+                        "rpm": _read_int(os.path.join(d, "fan%s_input" % i)),
+                        "pwm": _read_int(pwm) if os.path.exists(pwm) else None, "control": ctrl,
+                        "full": pwm in FAN_SAVED})
+    return out
+
+
+def set_fans_full(on):
+    """Fans to full speed (on) or back to how they were (off). Returns a message."""
+    ctrl = [f["control"] for f in fans() if f["control"]]
+    if not ctrl:
+        return ("this PC's fan is run by its BIOS - Linux cannot set it. Set the BIOS fan mode to Performance / "
+                "Full (press Del or F2 while it boots)")
+    done = 0
+    for pwm in ctrl:
+        try:
+            if on:
+                if pwm not in FAN_SAVED:
+                    FAN_SAVED[pwm] = _read(pwm + "_enable", "2")
+                with open(pwm + "_enable", "w") as fh:
+                    fh.write("1")                        # 1 = manual
+                with open(pwm, "w") as fh:
+                    fh.write("255")
+            else:
+                with open(pwm + "_enable", "w") as fh:
+                    fh.write(FAN_SAVED.pop(pwm, "2") or "2")   # back to its own (automatic) control
+            done += 1
+        except OSError:
+            continue
+    if not done:
+        return "could not set the fan (the dashboard must run with sudo, or the BIOS keeps control of it)"
+    return "fan%s %s" % ("s" if done > 1 else "", "at full speed" if on else "back on automatic")
+
+
 def cpu_temp(temps=None):
     temps = temperatures() if temps is None else temps
     for t in temps:
@@ -368,6 +420,7 @@ class SysMon(object):
             "uptime_s": int(float(up.split()[0])) if up else None, "mem": mem, "temps": temps,
             "cpu_temp": cpu_temp(temps), "power_w": self.power.watts(), "power_src": self.power.source,
             "boost": boost_state(), "profile": platform_profile()[0], "profiles": platform_profile()[1],
+            "fans": fans(),
             "tasks": len(procs), "threads": sum(p["threads"] for p in procs.values()),
             "running": sum(1 for p in procs.values() if p["state"] == "R"),
         }

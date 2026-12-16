@@ -128,4 +128,4 @@ def pi_state():
             "ok": REMOTE["ok"] and age is not None and age < 10, "age_s": round(age) if age is not None else None,
             "err": REMOTE["err"], "offset_s": REMOTE["offset_s"], "rtt_ms": REMOTE["rtt_ms"],
             "pi_host": st.get("host"), "pi_temp": st.get("temp"), "pi_load": (st.get("load") or [None])[0],
-            "pi_uptime": st.get("uptime"), "pi_auto": st.get("auto") or [], "addr": REMOTE.get("addr")}
+            "pi_uptime": st.get("uptime"), "pi_throttled": st.get("throttled"), "pi_auto": st.get("auto") or [], "addr": REMOTE.get("addr")}
