@@ -47,15 +47,19 @@ python3 lte/decode.py --earfcn 6300
 
 - Add `--help` to any command to see every option.
 - Many tools take `--selftest`: it checks the processing on made-up signals, no radio needed.
+  `python3 -m tests` runs all of them (`python3 -m tests quick` skips the slow ones).
 - Ctrl-C stops a tool cleanly and prints its summary table.
 - Each folder's README lists its commands.
 
 ## What is where
 
+Each folder below `dashboard/` is a library with an `api.py` (its plain calls) that another program or
+project can use on its own: see [docs/LIBRARIES.md](docs/LIBRARIES.md).
+
 | Folder | What is in it | README |
 |---|---|---|
 | `dashboard/` | The web dashboard: server, its API (`api/`), the page (`web/`), the decode service | [dashboard](dashboard/README.md) |
-| `df/` | Direction finding: one blade (2 antennas) and the 3-blade, 4-antenna array; `df/api.py` is the simple API | [df](df/README.md) |
+| `df/` | Direction finding: one blade (2 antennas) and the 3-blade, 4-antenna array | [df](df/README.md) |
 | `gps/` | Position + heading from the ZED-F9R: compass bearings on every DF reading, "where is it?" | [gps](gps/README.md) |
 | `lte/` | 4G: decode, track a carrier, MIB stream, neighbour lists, interference cancellation | [lte](lte/README.md) |
 | `nr/` | 5G: decode, track | [nr](nr/README.md) |
@@ -64,12 +68,13 @@ python3 lte/decode.py --earfcn 6300
 | `wifi/` | Wi-Fi: access points, one-channel watch | [wifi](wifi/README.md) |
 | `modems/` | The Calyx and Quectel modems: scans, lock, timing, the modem doctor | [modems](modems/README.md) |
 | `pi/` | The modem box agent (Raspberry Pi) | [pi](pi/README.md) |
-| `sdr/` | Radio helpers: nonstop IQ stream, LimeSDR, HackRF, IQ files | [sdr](sdr/README.md) |
-| `tools/` | Checks you run by hand: modem vs SDR, antenna check, rig watch | [tools](tools/README.md) |
-| `core/` | Shared helpers: tables and colours, pcap writer, frequencies, learned gains | [core](core/README.md) |
+| `sdr/` | The radios: BladeRF and LimeSDR capture, nonstop IQ stream, HackRF, IQ files | [sdr](sdr/README.md) |
+| `tools/` | Checks you run by hand: modem vs SDR, antenna check, rig watch, the library layer check | [tools](tools/README.md) |
+| `core/` | Shared helpers: tables and colours, pcap writer, frequencies, learned gains, the decoder → DF target file |
+| `tests/` | `python3 -m tests`: every self-test in one run, plus the check of each library's `api.py` | | [core](core/README.md) |
 | `setup/` | Install and service scripts (mini PC and Pi) | [setup](setup/README.md) |
 | `native/` | Our C / C++ additions to srsRAN (built by `setup/ubuntu.sh`) | [native](native/README.md) |
-| `docs/` | `HANDOVER.md` (state of the project, decisions, next steps), `NOTES.md` (test findings), `system_spec_3blade.md` (array hardware) | |
+| `docs/` | `LIBRARIES.md` (the libraries, their APIs and how to reuse them), `HANDOVER.md` (state of the project, decisions, next steps), `NOTES.md` (test findings), `system_spec_3blade.md` (array hardware) | |
 | `third_party/` | pycrate (3G message decoding), bundled because the rig is offline in the field | |
 
 `webdash.py` at the top is only the old name of the dashboard, kept so a dashboard service set up before the

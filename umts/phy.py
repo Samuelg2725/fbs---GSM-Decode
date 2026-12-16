@@ -17,6 +17,8 @@ were checked against an open-source 3G base station implementation.
 """
 import numpy as np
 
+from core.cell_freq import UMTS_DL                     # one 3G band table for the whole project
+
 CHIP = 3.84e6
 OS = 2                                                 # samples per chip
 FS = CHIP * OS                                         # 7.68 Msps
@@ -26,9 +28,7 @@ ROLLOFF = 0.22
 L18 = (1 << 18) - 1
 
 # ------------------------------------------------------------------------------------------ bands
-# (first DL UARFCN, last, offset MHz, band): DL MHz = offset + UARFCN / 5
-UMTS_DL = ((10562, 10838, 0, "I"), (9662, 9938, 0, "II"), (1162, 1513, 1575, "III"), (1537, 1738, 1805, "IV"),
-           (4357, 4458, 0, "V"), (2937, 3088, 340, "VIII"), (712, 763, 735, "XIX"))
+# UMTS_DL (core/cell_freq.py): (first DL UARFCN, last, offset MHz, band); DL MHz = offset + UARFCN / 5
 BAND_DL = {b: (lo, hi, off) for lo, hi, off, b in UMTS_DL}
 
 

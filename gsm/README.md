@@ -9,6 +9,7 @@ every decoded message in a pcap file in `~/field/pcap/` (Wireshark).
 | `dual.py` | The same with both antennas (RX1 and RX2 at different gains) |
 | `neighbours.py` | Which channels each cell tells phones to measure (System Information 2 / 2bis / 2ter) |
 | `freqlist.py` | Decoder for GSM frequency lists (used by `neighbours.py`) |
+| `api.py` | The plain calls other programs should use (see `docs/LIBRARIES.md`) |
 
 Run from the repository folder (`cd ~/fbs-upload`, and `export LD_LIBRARY_PATH=/usr/local/lib` for the blade). Add `--help` to any command for every option, `--selftest` (where offered) to check it on made-up signals with no radio. Ctrl-C stops a tool cleanly and prints its summary.
 

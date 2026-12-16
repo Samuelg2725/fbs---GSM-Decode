@@ -83,9 +83,9 @@ order of how often they get missed:
 ## 5. Modems
 
 The cellular modems (e.g. Quectel-class) each take a USB lane and SIM. Count them in the USB-bandwidth budget
-above. **CONFIRM** exact modem models/bands wanted with Chris.
+above. **CONFIRM** the exact modem models and bands wanted.
 
-## 6. Open questions for Chris before ordering
+## 6. Open questions before ordering
 
 1. Fixed, vehicle, or drone mount? (Drives size/power/weight and whether we need adjustable per-band arrays.)
 2. Which bands are in scope first? (Sets the antenna spacing design.)

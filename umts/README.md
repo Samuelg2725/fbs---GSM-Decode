@@ -5,6 +5,7 @@
 | `decode.py` | Scan 3G bands: carriers, scrambling codes (PSC), BCH -> operator, LAC, RAC, Cell ID |
 | `phy.py` | The 3G physical layer: codes, cell search, CPICH, BCH decoding, and a synthetic test signal |
 | `rrc.py` | 3G system information (ASN.1, using the bundled pycrate in `third_party/`) |
+| `api.py` | The plain calls other programs should use (see `docs/LIBRARIES.md`) |
 
 Run from the repository folder (`cd ~/fbs-upload`, and `export LD_LIBRARY_PATH=/usr/local/lib` for the blade). Add `--help` to any command for every option, `--selftest` (where offered) to check it on made-up signals with no radio. Ctrl-C stops a tool cleanly and prints its summary.
 

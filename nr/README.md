@@ -4,6 +4,7 @@
 |---|---|
 | `decode.py` | Scan 5G bands: sync blocks, PCI and beams, MIB, and for standalone cells SIB1 (NR Cell ID, TAC, operator) |
 | `track.py` | Stay on one or more SSB frequencies and keep checking the cells there (the 5G version of `lte/track.py`) |
+| `api.py` | The plain calls other programs should use (see `docs/LIBRARIES.md`) |
 
 The decoding itself runs in the `nr_decode` helper built from `native/srsran/` (`setup/ubuntu.sh` builds it).
 

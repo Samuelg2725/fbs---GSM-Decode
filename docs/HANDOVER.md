@@ -1,6 +1,6 @@
 # FBS rig - handover notes (December 2026)
 
-Everything another assistant needs to carry on with this project. Read this first, then `README.md` (the folder map;
+Everything needed to carry on with this project. Read this first, then `README.md` (the folder map;
 each folder has its own README with its commands) and `docs/NOTES.md` (test findings). The 3-blade plan is in `docs/system_spec_3blade.md`.
 
 ---
@@ -32,9 +32,8 @@ to `/boot/firmware/config.txt` on the official 27 W supply. If modems keep dropp
 
 - Dashboard: `http://10.1.0.51:8000` from the Mac (the mini PC). The old page is at `/classic`.
 - Repo on the mini PC: `~/fbs-upload`. Results and logs: `~/field` (the real user's home, even under sudo).
-- GitHub: `samuelg2725/fbs---gsm-decode`, work branch **`claude/wifi-df-per-burst`**.
-- **Never ask for, repeat or store passwords.** (Passwords were pasted into an earlier chat; the user was told
-  to change the Pi password.)
+- GitHub: `samuelg2725/fbs---gsm-decode`. The mini PC's checkout already tracks the work branch, so `git pull` is enough.
+- **Passwords never go in code, docs, logs or commits.** The update scripts ask for them when needed.
 
 ---
 
@@ -126,7 +125,7 @@ The Pi uses the same `dashboard/api/` code, so **both must be updated** after a 
 - `modems/calyx_scan.py` - Calyx `AT^NETSCAN` scans. `--rat gsm|umts|lte|all`, and several at once
   (`--rat gsm umts`). `--usb 3-1` binds to one socket. `--pick` hands the strongest 4G cell to DF auto mode.
   A port lock (`/tmp/fbs_modem_<usb>.lock`) stops two scans sharing a modem.
-  **Fixed this session:** a port that hung up mid-scan (modem reset / USB drop) used to spin at 100% CPU with
+  **Fixed:** a port that hung up mid-scan (modem reset / USB drop) used to spin at 100% CPU with
   the scan timer climbing forever; now it prints "the modem's port closed - waiting for the modem to come
   back", waits up to 60 s, else exits and the watchdog restarts it after 20 s.
   **Hung scans:** a scan with no answer after `--timeout` (now 180 s, was 600 s) counts as a hang: the modem's
@@ -159,7 +158,7 @@ LTE decoding uses a patched srsRAN (`pdsch_ue`, SIB1 soft combining, `sib1_regen
 5G uses a srsRAN-based `nr_decode` helper. Track tools (`lte/track.py`, `nr/track.py`, GSM track) stay on chosen
 channels: quick "still there" check each cycle, full decode every N cycles.
 
-### 3G (added this session) - `umts/phy.py`, `umts/rrc.py`, `umts/decode.py`, `third_party/pycrate`
+### 3G - `umts/phy.py`, `umts/rrc.py`, `umts/decode.py`, `third_party/pycrate`
 
 - Records each band at 30.72 Msps, finds 5 MHz carriers, P-SCH search (robust z-score), brute-force primary
   scrambling code search on the CPICH (PSC 0-511), CFO + timing tracking, BCH (P-CCPCH, conv K=9 Viterbi +
@@ -180,7 +179,7 @@ point the array at the target, press Zero; stored per frequency in `~/field/df_c
 
 Gated modes (only the chosen cell's own signal feeds the bearing, so a clone or neighbour on the same channel
 does not pull it): LTE EARFCN+PCI, GSM ARFCN+BSIC (`--stream`), 5G NR-ARFCN+PCI (`--stream`), Wi-Fi MAC, and
-**3G UARFCN+PSC** (`df/blade.py --uarfcn 10737 --psc 123 --spacing 0.1`, CPICH-gated, added this session; self-
+**3G UARFCN+PSC** (`df/blade.py --uarfcn 10737 --psc 123 --spacing 0.1`, CPICH-gated; self-
 test: 24.6 deg for an expected 25). Per-burst readings: `~/field/df_bursts.csv`; readings: `~/field/df.csv`.
 
 ---
@@ -195,7 +194,7 @@ modem power. Targets (`~/field/targets.json`) with auto-decode / auto-DF are act
 
 ---
 
-## 8. Everything changed in the last sessions (newest last)
+## 8. Change log (newest last)
 
 1. Second Calyx on the dashboard: USB slot binding so two Calyx with the same serial each keep their own
    socket (`dashboard/api/modems.py` `slot_device`); clearer "no free Calyx" message.
@@ -312,7 +311,7 @@ fingerprint to DF); **blades B + C = one 4-element coherent DF array** (2 antenn
 
 ---
 
-## 10. Gotchas
+## 10. Known pitfalls
 
 - RX1 and RX2 on one blade share the tuner (same frequency/rate) but have independent gains.
 - `bladeRF-cli rx config n=` counts samples of both channels; set gains after `rx config`.
@@ -323,13 +322,13 @@ fingerprint to DF); **blades B + C = one 4-element coherent DF array** (2 antenn
 - The "x clear" above each table only hides rows on screen; Remove / Clear the watch list changes real state.
 - Front-end changes need a hard refresh.
 
-## 11. How the user likes to work
+## 11. Working conventions
 
-- Short, simple, practical answers. Plain language.
+- Plain language in docs, messages and the dashboard.
 - Commands to type on the rig: each in its own code block, ready to copy.
-- Test before saying it works; say plainly what was tested on real hardware vs simulated.
-- Commit to `claude/wifi-df-per-burst` and push; then give the update commands (git pull, setup/update_pi.sh if the
-  Pi is affected, restart fbs-dashboard, hard refresh).
+- Test before saying it works; say plainly what was tested on real hardware vs simulated (`python3 -m tests`).
+- After pushing: git pull on the mini PC, setup/update_pi.sh if the Pi is affected, restart fbs-dashboard, hard
+  refresh the page.
 
 
 ## Decode page: time explanations
@@ -480,7 +479,7 @@ Tested: self-tests (array + coherence), Rig check items with fake data, simulate
 errors. Not yet on the real rig. Needs 2 × SMA 50 Ω terminators for the splitter.
 
 ## 9k. GPS + heading (ZED-F9R), compass bearings, "where is it?" (16 Dec)
-New folder `gps/` (README there). The colleague's SparkFun ZED-F9R plugs into the mini PC by USB-C.
+New folder `gps/` (README there). The SparkFun ZED-F9R plugs into the mini PC by USB-C.
 - `gps/reader.py` (Tools: "GPS + heading (ZED-F9R)"; the dashboard starts it when the board appears, stays
   stopped if someone stops it until re-plugged). Switches on UBX NAV-PVT / NAV-ATT / ESF-STATUS (RAM + BBR only)
   and writes `~/field/gps.json`, `gps_track.csv`. It tails `df.csv` (one blade) and `array_df.csv` (array) and
@@ -494,7 +493,7 @@ New folder `gps/` (README there). The colleague's SparkFun ZED-F9R plugs into th
   best fit, 95 % circle). Settings `gps.df_offset / array_offset / manual_heading / auto`.
 - Rig check "GPS" group: plugged in / reader running / fix / heading source / NMEA-only / PC clock vs GPS time /
   ModemManager. `setup/modem_ignore.sh` now also tells ModemManager to ignore u-blox (1546).
-- Tested: `python3 -m df.tests gps` (message decoding split across reads, heading choice, true + mirror bearings,
+- Tested: `python3 -m tests gps` (message decoding split across reads, heading choice, true + mirror bearings,
   DF tagging with interpolation, locate), and the simulated dashboard end to end (simulated drive + made-up DF
   readings -> located within a few metres). Not yet with the real board. Set the antenna offset on a known mast.
 
@@ -515,3 +514,23 @@ Before: `SDR=lime` by hand for the decoders only, one channel. Now:
   environment with pretend hardware; Settings and Rig check pages. BladeRF self-tests all still pass.
   Not yet with a real Lime.
 
+
+## 9m. Libraries with an api.py each, one test command, wording pass (16 Dec)
+Goal: any folder can be lifted into a future project and used through a short, stable set of calls.
+Guide: `docs/LIBRARIES.md` (layers, each library's API and dependencies, how to reuse one).
+- Every library has an `api.py` front door: `core`, `sdr`, `gps`, `modems`, `lte`, `gsm`, `nr`, `umts`, `wifi`
+  (`df/api.py` already existed). Each starts with a usage example.
+- Layers: core → sdr / gps / modems → lte / gsm → nr / umts / wifi → df → programs (dashboard, pi, tools, tests).
+  A library imports only from lower layers; `tools/check_layers.py` enforces it (one allowed exception:
+  the program `nr/track.py` uses `df/`).
+- Moves to make the layers hold (old import names still work where code outside used them):
+  - BladeRF / LimeSDR capture (`LibRadio`, `capture_raw`, `to_iq`, `RADIO`, `CAPTURE_T`) moved from
+    `lte/decode.py` to `sdr/radio.py`; `lte/decode.py` re-exports the names.
+  - The decoder → DF target file moved from `df/handover.py` to `core/df_target.py`.
+  - 3G and 5G band tables moved into `core/cell_freq.py`; `cpu_temp()` into `core/common.py`
+    (`df/coherence.py` no longer imports the dashboard).
+- `python3 -m tests` runs every self-test (layers, APIs, DF, GPS, locate, Lime, LTE, 5G, 3G, Wi-Fi);
+  `python3 -m tests quick` skips the slow ones; `python3 -m tests gps lime` runs just those.
+  `python3 -m df.tests` is now DF only.
+- Wording pass over READMEs, docs and comments: consistent with the current files and commands, no personal
+  names, no informal notes.

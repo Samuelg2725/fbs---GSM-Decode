@@ -61,13 +61,13 @@ for b in DF.array_bearings(X, cal, "lte", 21, f, spacing=0.05):
 |---|---|
 | `api.py` | The simple API above |
 | `blade.py` | The 2-antenna DF command (and every name older code used as `import df.blade as D`) |
-| `handover.py` | The decoder -> DF handover file (`~/field/df_target.json`, a cell's fingerprint) |
+| `coherence.py` | One-blade phase-coherence bench test (TX1 → splitter → RX1 + RX2), `--watch` for warm-up drift |
 | `consts.py`, `channels.py`, `dsp.py`, `bearing.py`, `cal.py`, `output.py` | Shared numbers, channel -> MHz, small signal helpers, 2-antenna bearing, 2-antenna zero offset, CSV / printed output |
 | `gate/` | Find ONE target in a capture: `lte.py`, `nr.py`, `gsm.py`, `umts.py`, `wifi.py` |
 | `run/` | The 2-antenna DF loops per technology, and `watch.py` (follow the dashboard's target) |
 | `array/` | 4 antennas: `geometry.py`, `doa.py` (MUSIC / Capon / Bartlett), `cal.py` (calibration, checks, splitter), `gating.py`, `config.py`, `control.py` (cable steps), `workflow.py`, and the commands `check.py`, `bearings.py` |
 | `radio/` | The hardware: `bladerf.py` (libbladeRF), `stream.py` (nonstop RX, looping TX), `array.py` (blades B + C on a shared clock), `sim.py` (no-hardware stand-ins) |
-| `tests/` | Self-tests: `python3 -m df.tests` (all) or `python3 -m df.tests array` (one) |
+| `tests/` | Self-tests: `python3 -m df.tests` (all DF) or `python3 -m df.tests array` (one); `python3 -m tests` runs every library's |
 
 A separate tool (does not change the decoders). Holds ONE target frequency and compares the signal on the
 BladeRF's two coherent channels (RX1, RX2) to give a BEARING to the transmitter, with a confidence. It gives an
@@ -85,7 +85,7 @@ lengths, spacing <= half a wavelength at the target.
 
 Direction-find whatever the decoders found: a Wi-Fi AP by its MAC (with --mhz), or a cell by its channel number
 (--earfcn 4G, --arfcn 2G, --nr-arfcn/--gscn 5G). Every bearing in ~/field/df.csv is tagged with what it points at,
-so a MAC or cell ID is tied to its direction. wifi/watch.py prints the ready-made df_blade command, MAC included.
+so a MAC or cell ID is tied to its direction. wifi/watch.py prints the ready-made df/blade.py command, MAC included.
 
 Key options:
 
@@ -106,6 +106,8 @@ rotate the pair so the target is off to the side. One baseline cannot tell front
 cross bearings from two spots, or move, to turn a direction into a location.
 
 #### Decoder -> DF handover (point at ONE specific cell, even when its EARFCN+PCI is cloned)
+
+The file format and its reader / writer are in `core/df_target.py` (both the decoders and the DF use it).
 
 An EARFCN and PCI are not unique - a fake base station clones them on purpose - so the decoder hands the DF the
 cell's whole fingerprint (PCI, frequency error/CFO, frame timing, bandwidth, Cell ID, operator), and the DF

@@ -600,7 +600,7 @@ def write_target(cell, args):
     cannot measure them. The file holds exactly the one current target so df/blade.py --watch-target can follow
     it without ambiguity."""
     import json
-    import df.handover as df_target
+    import core.df_target as df_target
     mcc = mnc = None
     digits = re.sub(r"\D", "", cell.get("plmn") or "")
     if len(digits) >= 5:

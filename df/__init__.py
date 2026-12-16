@@ -2,7 +2,7 @@
 dashboard are thin front doors onto it. Start with df/api.py: the few calls most code needs.
 
     df/blade.py          the 2-antenna DF command (one blade): python3 df/blade.py --help
-    df/handover.py       the decoder -> DF handover file (a cell's fingerprint)
+    (the decoder -> DF handover file format is core/df_target.py, shared with the decoders and modem scans)
     df/api.py            THE API: frequency of a channel, find a cell's bursts, bearing (2 or 4 antennas),
                          calibrate the array, open a radio
     df/consts.py         shared numbers (speed of light, sample rates, thresholds)

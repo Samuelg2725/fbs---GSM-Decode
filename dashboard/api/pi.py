@@ -47,7 +47,7 @@ def _pi_find():
         if not n:
             continue
         try:
-            ips = [ai[4][0] for ai in socket.getaddrinfo(n, port, socket.AF_INET, socket.SOCK_STREAM)]
+            ips = [info[4][0] for info in socket.getaddrinfo(n, port, socket.AF_INET, socket.SOCK_STREAM)]
         except OSError:
             continue
         for ip in ips:

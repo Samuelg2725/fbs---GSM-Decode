@@ -126,7 +126,7 @@ def device(info, bssid=None):
 def capture(args, band, freq_mhz, rate):
     """One recording of a channel -> ([rx1, (rx2)], on-air time of the first sample) or (None, None).
     Gains are kept per band and per antenna: lowered when the recording clips, raised when it is very quiet."""
-    import lte.decode as L
+    import sdr.radio as L
     g = args._gain[band]
     chans = 2 if args.dual else 1
     raw = None
@@ -408,7 +408,7 @@ def main():
     args._activity = {}
     if args.selftest:
         return selftest(args)
-    import lte.decode as L
+    import sdr.radio as L
     if args.radio == "lib":
         try:
             L.RADIO[0] = L.LibRadio(args.dual)

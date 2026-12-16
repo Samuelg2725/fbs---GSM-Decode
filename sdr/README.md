@@ -2,12 +2,18 @@
 
 | File | What it does |
 |---|---|
+| `radio.py` | Opens the BladeRF (or a LimeSDR with `SDR=lime`) and captures: used by every decoder and the DF |
 | `iq_stream.py` | Nonstop two-antenna IQ stream into a rolling buffer (continuous DF without gaps) |
 | `lime.py` | LimeSDR support (decoders, scans, DF, nonstop stream); the dashboard uses it when a Lime has a job |
 | `sigmf_join.py` | Join a tracking run's IQ recordings into one SigMF file per sample rate |
 | `hackrf_capture.py` | Record one capture from a HackRF One |
+| `api.py` | The plain calls other programs should use (see `docs/LIBRARIES.md`) |
 
-The BladeRF itself is opened by `lte/decode.py` (its `LibRadio`), which the other decoders use too.
+```python
+import sdr.api as SDR
+raw = SDR.capture(806e6, 7.68e6, 0.05, gain=30, dual=True)   # int16 rows I1, Q1, I2, Q2
+x1, x2 = SDR.to_iq(raw, 0), SDR.to_iq(raw, 2)
+```
 
 ### LimeSDR
 
@@ -42,5 +48,5 @@ fixed offset between them, as with the blade.
 Options: `LIME_ANT` (force LNAL, LNAH or LNAW), `LIME_ARGS` (e.g. `serial=...`), `LIME_GAIN_OFFSET` (dB: the Lime's
 gain scale is not the blade's; adjust this if levels show clipping or are very low).
 
-**Test without a Lime:** `python3 -m df.tests lime` (a fake SoapySDR in `sdr/fake_soapy/` acts as a LimeSDR USB and
+**Test without a Lime:** `python3 -m tests lime` (a fake SoapySDR in `sdr/fake_soapy/` acts as a LimeSDR USB and
 a Mini; includes a whole DF run).

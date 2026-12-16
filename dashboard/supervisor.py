@@ -197,12 +197,12 @@ class Supervisor(object):
 
     def set_manual_target(self, cell):
         """Write the manually chosen cell as the DF target and switch DF to follow the manual file."""
-        import df.handover as df_target
+        import core.df_target as df_target
         shaped = {"pci": cell.get("pci"), "earfcn": cell.get("earfcn"), "mhz": None, "offset": None,
                   "timing_ms": None, "mib": None, "ports": None, "mib_hex": None, "sib1_hex": None,
                   "status": "manual", "band": None,
                   "ident": {"cell_id": cell.get("cell_id"), "operator": cell.get("operator")}}
-        fp = df_target.fingerprint(shaped, source="webdash", radio="manual")
+        fp = df_target.fingerprint(shaped, source="dashboard", radio="manual")
         with open(self.manual_target, "w") as fh:
             json.dump({"targets": [fp]}, fh, indent=1, default=str)
         self.df_mode = "manual"
@@ -226,7 +226,7 @@ class Supervisor(object):
                 return "%s:%s" % (t, f["chan"]), "%s:%s:%s" % (t, f["chan"], f["id"])
             return "%s:%s" % (_CAL_TECH[f["tech"]], f["chan"]), freq_label(f)
         try:
-            import df.handover as df_target
+            import core.df_target as df_target
             fp, _ = df_target.read_target(self.df_target_path())
         except Exception:
             fp = None

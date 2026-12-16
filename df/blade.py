@@ -216,7 +216,7 @@ def main():
     if args.watch_target:
         return watch_targets(args)
     if args.target:
-        import df.handover as df_target
+        import core.df_target as df_target
         try:
             fp, allf = df_target.read_target(args.target, pci=args.pci, earfcn=args.earfcn)
         except (OSError, ValueError) as e:

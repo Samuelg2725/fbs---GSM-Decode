@@ -22,7 +22,17 @@ taken from different places can be crossed to put the transmitter on the map.
 | Try it without the board | `python3 gps/reader.py --sim` (a made-up drive) |
 | List what has readings with a position | `python3 gps/locate.py --list` |
 | Where is it? | `python3 gps/locate.py --target "LTE EARFCN 6300 PCI 21"` (`--since 30` = last 30 min) |
-| Self-tests | `python3 -m df.tests gps` |
+| Self-tests | `python3 -m tests gps locate` |
+
+## Code
+
+| File | What it does |
+|---|---|
+| `reader.py` | Reads the board, writes `gps.json`, adds position and compass bearing to every DF reading |
+| `ublox.py` | u-blox UBX / NMEA message decoding and the board's settings |
+| `nav.py` | Heading choice, true bearings, map maths |
+| `locate.py` | Puts the transmitter on the map from many bearings (best fit, 95% area, KML) |
+| `api.py` | The plain calls other programs should use (see `docs/LIBRARIES.md`) |
 
 ## Files (in ~/field)
 

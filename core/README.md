@@ -4,8 +4,10 @@
 |---|---|
 | `common.py` | Colours, result tables, operator names, timestamps, the `~/field` folder - used by every tool |
 | `pcap.py` | Writes decoded messages to pcap files for Wireshark (GSMTAP) |
-| `cell_freq.py` | A reported cell (band, channel) -> its exact downlink frequency |
+| `cell_freq.py` | A reported cell (band, channel) -> its exact downlink frequency; 3G and 5G band tables |
 | `gain_learn.py` | Starting gain for the blade from what the modems measured, learned per band |
+| `df_target.py` | The decoder → DF target file (`~/field/df_target.json`): which cell to point at, by its fingerprint |
+| `api.py` | The plain calls other programs should use (see `docs/LIBRARIES.md`) |
 
 Set `NO_COLOR=1` (or pass `--no-color`) for plain text output.
 

@@ -150,7 +150,7 @@ class LimeRadio(object):
             self.stream = d.setupStream(self.RX, self.CF32, self.chans)
 
     def raw(self, freq_hz, rate, secs, gain, gain2=None):
-        import lte.decode as L
+        import sdr.radio as L
         try:
             self._setup(freq_hz, rate)
             for i, ch in enumerate(self.chans):
@@ -295,7 +295,7 @@ def oneshot_raw(freq_hz, rate, secs, gain, dual, gain2=None):
 
 
 def install(L):
-    """Called by lte/decode.py on import when SDR=lime: every tool that captures through lte/decode.py (LTE, 5G, Wi-Fi,
+    """Called by sdr/radio.py on import when SDR=lime: every tool that captures through it (LTE, 5G, 3G, Wi-Fi, DF,
     tracking) then uses the Lime. The BladeRF functions themselves are not changed."""
     L.LibRadio = LimeRadio
     L._cli_raw = oneshot_raw

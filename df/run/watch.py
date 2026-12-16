@@ -11,7 +11,7 @@ def watch_targets(args):
     the modem's pick changes (modems/calyx_scan.py --pick writes the file). This is the modem -> SDR -> DF chain: the
     modem finds and picks a cell, the DF blade points at it, and when the modem picks a different cell the DF
     blade re-targets without being restarted."""
-    import df.handover as df_target
+    import core.df_target as df_target
     path = args.watch_target
     cur = None
     try:

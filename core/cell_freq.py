@@ -408,3 +408,40 @@ def _status(carrier: Carrier, compatible: bool, priority: bool) -> str:
     else:
         label = "%s %s" % (carrier.band_name, mhz + "MHz")
     return "READY (KrakenSDR PoC - %s)" % label
+
+
+# --------------------------------------------------------------------------------- 3G / 5G band of a channel
+NR_BANDS_MHZ = (("n78", 3303.28, 3796.88), ("n77", 3303.28, 4197.2), ("n40", 2303.25, 2397.45),
+                ("n28", 758.85, 802.65), ("n20", 791.25, 820.65), ("n8", 925.65, 959.85),
+                ("n3", 1805.25, 1879.05), ("n1", 2110.05, 2169.45), ("n7", 2620.05, 2689.05))
+
+
+def nr_arfcn_to_mhz(a):
+    """5G global frequency raster (TS 38.104): NR-ARFCN -> MHz (below 3 GHz 5 kHz steps, above 15 kHz)."""
+    a = int(a)
+    if a < 600000:
+        return a * 5 / 1000.0
+    return 3000.0 + (a - 600000) * 15 / 1000.0
+
+
+def nr_band_of_mhz(mhz):
+    """The 5G band name ("n78") whose sync raster covers this frequency, first match; None if none of ours."""
+    for name, lo, hi in NR_BANDS_MHZ:
+        if lo <= mhz <= hi:
+            return name
+    return None
+
+
+# The 3G downlink channels the rig uses: (first DL UARFCN, last, offset MHz, band); DL MHz = offset + UARFCN / 5.
+# umts/phy.py uses this same table.
+UMTS_DL = ((10562, 10838, 0, "I"), (9662, 9938, 0, "II"), (1162, 1513, 1575, "III"), (1537, 1738, 1805, "IV"),
+           (4357, 4458, 0, "V"), (2937, 3088, 340, "VIII"), (712, 763, 735, "XIX"))
+
+
+def umts_band_of_uarfcn(uarfcn):
+    """The 3G band ("I", "VIII" ...) of a downlink UARFCN in UMTS_DL, or None."""
+    for lo, hi, _off, b in UMTS_DL:
+        if lo <= uarfcn <= hi:
+            return b
+    return None
+

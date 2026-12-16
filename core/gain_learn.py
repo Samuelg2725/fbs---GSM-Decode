@@ -67,15 +67,11 @@ def band_of(tech, chan):
                     return "LTE B%d" % b
             return "LTE ?"
     if tech == "UMTS":
-        import umts.phy as umts_phy
-        return "UMTS B%s" % (umts_phy.band_of_uarfcn(chan) or "?")
+        from core.cell_freq import umts_band_of_uarfcn
+        return "UMTS B%s" % (umts_band_of_uarfcn(chan) or "?")
     if tech == "NR":
-        try:
-            import df.blade as D
-            import nr.decode as N
-            return "NR %s" % (N.band_of(D.nr_arfcn_to_mhz(chan)) or "?")
-        except Exception:                             # noqa: BLE001
-            return "NR ?"
+        from core.cell_freq import nr_arfcn_to_mhz, nr_band_of_mhz
+        return "NR %s" % (nr_band_of_mhz(nr_arfcn_to_mhz(chan)) or "?")
     if tech == "GSM":
         return "GSM 1800" if 512 <= chan <= 885 else "GSM 900"
     return "%s ?" % tech

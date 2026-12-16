@@ -354,7 +354,7 @@ def read_once(args, w, band, ch, pcap):
 
 
 def run(args):
-    import lte.decode as L
+    import sdr.radio as L
     args._gain = {"2.4": [args.gain, args.gain], "5": [args.gain, args.gain], "6": [args.gain, args.gain]}
     try:
         L.RADIO[0] = L.LibRadio(args.dual)

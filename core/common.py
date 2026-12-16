@@ -320,3 +320,19 @@ def list_blades():
                     "product": rd("product")})
     return out
 
+
+def cpu_temp():
+    """CPU temperature in °C from Linux's sensors (AMD k10temp / Intel coretemp / Raspberry Pi), or None."""
+    import glob
+    for d in sorted(glob.glob("/sys/class/hwmon/hwmon*")):
+        try:
+            name = open(os.path.join(d, "name")).read().strip()
+            if name in ("k10temp", "coretemp", "zenpower", "cpu_thermal", "x86_pkg_temp"):
+                return int(open(os.path.join(d, "temp1_input")).read()) / 1000.0
+        except (OSError, ValueError):
+            continue
+    try:
+        return int(open("/sys/class/thermal/thermal_zone0/temp").read()) / 1000.0
+    except (OSError, ValueError):
+        return None
+

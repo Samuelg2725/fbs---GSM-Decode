@@ -33,7 +33,7 @@ def _med(xs):
 
 def _timings(sup, window=25):
     """Parse the timing/stability lines the tools already print (df/blade.py --timing, lte/decode.py --timing) into
-    named figures Chris can read at a glance - last value plus median over the recent window - rather than
+    named figures that can be read at a glance - last value plus median over the recent window - rather than
     leaving them buried in the raw log. Also derives the IQ/data-rate figures from the DF chunk size + sample
     rate (how much data each reading holds, and the stream rate for two coherent channels)."""
     out = {}

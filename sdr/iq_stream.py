@@ -136,7 +136,7 @@ class BladeStream(_StreamBase):
     def __init__(self, freq_hz, rate, gain, gain2=None, buffer_s=2.0, block_s=0.004):
         _StreamBase.__init__(self, rate, buffer_s)
         import ctypes as ct
-        import lte.decode as L
+        import sdr.radio as L
         self.ct = ct
         self.radio = L.LibRadio(True)            # opens the device and loads libbladeRF
         self.lib, self.dev = self.radio.lib, self.radio.dev
@@ -301,7 +301,7 @@ class StreamRadio(object):
         self.last_end = None
 
     def raw(self, freq_hz, rate, secs, gain, gain2=None):
-        import lte.decode as L
+        import sdr.radio as L
         gain2 = gain if gain2 is None else gain2
         try:
             if self.st is not None and self.key[1] == rate and self.key[0] != freq_hz \

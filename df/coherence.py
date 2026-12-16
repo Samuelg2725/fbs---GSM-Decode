@@ -268,7 +268,7 @@ def selftest():
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0], epilog=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--serial", help="blade serial (default: the decode blade from Settings, else the first)")
+    ap.add_argument("--serial", help="blade serial (default: FBS_BLADE, else the first blade plugged in)")
     ap.add_argument("--mhz", type=float, default=1842.5, help="frequency to test at (default 1842.5)")
     ap.add_argument("--rate", type=float, default=7.68, help="sample rate Msps (default 7.68)")
     ap.add_argument("--gain", type=int, default=30, help="RX gain dB (default 30)")
@@ -288,13 +288,8 @@ def main():
     if not args.sim:
         C.info("set-up: TX1 -> splitter in, splitter out 1 -> RX1, out 2 -> RX2, 50-ohm caps on the rest. "
                "No antennas. TX1 at its lowest level.")
-    serial = args.serial or os.environ.get("FBS_BLADE")      # the dashboard passes the blade picked for the job
-    if not serial and not args.sim:
-        try:
-            from dashboard.api.hardware import blade_for
-            serial = blade_for("decode")
-        except Exception:                                # noqa: BLE001
-            serial = None
+    serial = args.serial or os.environ.get("FBS_BLADE")      # the dashboard passes the blade picked for the job;
+    # None = the first blade plugged in
     radio = SimBlade(freq, rate) if args.sim else OneBlade(serial, freq, rate, args.gain, args.tx_above_min)
     rounds, csv_path = [], os.path.join(C.field_dir(), "coherence_watch.csv")
     try:
@@ -322,11 +317,7 @@ def main():
                     w = csv.writer(fh)
                     if new:
                         w.writerow(["utc", "mhz", "phase_deg", "delay_ns", "drift_hz", "jitter_deg", "blade_c", "cpu_c"])
-                    try:
-                        from dashboard.sysmon import cpu_temp
-                        cpu = cpu_temp()
-                    except Exception:                    # noqa: BLE001
-                        cpu = None
+                    cpu = C.cpu_temp()
                     w.writerow([r["utc"], args.mhz, "%.3f" % r["phase_deg"], "%.3f" % r["delay_ns"],
                                 "%.4f" % r["drift_hz"], "%.3f" % r["jitter_deg"], r["blade_c"], cpu])
             errs = radio.errors()

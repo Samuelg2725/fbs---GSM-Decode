@@ -12,6 +12,7 @@ dashboard's **Modems** page sets their roles and starts / stops them. These comm
 | `timing.py` | How long a full modem scan takes per technology and band, and what it finds |
 | `probe.py` | Find a modem's serial port and send it any AT command |
 | `doctor.py` | Finds out why modems drop or hang (power, USB, ModemManager, ports) - run it on the Pi |
+| `api.py` | The plain calls other programs should use (see `docs/LIBRARIES.md`) |
 
 ## Commands
 

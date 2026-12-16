@@ -14,6 +14,7 @@ built with our patch (`native/srsran/`, built by `setup/ubuntu.sh`).
 | `iq_export.py` | Turn the tracker's IQ recordings into decoder-ready files, one per cell |
 | `sync.py`, `cellid.py`, `coding.py`, `pci_search.py`, `sib1.py` | The LTE signal-processing library (cell search, PBCH, coding, SIB1) |
 | `hackrf_decode.py` | Capture one LTE carrier on a HackRF One and print the cell identity |
+| `api.py` | The plain calls other programs should use (see `docs/LIBRARIES.md`) |
 
 Run from the repository folder (`cd ~/fbs-upload`, and `export LD_LIBRARY_PATH=/usr/local/lib` for the blade). Add `--help` to any command for every option, `--selftest` (where offered) to check it on made-up signals with no radio. Ctrl-C stops a tool cleanly and prints its summary.
 

@@ -4,7 +4,7 @@ import os
 import time
 
 import core.common as C
-import df.handover as df_target
+import core.df_target as df_target
 import lte.decode as L
 from df.bearing import _dial
 from df.cal import _apply_cal

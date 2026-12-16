@@ -8,8 +8,8 @@ bandwidth and its antenna ports. The DF side gates on all of it, so it isolates 
 another is on the same EARFCN and PCI, and anything that shares the PCI but not the rest stands out as a
 possible clone.
 
-For now the handover is a small JSON file: lte/decode.py writes it (--df-target), df/blade.py reads it
-(--target). Later the same fields can go over a socket between the boxes without changing either side.
+For now the handover is a small JSON file: lte/decode.py and the modem scans write it (--df-target), df/blade.py
+reads it (--target). It lives in core/ because both sides use it and neither should depend on the other. Later the same fields can go over a socket between the boxes without changing either side.
 
     {"targets": [ {earfcn, freq_mhz, band, pci, cfo_hz, bandwidth_rb, ports,
                    cell_id, enb, sector, tac, mcc, mnc, operator, mib_hex, sib1_hex,
@@ -160,7 +160,7 @@ def _selftest():
         write_targets(p, [decoy], source="lte_decode")       # same earfcn+pci -> still replaces to 1 on that key
         amb, allf = read_target(os.path.join(d, "t.json"))
         print("  targets in file: %d" % len(allf))
-    print("df/handover.py self-test %s" % ("passed" if ok else "FAILED"))
+    print("core/df_target.py self-test %s" % ("passed" if ok else "FAILED"))
     return 0 if ok else 1
 
 

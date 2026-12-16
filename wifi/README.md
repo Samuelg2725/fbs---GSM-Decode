@@ -5,6 +5,7 @@
 | `decode.py` | Sweep 2.4 / 5 GHz channels and list every access point from its beacons |
 | `watch.py` | Camp on one channel and list every device from the (never encrypted) MAC headers |
 | `phy.py` | The 802.11b and 802.11a/g receivers and beacon parsing used by both |
+| `api.py` | The plain calls other programs should use (see `docs/LIBRARIES.md`) |
 
 Run from the repository folder (`cd ~/fbs-upload`, and `export LD_LIBRARY_PATH=/usr/local/lib` for the blade). Add `--help` to any command for every option, `--selftest` (where offered) to check it on made-up signals with no radio. Ctrl-C stops a tool cleanly and prints its summary.
 
