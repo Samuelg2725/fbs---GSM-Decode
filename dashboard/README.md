@@ -19,7 +19,7 @@ It runs as the service `fbs-dashboard` and starts at power-on. It does no radio 
 | Page | What it is for |
 |---|---|
 | Overview | Cells heard per technology, the modems, the decode service, the DF and the mini PC at a glance |
-| Rig check | Every part of the rig green / amber / red with what to do: blades (USB 3? two on one USB controller? blade temperature), modems (plugged in, still finding cells?), the Pi (answering, clock, temperature), disk, temperature, fan, CPU load (one core flat out = a single-threaded decoder, normal), Pi power (under-voltage), tools that crashed, srsRAN / GNU Radio installed. Only reads. **Test blades** opens each free blade once with `bladeRF-cli` and reads back its clock source, clock out and RF chip temperature. The menu badge shows the number of problems. The **Self-healing** card (on/off switch) lists the fixes the rig made by itself (see `api/heal.py`) |
+| Rig check | Every part of the rig green / amber / red with what to do: blades (USB 3? two on one USB controller? blade temperature), modems (plugged in, still finding cells?), the Pi (answering, clock, temperature), disk, temperature, CPU load (one core flat out = a single-threaded decoder, normal), Pi power (under-voltage), tools that crashed, srsRAN / GNU Radio installed. Only reads. **Test blades** opens each free blade once with `bladeRF-cli` and reads back its clock source, clock out and RF chip temperature. The menu badge shows the number of problems. The **Self-healing** card (on/off switch) lists the fixes the rig made by itself (see `api/heal.py`) |
 | Cells | ONE table of every 2G / 3G / 4G / 5G cell the modems or the SDR hear; Decode and DF buttons per cell |
 | Modems | The three modem slots, their roles (2G / 3G / 4G / 5G), start / stop, the modem box (Pi) link |
 | Targets | The target list: cells to watch for, with auto-decode / auto-DF |
@@ -28,7 +28,7 @@ It runs as the service `fbs-dashboard` and starts at power-on. It does no radio 
 | Array (3 blades) | The 4-antenna array: blade roles, check, calibration steps, bearings (off until 3 blades are plugged in) |
 | Tools / scans | Every scan and check tool with its options |
 | Wi-Fi | Access points and the single-channel watch, with DF on a device |
-| System | htop-style: CPU per core, temperatures, fans, memory, processes, each tool's CPU; CPU boost, power profile and **Fan full speed** switches (the fan switch only where Linux can drive the fan; otherwise set the BIOS fan mode) |
+| System | htop-style: CPU per core, temperatures, memory, processes, each tool's CPU; CPU boost and power profile switches (the fan is run by the PC's own firmware: if it runs hot, set the BIOS fan mode) |
 | Files / logs | pcaps, recordings, IQ, logs, CSVs: download or delete |
 | Settings | A job for each BladeRF (by serial) and LimeSDR (a Lime with a job takes those tools off the blade), region, decode defaults, learned gains, modem box address, automatic actions, look |
 

@@ -53,8 +53,6 @@ def system_state(sup, sort="cpu"):
 def system_action(b):
     if "boost" in b:
         return sysmon.set_boost(bool(b["boost"]))
-    if "fan_full" in b:
-        return sysmon.set_fans_full(bool(b["fan_full"]))
     if b.get("profile"):
         return sysmon.set_platform_profile(b["profile"])
     return "nothing to do"

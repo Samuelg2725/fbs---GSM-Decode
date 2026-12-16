@@ -84,19 +84,7 @@ def mini_pc(sup):
     if t is not None:
         st = "bad" if t >= 90 else "warn" if t >= 80 else "ok"
         out.append(_item("CPU temperature", st, "%.0f °C" % t,
-                         "" if st == "ok" else "CPU boost off on the System page (cools it most), fan full speed, "
-                                               "keep its vents clear"))
-    fl = snap.get("fans") or []
-    if fl:
-        rpms = [f["rpm"] for f in fl if f.get("rpm") is not None]
-        if rpms and not any(rpms) and t is not None and t >= 70:
-            out.append(_item("Fan", "bad", "not spinning at %.0f °C" % t, "check the fan; set the BIOS fan mode to "
-                                                                          "Performance / Full"))
-        else:
-            out.append(_item("Fan", "ok", ", ".join("%s rpm" % r for r in rpms) or "found (no speed sensor)"))
-    else:
-        out.append(_item("Fan", "info", "not visible to Linux - the BIOS runs it",
-                         "if it runs hot: BIOS fan mode Performance / Full (Del or F2 at boot)"))
+                         "" if st == "ok" else "CPU boost off on the System page (cools it most), keep its vents clear"))
     hist = [h for h in MON.history()[-15:] if h.get("per")]
     if len(hist) >= 5:
         busy = sum(1 for h in hist if max(h["per"]) >= 90)

@@ -5,8 +5,7 @@ that died. These catch what the watchdog cannot see:
   modem re-plug  a modem job that keeps dying while the modem is on the USB -> soft unplug / replug, then the
                  watchdog starts it again
   blade re-plug  the decode service keeps dying while the blade is on the USB -> soft replug of the blade
-  hot CPU        85 °C for 15 s -> fan to full (where Linux can set it; back to automatic once cool);
-                 92 °C for 15 s -> CPU boost off (it stays off; turn it on on the System page)
+  hot CPU        92 °C for 15 s -> CPU boost off (it stays off; turn it on on the System page)
   ModemManager   running where the modems are -> stopped (it grabs the modem ports)
   big logs       a tool log over 100 MB -> trimmed to its last 10 MB
 
@@ -33,7 +32,6 @@ STUCK_S = {"m_calyx1": 900, "m_calyx2": 900, "m_quectel": 900, "decode": 300}   
 LOG_MAX = 100 * 1024 * 1024
 LOG_KEEP = 10 * 1024 * 1024
 HOT_C = 92
-FAN_C = 85
 
 
 def enabled():
@@ -159,28 +157,13 @@ def replug_blade(sup, now):
 
 
 def cool_cpu(now):
-    """Hot: fan to full first (where Linux can set it) at 85 °C, then boost off at 92 °C. The fan goes back to
-    automatic once it has been under 70 °C for 5 min (only if self-heal turned it up)."""
+    """Hot: CPU boost off at 92 °C (the fan is run by the PC's own firmware, so boost is what software can change)."""
     from dashboard import sysmon
     from dashboard.api.system import MON
     t = MON.snapshot().get("cpu_temp")
     if t is None:
         return
-    HEAL["warm"] = HEAL.get("warm", 0) + 1 if t >= FAN_C else 0
     HEAL["hot"] = HEAL["hot"] + 1 if t >= HOT_C else 0
-    if HEAL["warm"] >= 3 and not HEAL.get("fan_by_heal") and any(f["control"] for f in sysmon.fans()) \
-            and _may("fan full", 1800, 3, now):
-        msg = sysmon.set_fans_full(True)
-        HEAL["fan_by_heal"], HEAL["cool_since"] = True, None
-        _did("fan full", "CPU at %.0f °C - %s" % (t, msg), now)
-    if HEAL.get("fan_by_heal"):
-        if t < 70:
-            HEAL["cool_since"] = HEAL.get("cool_since") or now
-            if now - HEAL["cool_since"] > 300:
-                HEAL["fan_by_heal"] = False
-                _note("fan full", "CPU back to %.0f °C - %s" % (t, sysmon.set_fans_full(False)), now)
-        else:
-            HEAL["cool_since"] = None
     if HEAL["hot"] < 3 or not sysmon.boost_state() or not _may("hot cpu", 3600, 2, now):
         return
     msg = sysmon.set_boost(False)
