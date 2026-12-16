@@ -498,3 +498,20 @@ New folder `gps/` (README there). The colleague's SparkFun ZED-F9R plugs into th
   DF tagging with interpolation, locate), and the simulated dashboard end to end (simulated drive + made-up DF
   readings -> located within a few metres). Not yet with the real board. Set the antenna offset on a known mast.
 
+## 9l. LimeSDR works next to (or instead of) the BladeRF (16 Dec)
+Before: `SDR=lime` by hand for the decoders only, one channel. Now:
+- `sdr/lime.py`: two receive channels on a LimeSDR USB (`--dual`, all the two-antenna DF in `df/run/*`), a
+  nonstop stream (`LimeStream`, used by `sdr/iq_stream.open_stream` with SDR=lime: track/stream modes),
+  `list_limes()` from sysfs (1d50:6108 USB, 0403:601f Mini), `soapy_ok()`, `--check`, `--selftest`.
+  LimeSDR Mini (1 RX) refuses two-antenna work with a clear message.
+- Dashboard: Settings "LimeSDRs" table (job per serial, `settings.limes`); `hardware.radio_for(tool)` picks the
+  Lime when its job matches, or when no blade is plugged in; the supervisor sets SDR=lime + LIME_ARGS=serial=...
+  for those tools. Blade conflicts are per radio (a Lime job and a blade job run at the same time). The array and
+  coherence test are blade-only (`blade_only` in TOOLS). Rig check "LimeSDR" group (software, USB 3, channels,
+  job that suits it). Self-heal re-plugs the Lime if the decode service runs on it.
+- Fixed: the dashboard counted any USB serial device as a modem, so the GPS board would have shown as one.
+- Tested with a fake SoapySDR (`sdr/fake_soapy/`): 2-channel phase, stream + retune (RX_L -> RX_H), Mini limits, and
+  a whole `df/blade.py` run on the "Lime" giving the bearing the geometry predicts; routing / conflicts / tool
+  environment with pretend hardware; Settings and Rig check pages. BladeRF self-tests all still pass.
+  Not yet with a real Lime.
+
