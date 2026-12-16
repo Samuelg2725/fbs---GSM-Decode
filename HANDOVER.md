@@ -478,3 +478,23 @@ Things that work with the hardware there is now (one blade, two working modems):
   now = red, since boot = amber). "Test blades" also reads back clock source / clock out / RF chip temperature.
 Tested: self-tests (array + coherence), Rig check items with fake data, simulated dashboard pages, no JS
 errors. Not yet on the real rig. Needs 2 × SMA 50 Ω terminators for the splitter.
+
+## 9k. GPS + heading (ZED-F9R), compass bearings, "where is it?" (16 Dec)
+New folder `gps/` (README there). The colleague's SparkFun ZED-F9R plugs into the mini PC by USB-C.
+- `gps/reader.py` (Tools: "GPS + heading (ZED-F9R)"; the dashboard starts it when the board appears, stays
+  stopped if someone stops it until re-plugged). Switches on UBX NAV-PVT / NAV-ATT / ESF-STATUS (RAM + BBR only)
+  and writes `~/field/gps.json`, `gps_track.csv`. It tails `df.csv` (one blade) and `array_df.csv` (array) and
+  writes every new reading with position, heading and compass bearing to `~/field/df_fixes.csv` - so no DF tool
+  had to change. Heading: fused (F9R IMU + GNSS, also parked once calibrated by driving) > course over ground
+  (moving > 2 m/s) > typed in. One blade: two compass bearings (front / mirror behind).
+- `gps/locate.py`: grid search for the point that best fits the compass bearings, mirror-aware and outlier-capped,
+  with a 95 % area; writes `locate.json` + `locate.kml`. Self-test finds a made-up mast within ~30 m.
+- DF page: compass bearing under the bearing, "GPS and heading" card (fix, heading, source, offsets for the one
+  blade and the array, heading by hand), "Where is it?" card with an offline SVG map (track, bearing lines,
+  best fit, 95 % circle). Settings `gps.df_offset / array_offset / manual_heading / auto`.
+- Rig check "GPS" group: plugged in / reader running / fix / heading source / NMEA-only / PC clock vs GPS time /
+  ModemManager. `setup/modem_ignore.sh` now also tells ModemManager to ignore u-blox (1546).
+- Tested: `python3 -m df.tests gps` (message decoding split across reads, heading choice, true + mirror bearings,
+  DF tagging with interpolation, locate), and the simulated dashboard end to end (simulated drive + made-up DF
+  readings -> located within a few metres). Not yet with the real board. Set the antenna offset on a known mast.
+
