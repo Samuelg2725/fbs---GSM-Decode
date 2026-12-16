@@ -1,4 +1,4 @@
-"""What is plugged in: modems by USB vendor, blades by serial, which blade a job uses."""
+"""What is plugged in: modems by USB vendor, blades and LimeSDRs by serial, which radio a job uses."""
 import glob
 import os
 
@@ -71,6 +71,43 @@ def blade_for(name):
             return serial
     return None
 
+
+
+def limes():
+    """Plugged-in LimeSDRs with their job from the settings."""
+    from sdr.lime import list_limes
+    roles = settings().get("limes") or {}
+    out = []
+    for d in list_limes():
+        d["role"] = roles.get(d["serial"], "")
+        out.append(d)
+    return out
+
+
+def radio_for(name):
+    """Which radio a tool runs on -> ("lime", serial) or ("blade", serial or None = the first blade).
+    A Lime is used when its job (Settings) matches the tool's (DF for DF, "decode + scans" for the rest), or when
+    no BladeRF is plugged in at all. The array and the coherence test always need blades."""
+    spec = TOOLBYK.get(name) or {}
+    if spec.get("blade_only") or name in ("array", "array_check"):
+        return "blade", blade_for(name)
+    want = "df" if name == "df" else "decode"
+    ls = limes()
+    for d in ls:
+        if d["role"] == want:
+            return "lime", d["serial"]
+    if ls and not C.list_blades():
+        free = [d for d in ls if d["role"] != "spare"]
+        if free:
+            return "lime", free[0]["serial"]
+    return "blade", blade_for(name)
+
+
+def radio_label(name):
+    kind, serial = radio_for(name)
+    if kind == "lime":
+        return "LimeSDR %s" % (serial or "")
+    return serial or "first blade"
 
 
 def uses_blade(name):

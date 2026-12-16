@@ -389,6 +389,41 @@ def software_items():
 
 
 # --------------------------------------------------------------------------------------------- all
+def lime_items(sup):
+    """LimeSDRs: plugged in, USB 3, software installed, a job that suits it."""
+    from dashboard.api.hardware import limes, radio_for
+    from sdr.lime import soapy_ok
+    ls = limes()
+    if not ls:
+        return [_item("LimeSDR", "info", "none plugged in (optional - the tools run on the BladeRF)")]
+    out = []
+    ok, why = soapy_ok()
+    if not ok:
+        out.append(_item("Lime software", "bad", why, "sudo apt install soapysdr-tools python3-soapysdr "
+                                                      "soapysdr-module-lms7 limesuite"))
+    for d in ls:
+        name = "%s %s" % (d["product"], (d["serial"] or "?")[:8])
+        sp = d.get("speed_mbps")
+        jobs = {"decode": "decode + scans", "df": "DF", "spare": "spare"}.get(d["role"], "no job set")
+        if sp is not None and sp < 5000:
+            out.append(_item(name, "warn", "on USB 2 (%d Mb/s) - wide captures will drop samples" % sp,
+                             "plug it into a blue USB 3 port"))
+        else:
+            out.append(_item(name, "ok", "%d receive channel%s (%s), job: %s" % (
+                d["rx"], "s" if d["rx"] > 1 else "", "can do DF" if d["rx"] >= 2 else "decode and scans only, no DF",
+                jobs)))
+        if d["role"] == "df" and d["rx"] < 2:
+            out.append(_item(name + " job", "bad", "set to DF but it has only one receive channel",
+                             "give it 'decode + scans' in Settings; DF stays on the blade"))
+    if not C.list_blades():
+        out.append(_item("Which radio", "info", "no BladeRF plugged in: every tool runs on the Lime"))
+    else:
+        on = [n for n in ("decode", "df") if radio_for(n)[0] == "lime"]
+        out.append(_item("Which radio", "info", "on the Lime: %s; the rest on the BladeRF" % " and ".join(on) if on
+                         else "everything on the BladeRF (give the Lime a job in Settings to use it)"))
+    return out
+
+
 def gps_items(sup):
     """The ZED-F9R: plugged in, reader running, fix, heading, PC clock against GPS time."""
     from dashboard.api.gps import _present
@@ -451,6 +486,7 @@ def check(sup, probe=False):
         probe_blades(sup)
     groups = []
     for name, fn in (("Mini PC", lambda: mini_pc(sup)), ("BladeRF", lambda: blade_items(sup)),
+                     ("LimeSDR", lambda: lime_items(sup)),
                      ("Modem box (Pi)", pi_items), ("Modems", lambda: modem_items(sup)),
                      ("GPS", lambda: gps_items(sup)), ("Tools", lambda: job_items(sup)),
                      ("Software", software_items)):

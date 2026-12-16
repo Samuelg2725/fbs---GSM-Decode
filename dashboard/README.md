@@ -30,7 +30,7 @@ It runs as the service `fbs-dashboard` and starts at power-on. It does no radio 
 | Wi-Fi | Access points and the single-channel watch, with DF on a device |
 | System | htop-style: CPU per core, temperatures, fans, memory, processes, each tool's CPU; CPU boost, power profile and **Fan full speed** switches (the fan switch only where Linux can drive the fan; otherwise set the BIOS fan mode) |
 | Files / logs | pcaps, recordings, IQ, logs, CSVs: download or delete |
-| Settings | A job for each BladeRF (by serial), region, decode defaults, learned gains, modem box address, automatic actions, look |
+| Settings | A job for each BladeRF (by serial) and LimeSDR (a Lime with a job takes those tools off the blade), region, decode defaults, learned gains, modem box address, automatic actions, look |
 
 The old single-file page is still at `/classic`.
 

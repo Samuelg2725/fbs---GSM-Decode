@@ -5,7 +5,7 @@ import time
 
 import core.common as C
 from dashboard.api.base import _auto_note, _read_json, _write_json, fpath, save_settings, settings
-from dashboard.api.hardware import blade_for, blades, uses_blade
+from dashboard.api.hardware import blade_for, blades, radio_for, uses_blade
 
 
 # ------------------------------------------------------------------------------------- 4-antenna array (3 blades)
@@ -62,13 +62,13 @@ def array_conflict(sup, name):
         if running:
             return running[0]
         for other in list(sup.procs):
-            if other == name or not sup.running(other) or not uses_blade(other):
+            if other == name or not sup.running(other) or not uses_blade(other) or radio_for(other)[0] == "lime":
                 continue
             theirs = blade_for(other)
             if other != "decode" and (theirs is None or theirs in bc):
                 return other
         return None
-    if not uses_blade(name):
+    if not uses_blade(name) or radio_for(name)[0] == "lime":
         return None
     mine = blade_for(name)
     if name != "decode" and (mine is None or mine in bc):

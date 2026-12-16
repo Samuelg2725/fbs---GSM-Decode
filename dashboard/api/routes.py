@@ -9,7 +9,7 @@ from dashboard.api.base import AUTO, DEFAULTS, _CELL_CACHE, field, save_settings
 from dashboard.api.cells import cells_rows, df_cell_key
 from dashboard.api.decode import decode_action, decode_state
 from dashboard.api.files import delete_file, files_state, log_lines
-from dashboard.api.hardware import blade_for, blades, calyx_devices, quectel_devices
+from dashboard.api.hardware import blades, calyx_devices, limes, quectel_devices, radio_label
 from dashboard.api.lists import decode_status, read_targets
 from dashboard.api.modems import SLOTS, modems_state, slot_cmd
 import dashboard.api.rigcheck as RC
@@ -81,7 +81,7 @@ def part(sup, name, q):
         d = df_state(sup)
         return {"df": d, "timings": _timings(sup), "mode": sup.df_mode, "spacing": sup.spacing,
                 "running": sup.running("df"), "gain": getattr(sup, "df_gain_note", ""),
-                "blade": blade_for("df"), "wifi_target": sup.wifi_target, "freq_target": sup.freq_target,
+                "blade": radio_label("df"), "wifi_target": sup.wifi_target, "freq_target": sup.freq_target,
                 "log": log_lines(sup, "df", 80), "gps": gps_state(sup)}
     if name == "tools":
         tools = [t for t in TOOLS if t["k"] not in ("modem", "modem2g", "modem5g")]
@@ -97,7 +97,7 @@ def part(sup, name, q):
     if name == "files":
         return files_state(sup)
     if name == "settings":
-        return {"settings": settings(), "blades": blades(), "calyx": calyx_devices(), "quectel": quectel_devices(),
+        return {"settings": settings(), "blades": blades(), "limes": limes(), "calyx": calyx_devices(), "quectel": quectel_devices(),
                 "pi": pi_state(),
                 "gain": G.summary(), "targets": read_targets(), "spacing": sup.spacing, "auto": AUTO["log"],
                 "field": field()}
@@ -153,7 +153,7 @@ def post(sup, path, b):
             REMOTE.update(ok=False, err=str(getattr(e, "reason", e))[:120])
             return {"msg": "saved, but the modem box does not answer yet: %s" % REMOTE["err"]}
     if path == "settings":
-        patch = {k: v for k, v in b.items() if k in ("modems", "blades", "decode", "df", "auto", "region", "heal")}
+        patch = {k: v for k, v in b.items() if k in ("modems", "blades", "limes", "decode", "df", "auto", "region", "heal")}
         if pi_on() and ("modems" in patch or "region" in patch or "heal" in patch):
             try:
                 _pi("settings", {k: patch[k] for k in ("modems", "region", "heal") if k in patch}, timeout=25)

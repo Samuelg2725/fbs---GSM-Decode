@@ -18,6 +18,7 @@ DEFAULTS = {
     "modems": {"calyx1": {"role": "2g", "usb": ""}, "calyx2": {"role": "4g", "usb": ""},
                "quectel": {"role": "5g", "uk": True}},
     "blades": {},                       # serial -> "decode" | "df" | "spare"
+    "limes": {},                        # LimeSDR serial -> "decode" | "df" | "spare" (sdr/lime.py)
     "decode": {"dual": False, "gain": 30, "full_every_s": 10, "lost_after": 3, "gsm_full_secs": 2.3},
     "df": {"use_learned_gain": True},
     "auto": {"enabled": True},

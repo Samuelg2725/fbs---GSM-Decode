@@ -123,9 +123,16 @@ class Supervisor(object):
             # result tables stayed empty. Pin them to the same place.
             env = dict(os.environ, LD_LIBRARY_PATH=os.environ.get("LD_LIBRARY_PATH", "/usr/local/lib"),
                        HOME=C.user_home(), STATUS_LINES="1", PYTHONUNBUFFERED="1")  # flush lines for a live terminal
-            env.pop("FBS_BLADE", None)
-            if W.uses_blade(name) and W.blade_for(name):
-                env["FBS_BLADE"] = W.blade_for(name)                  # the blade picked for this role (Settings)
+            for k in ("FBS_BLADE", "SDR", "LIME_ARGS"):
+                env.pop(k, None)
+            if W.uses_blade(name):
+                kind, serial = W.radio_for(name)
+                if kind == "lime":                                     # a LimeSDR has this job (sdr/lime.py)
+                    env["SDR"] = "lime"
+                    if serial:
+                        env["LIME_ARGS"] = "serial=%s" % serial
+                elif serial:
+                    env["FBS_BLADE"] = serial                          # the blade picked for this role (Settings)
             try:
                 proc = subprocess.Popen(cmd, cwd=HERE, stdout=logf, stderr=subprocess.STDOUT, env=env,
                                         start_new_session=True)

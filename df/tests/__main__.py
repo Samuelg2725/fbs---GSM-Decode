@@ -1,11 +1,12 @@
 """python3 -m df.tests            every DF self-test (two-antenna and 4-antenna array), ~3 min
-python3 -m df.tests array      only the array; other names: basic lte nr gsm umts wifi coherence gps"""
+python3 -m df.tests array      only the array; other names: basic lte nr gsm umts wifi coherence gps lime"""
 import sys
 
 from df.coherence import selftest as coherence_selftest
 from df.tests import array, basic, gsm, lte, nr, umts, wifi
 from gps.locate import selftest as locate_selftest
 from gps.reader import selftest as gps_selftest
+from sdr.lime import selftest as lime_selftest
 
 SUITES = {
     "basic": [basic.selftest],
@@ -16,6 +17,7 @@ SUITES = {
     "umts": [umts.umts_gated_selftest],
     "array": [array.selftest],
     "coherence": [coherence_selftest],
+    "lime": [lambda: 0 if lime_selftest() else 1],                                          # LimeSDR (fake)
     "gps": [lambda: 0 if gps_selftest() else 1, lambda: 0 if locate_selftest() else 1],   # reader + locate
 }
 

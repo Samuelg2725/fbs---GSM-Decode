@@ -98,6 +98,8 @@ def hw_present():
             blade = True
         elif v == "2c7c":
             quectel = True
+        elif v == "1546":                                # u-blox GPS (ZED-F9R): not a modem
+            continue
         elif glob.glob(os.path.join(d, "*", "ttyUSB*")) or glob.glob(os.path.join(d, "*", "tty", "ttyACM*")):
             other += 1
     _HW.update(t=time.time(), v={"blade": blade, "quectel": quectel, "modems": other})

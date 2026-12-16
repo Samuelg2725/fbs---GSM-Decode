@@ -6,7 +6,7 @@ from dashboard.api.array import ARRAY_JOBS, array_cmd, array_conflict
 from dashboard.api.base import settings
 from dashboard.api.cells import cells_rows
 from dashboard.api.decode import decode_cmd
-from dashboard.api.hardware import blade_for, uses_blade
+from dashboard.api.hardware import limes, radio_for, uses_blade
 from dashboard.api.modems import SLOTS, slot_cmd
 
 
@@ -17,13 +17,15 @@ def blade_conflict(sup, name):
         return arr
     if not uses_blade(name):
         return None
-    mine = blade_for(name)
-    n_blades = len(C.list_blades())
+    mine = radio_for(name)
+    n_dev = {"blade": len(C.list_blades()), "lime": len(limes())}
     for other in list(sup.procs):
         if other == name or not sup.running(other) or not uses_blade(other):
             continue
-        theirs = blade_for(other)
-        if mine == theirs or (mine is None and theirs is None) or n_blades <= 1:
+        theirs = radio_for(other)
+        if mine[0] != theirs[0]:
+            continue                                     # one on a BladeRF, the other on a LimeSDR
+        if mine == theirs or n_dev[mine[0]] <= 1:
             return other
     return None
 

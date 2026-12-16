@@ -198,7 +198,7 @@ TOOLS = [
   "base": ["modems/timing.py"], "cont": True, "sdr": False, "target": None,
   "opts": [{"k": "perband", "label": "per-band", "type": "check", "flag": "--per-band"}]},
  {"k": "gps", "desc": "GPS + heading from the ZED-F9R on USB. Starts by itself when the board is plugged in. Puts the rig's position and heading on every DF reading (~/field/df_fixes.csv) so bearings become compass bearings and gps/locate.py can cross them. 'simulate' = a made-up drive, no board.", "label": "GPS + heading (ZED-F9R)", "group": "Check - DF hardware", "family": "none", "base": ["gps/reader.py"], "cont": True, "sdr": False, "target": None, "opts": [{"k": "sim", "label": "simulate", "type": "check", "flag": "--sim"}, {"k": "port", "label": "port", "type": "text", "flag": "--port"}]},
- {"k": "coherence", "desc": "Bench test for direction finding with ONE blade: TX1 -> splitter -> RX1 + RX2 (50-ohm caps on spare splitter outputs, no antennas). Checks frequency lock, drift, phase offset and jitter. 'watch min' logs thermal phase drift for that many minutes.", "label": "Phase coherence (1 blade)", "group": "Check - DF hardware", "family": "none",
+ {"k": "coherence", "blade_only": True, "desc": "Bench test for direction finding with ONE blade: TX1 -> splitter -> RX1 + RX2 (50-ohm caps on spare splitter outputs, no antennas). Checks frequency lock, drift, phase offset and jitter. 'watch min' logs thermal phase drift for that many minutes.", "label": "Phase coherence (1 blade)", "group": "Check - DF hardware", "family": "none",
   "base": ["df/coherence.py"], "cont": False, "sdr": True, "target": None,
   "opts": [{"k": "mhz", "label": "MHz", "type": "num", "flag": "--mhz"},
            {"k": "watch", "label": "watch min", "type": "num", "flag": "--watch"}]},

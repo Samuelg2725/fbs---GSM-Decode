@@ -77,6 +77,7 @@ P.settings = {
         <label class="field"><span>Port</span><input class="w70" id="pi-port" placeholder="8010"></label><button id="pi-save">Save + connect</button><span class="muted" id="pi-st"></span></div>
         <div class="hint">On: the modems are run by <code>pi/agent.py</code> on the Pi; this dashboard pulls their cells, DF pick, status and output every 2 s and sends role / start / stop to the Pi. Off: the modems are plugged into this computer. Set up the Pi once with <code>sudo sh setup/pi.sh</code>.</div></div>
       <div id="st-blades"></div>
+      <div id="st-limes"></div>
       <div id="st-gain"></div>`;
     $$("#st-theme button").forEach(b => { b.classList.toggle("on", b.dataset.th === store.get("theme", "dark")); b.onclick = () => { store.set("theme", b.dataset.th); document.documentElement.dataset.theme = b.dataset.th; $$("#st-theme button").forEach(x => x.classList.toggle("on", x === b)); }; });
     $("#st-reset").onclick = () => { Object.keys(localStorage).filter(k => k.startsWith("fbs:tbl:")).forEach(k => localStorage.removeItem(k)); toast("table layouts reset"); go(); };
@@ -85,6 +86,11 @@ P.settings = {
         {k: "role", l: "Job", f: (v, r) => `<select data-serial="${esc(r.serial)}">${[["", "not set"], ["decode", "decode + scans"], ["df", "DF"], ["spare", "spare"]].map(o => `<option value="${o[0]}" ${o[0] === v ? "selected" : ""}>${o[1]}</option>`).join("")}</select>`}],
       extra: `<span class="hint">With one blade everything shares it (one tool at a time). With three: one "decode + scans", one or two "DF".</span>`});
     $("#st-blades").addEventListener("change", e => { const s = e.target.dataset.serial; if (s !== undefined) v2("settings", {blades: {[s]: e.target.value}}); });
+    this.limes = new Table($("#st-limes"), {id: "set-limes", title: "LimeSDRs - give one a job to use it", key: r => r.serial, sig: () => 1, empty: "no LimeSDR plugged in",
+      cols: [{k: "serial", l: "Serial"}, {k: "product", l: "Model"}, {k: "rx", l: "RX channels", num: 1, f: v => v >= 2 ? `${v} (DF OK)` : `${v} (no DF)`}, {k: "usb", l: "USB"}, {k: "speed_mbps", l: "USB speed", num: 1, f: v => isNum(v) ? (v >= 5000 ? `<span class="st ok">${v} (USB 3)</span>` : `<span class="st bad">${v} - plug into USB 3</span>`) : ""},
+        {k: "role", l: "Job", f: (v, r) => `<select data-lime="${esc(r.serial)}">${[["", "not set"], ["decode", "decode + scans"], ["df", "DF"], ["spare", "spare"]].map(o => `<option value="${o[0]}" ${o[0] === v ? "selected" : ""}>${o[1]}</option>`).join("")}</select>`}],
+      extra: `<span class="hint">A job given to a Lime moves those tools off the BladeRF (e.g. Lime = decode + scans, blade = DF, both at once). With no BladeRF plugged in, everything uses the Lime. The 3-blade array and the coherence test stay on blades.</span>`});
+    $("#st-limes").addEventListener("change", e => { const s = e.target.dataset.lime; if (s !== undefined) v2("settings", {limes: {[s]: e.target.value}}); });
     this.gain = new Table($("#st-gain"), {id: "set-gain", title: "Learned gain (modem power -> blade gain, per band)", key: r => r.band, sig: () => 1, empty: "nothing learned yet - it learns while the decode service runs next to the modems",
       cols: [{k: "band", l: "Band"}, {k: "offset", l: "Offset dB", num: 1, title: "blade level - gain - modem power"}, {k: "n", l: "Pairs", num: 1}, {k: "spread", l: "Spread dB", num: 1}, {k: "last", l: "Last"}],
       onClear: () => confirm("Forget every learned gain?") && v2("gain_clear", {})});
@@ -105,7 +111,7 @@ P.settings = {
     $("#pi-st").innerHTML = !pi.enabled ? "off - modems on this computer" : pi.ok ? `<span class="st ok">linked to ${esc(pi.pi_host)}</span> clock difference ${fx(pi.offset_s, 2)} s` : `<span class="st bad">not reachable</span> ${esc(pi.err || "")}`;
     const uk = (s.region || {}).uk !== false;
     $$("#st-region button").forEach(b => { b.classList.toggle("on", (b.dataset.uk === "1") === uk); b.onclick = () => v2("settings", {region: {uk: b.dataset.uk === "1"}}); });
-    if (!document.activeElement || !document.activeElement.dataset || document.activeElement.dataset.serial === undefined) this.blades.set(j.blades || []);
+    if (!document.activeElement || !document.activeElement.dataset || document.activeElement.dataset.serial === undefined) { this.blades.set(j.blades || []); this.limes.set(j.limes || []); }
     const g = j.gain || {};
     this.gain.set(Object.entries(g.bands || {}).map(([band, v]) => Object.assign({band}, v)), `${g.cells || 0} cells and ${g.carriers || 0} channels remember their last good gain`);
   },

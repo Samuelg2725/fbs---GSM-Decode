@@ -22,7 +22,7 @@ import time
 import core.common as C
 from dashboard.api.auto import WATCH
 from dashboard.api.base import _auto_note, settings
-from dashboard.api.hardware import blade_for, quectel_devices, uses_blade
+from dashboard.api.hardware import limes, quectel_devices, radio_for, uses_blade
 from dashboard.api.lists import decode_status
 from dashboard.api.modems import slot_device
 from dashboard.api.pi import pi_on
@@ -147,14 +147,15 @@ def replug_blade(sup, now):
         return
     if any(sup.running(n) and (uses_blade(n) or n in ("array", "array_check")) for n in list(sup.procs)):
         return                                           # another tool holds a blade: leave the USB alone
-    serial = blade_for("decode")
-    bl = C.list_blades()
+    kind, serial = radio_for("decode")
+    bl = limes() if kind == "lime" else C.list_blades()
     b = next((x for x in bl if x["serial"] == serial), None) if serial else (bl[0] if bl else None)
     if not b or not _may("replug blade", 1800, 2, now):
         return
     ok = usb_replug(b["usb"])
-    _did("replug blade", "the decode service keeps stopping - %s the blade %s… at USB %s" %
-         ("re-plugged" if ok else "could not re-plug (needs root)", b["serial"][:8], b["usb"]), now)
+    _did("replug blade", "the decode service keeps stopping - %s the %s %s… at USB %s" %
+         ("re-plugged" if ok else "could not re-plug (needs root)", "LimeSDR" if kind == "lime" else "blade",
+          b["serial"][:8], b["usb"]), now)
 
 
 def cool_cpu(now):

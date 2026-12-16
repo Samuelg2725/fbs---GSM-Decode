@@ -40,6 +40,7 @@ _WHERE = {
     "_usb_devices": "dashboard.api.hardware", "blade_for": "dashboard.api.hardware",
     "blades": "dashboard.api.hardware", "calyx_devices": "dashboard.api.hardware",
     "quectel_devices": "dashboard.api.hardware", "uses_blade": "dashboard.api.hardware",
+    "limes": "dashboard.api.hardware", "radio_for": "dashboard.api.hardware", "radio_label": "dashboard.api.hardware",
     "blade_conflict": "dashboard.api.jobs", "df_gain_args": "dashboard.api.jobs", "extra_jobs": "dashboard.api.jobs",
     "region_default": "dashboard.api.jobs", "spec_extra": "dashboard.api.jobs",
     "_wkey": "dashboard.api.lists", "decode_status": "dashboard.api.lists", "match_targets": "dashboard.api.lists",

@@ -364,7 +364,10 @@ class StreamRadio(object):
 
 
 def open_stream(freq_hz, rate, gain, gain2=None, buffer_s=2.0):
-    """Start the BladeRF stream (raises RuntimeError if it cannot)."""
+    """Start the BladeRF stream - or the LimeSDR's with SDR=lime (raises RuntimeError if it cannot)."""
+    import sdr.lime as lime
+    if lime.ACTIVE:
+        return lime.open_stream(freq_hz, rate, gain, gain2, buffer_s)
     return BladeStream(freq_hz, rate, gain, gain2, buffer_s).start()
 
 

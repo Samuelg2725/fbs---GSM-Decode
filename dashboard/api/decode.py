@@ -5,7 +5,7 @@ import time
 import dashboard.terminal as DB
 from dashboard.api.base import _LOCK, _write_json, fpath, save_settings, settings
 from dashboard.api.channels import _mhz
-from dashboard.api.hardware import blade_for
+from dashboard.api.hardware import radio_label
 from dashboard.api.lists import _wkey, decode_status, read_watch
 
 
@@ -141,4 +141,4 @@ def decode_state(sup):
     s = decode_status()
     w = read_watch()
     return {"status": s, "watch": w, "log": decode_log(), "running": sup.running("decode"),
-            "settings": settings()["decode"], "blade": blade_for("decode")}
+            "settings": settings()["decode"], "blade": radio_label("decode")}
