@@ -101,7 +101,7 @@ function hitPopup(h) {
   el.onclick = e => {
     const b = e.target.closest("button");
     if (!b) return;
-    if (b.dataset.a === "go") { location.hash = "targets"; el.remove(); }
+    if (b.dataset.a === "go") { store.set("tg-sel", h.target_id); if (P.targets) P.targets.sel = h.target_id; if (location.hash === "#targets") kick(); location.hash = "targets"; el.remove(); }
     else if (b.dataset.a === "dec") { v2("decode", {action: "add", tech: h.tech, chan: h.chan, id: h.cid, modem_dbm: h.rsrp, label: h.label || "target"}); b.textContent = "decoding - see Decode"; b.disabled = true; }
     else if (b.dataset.a === "df") { v2("df_cell", {tech: h.tech, chan: h.chan, id: h.cid, operator: h.operator, cell_id: h.cell_id}); b.textContent = "DF on it - see DF"; b.disabled = true; }
     else if (b.dataset.a === "all") box.innerHTML = "";

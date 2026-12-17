@@ -96,8 +96,63 @@ def targets_action(sup, b):
 
 
 
-def targets_state(sup):
-    """Every target with what it matches now: heard?, which cells, best level, decode / DF / alerts."""
+def target_focus(sup, t, rows, dec):
+    """Everything about ONE target on one card: the modems looking for it and the cells they hear, the SDR decode
+    (full identity, timings, alerts) and the DF if it is pointed at one of its cells."""
+    from dashboard.api.auto import plan_state
+    from dashboard.api.cells import df_cell_key
+    from dashboard.api.gps import gps_brief, true_of
+    from dashboard.api.modems import modems_state
+    from dashboard.status import df_state
+    hits = [r for r in rows if t["id"] in r.get("target_ids", [])]
+    keys = {r["key"] for r in hits} | {"%s:%s" % (r["tech"], r["chan"]) for r in hits}
+    if t.get("tech") and t.get("chan") is not None:
+        keys.add("%s:%s" % (t["tech"], t["chan"]))
+        if t.get("cid") is not None:
+            keys.add("%s:%s:%s" % (t["tech"], t["chan"], t["cid"]))
+    drows = [d for d in dec.get("rows") or [] if d.get("key") in keys]
+    alerts = [a for a in dec.get("alerts") or [] if a.get("key") in keys][-20:]
+    # the modems: which are on, what they scan for this target, their last line
+    try:
+        mst = modems_state(sup)
+    except Exception:                                    # noqa: BLE001
+        mst = {"slots": []}
+    want = MP.covers(t)
+    mods = []
+    for s in mst.get("slots") or []:
+        if s.get("role") in ("off", ""):
+            continue
+        name = "Quectel" if s["slot"] == "quectel" else "Calyx"
+        mods.append({"label": s.get("label"), "running": bool(s.get("running")), "role": s.get("role"),
+                     "error": s.get("error") or "", "last": s.get("last") or "",
+                     "for_this": "; ".join(p.split(": ", 1)[1] for p in want.split(" + ") if p.startswith(name + ":"))})
+    # DF: on one of this target's cells?
+    dfk = df_cell_key(sup)
+    df = {"on": dfk in keys if dfk else False, "key": dfk, "running": sup.running("df"), "cells": sorted(
+        r["key"] for r in hits if r.get("id") is not None)}
+    if df["on"]:
+        try:
+            d = df_state(sup) or {}
+        except Exception:                                # noqa: BLE001
+            d = {}
+        b = d.get("bearing") or {}
+        df.update(bearing=b.get("bearing"), conf=b.get("conf"), utc=b.get("utc"), clone=b.get("clone"),
+                  gain=getattr(sup, "df_gain_note", ""))
+        try:
+            g = gps_brief(sup)
+            df["true"] = true_of(b.get("bearing"), g)
+            df["gps"] = {"fresh": g.get("fresh"), "heading": g.get("heading")}
+        except Exception:                                # noqa: BLE001
+            pass
+    return {"id": t["id"], "cells": hits, "decode": drows, "alerts": alerts, "modems": mods, "search": want,
+            "plan": plan_state(), "df": df, "decode_running": sup.running("decode"),
+            "decode_stale": bool(dec.get("stale"))}
+
+
+
+def targets_state(sup, sel=""):
+    """Every target with what it matches now: heard?, which cells, best level, decode / DF / alerts.
+    sel = a target id: that target's full picture as "focus" (target_focus)."""
     rows = cells_rows(sup)
     dec = decode_status()
     alerts = dec.get("alerts") or []
@@ -131,7 +186,11 @@ def targets_state(sup):
     for t in out:
         srcs[t.get("source") or "manual"] = srcs.get(t.get("source") or "manual", 0) + 1
     from dashboard.api.auto import plan_state            # (auto imports this file)
-    return {"targets": out, "rows": [r for r in rows if r.get("target_ids")], "feeds": feeds, "sources": srcs,
+    focus = None
+    pick = next((t for t in out if t["id"] == sel), None) or (out[0] if out else None)
+    if pick:
+        focus = target_focus(sup, pick, rows, dec)
+    return {"focus": focus,"targets": out, "rows": [r for r in rows if r.get("target_ids")], "feeds": feeds, "sources": srcs,
             "plan": plan_state(),
             "auto": AUTO["log"][::-1], "auto_enabled": settings()["auto"].get("enabled", True),
             "updated": doc.get("updated"), "heard": sum(1 for t in out if t["heard"]), "total": len(out)}

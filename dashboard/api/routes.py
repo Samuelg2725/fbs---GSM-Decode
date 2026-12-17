@@ -115,7 +115,7 @@ def part(sup, name, q):
             v["heal"]["pi_log"] = ph.get("log") or []
         return v
     if name == "targets":
-        return targets_state(sup)
+        return targets_state(sup, (q.get("sel") or [""])[0])
     if name == "array":
         return array_state(sup)
     if name == "log":

@@ -595,3 +595,10 @@ the service runs per 4G channel) and `dashboard/decode_service.py`:
 - Test: `python3 tests/modem_plan.py` (in `python3 -m tests`, 27 checks): plan rules, the real Calyx and Quectel
   scans against pretend modems, the plan file, Calyx 2 off, one pop-up event, the baseline sum. **Not yet checked
   on the rig.**
+- **Targets page = one place per target** (later the same day): click a target and the top of the page shows its
+  header (heard?, modem and SDR dBm, **DF it / Decode it**, auto ticks) and three cards: **Modems** (what each
+  scans for it, running?, last line, the cells heard), **Decode** (every identity field, heard x of y visits,
+  decode / check times, gain and level, alerts) and **DF** (bearing on a dial, compass bearing with GPS,
+  confidence, Stop DF). The form, import and automatic settings moved into "Add targets" lower down (open when
+  there are no targets). The pop-up's Open target jumps to that target. `targets_state(sup, sel)` /
+  `target_focus()` in `dashboard/api/targets.py`.

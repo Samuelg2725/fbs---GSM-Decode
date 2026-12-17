@@ -3,76 +3,174 @@
 
 // ---- Settings
 P.targets = {
-  parts: ["targets"], every: 2500,
+  parts: ["targets"], every: 2000,
+  query() { return "?sel=" + encodeURIComponent(this.sel || ""); },
   mount(el) {
-    el.innerHTML = `<div class="grid g2 section">
-      <div class="card"><h3>Add targets</h3><div id="tg-form">${cellForm("target")}</div>
-        <div class="hint">A target matches every cell that fits all the fields you fill in (blank = any). Auto-decode puts matched cells on the decode list; auto-DF points DF at the strongest match when DF is idle.</div>
-        <details><summary class="muted" style="cursor:pointer">import a list (JSON, e.g. from Kestral)</summary><textarea id="tg-json" rows="5" style="width:100%;margin-top:6px" placeholder='[{"tech":"LTE","chan":6300,"cid":21,"cell_id":123,"label":"...","auto_df":true}]'></textarea>
-        <div class="row"><label class="field"><span>Source name</span><input class="w120" id="tg-src" value="import"></label><button id="tg-import">Import (replaces that source's earlier list)</button></div></details></div>
-      <div class="card"><h3><span class="dot" id="tg-adot"></span>Status<span class="spacer"></span><span class="muted" id="tg-autol" style="font-weight:400;margin-right:6px"></span><button class="toggle" id="tg-auto" title="automatic decode / DF on targets"></button></h3>
-        <div class="row" style="gap:28px"><div><div class="big" id="tg-heard">&ndash;</div><div class="sub">targets heard now</div></div><div class="kv" id="tg-kv" style="flex:1"></div></div>
-        <div class="row" style="margin-top:10px"><button class="toggle" id="tg-follow" title="modems scan what the targets need"></button><b>Modems follow the targets</b></div>
-        <div class="kv" id="tg-plan" style="margin-top:4px"></div>
-        <div id="tg-feeds" style="margin-top:10px"></div>
-        <div class="hint">A server (Kestral) can push its list: <code>POST /api/v2/targets {"action":"replace","source":"kestral","targets":[...]}</code> - it replaces only that source's targets; your own stay.</div></div></div>
-      <div id="tg-list"></div><div id="tg-cells"></div><div id="tg-log"></div>`;
+    this.sel = store.get("tg-sel", "");
+    el.innerHTML = `<div class="section" id="tg-head"></div>
+      <div class="grid g3 section" id="tg-focus">
+        <div class="card"><h3><span class="dot" id="tf-mdot"></span>Modems<span class="spacer"></span><a href="#modems" class="muted" style="font-weight:400">Modems page</a></h3><div id="tf-mod"></div></div>
+        <div class="card"><h3><span class="dot" id="tf-ddot"></span>Decode (SDR)<span class="spacer"></span><a href="#decode" class="muted" style="font-weight:400">Decode page</a></h3><div id="tf-dec"></div></div>
+        <div class="card"><h3><span class="dot" id="tf-fdot"></span>DF<span class="spacer"></span><a href="#df" class="muted" style="font-weight:400">DF page</a></h3>
+          <div class="row" style="align-items:flex-start;gap:14px"><svg class="compass" id="tf-compass" viewBox="-100 -100 200 200" style="width:150px;height:150px"></svg><div style="flex:1;min-width:150px" id="tf-df"></div></div></div>
+      </div>
+      <div id="tg-list"></div><div id="tg-cells"></div>
+      <details class="card section" id="tg-add"><summary><b>Add targets</b> <span class="muted">- form, many at once, import a list, and the automatic settings</span></summary>
+        <div class="grid g2" style="margin-top:10px">
+        <div><div id="tg-form">${cellForm("target")}</div>
+          <div class="hint">A target matches every cell that fits all the fields you fill in (blank = any). Give the network (2G / 3G / 4G / 5G) and channel so the modems search only there. Auto-decode puts matched cells on the decode list; auto-DF points DF at the strongest match when DF is idle.</div>
+          <details><summary class="muted" style="cursor:pointer">import a list (JSON, e.g. from Kestral)</summary><textarea id="tg-json" rows="5" style="width:100%;margin-top:6px" placeholder='[{"tech":"LTE","chan":6300,"cid":21,"cell_id":123,"label":"...","auto_df":true}]'></textarea>
+          <div class="row"><label class="field"><span>Source name</span><input class="w120" id="tg-src" value="import"></label><button id="tg-import">Import (replaces that source's earlier list)</button></div></details></div>
+        <div><div class="row"><button class="toggle" id="tg-auto" title="automatic decode / DF on targets"></button><span id="tg-autol"></span></div>
+          <div class="row" style="margin-top:8px"><button class="toggle" id="tg-follow" title="modems scan what the targets need"></button><b>Modems follow the targets</b></div>
+          <div class="kv" id="tg-plan" style="margin-top:4px"></div>
+          <div class="kv" id="tg-kv" style="margin-top:10px"></div><div id="tg-feeds" style="margin-top:10px"></div>
+          <div class="hint">A server (Kestral) can push its list: <code>POST /api/v2/targets {"action":"replace","source":"kestral","targets":[...]}</code> - it replaces only that source's targets; your own stay.</div></div></div></details>
+      <div id="tg-log"></div>`;
     const form = $("#tg-form");
     bindCellForm(form, "target");
+    this.form = form;
     $("#tg-import").onclick = () => { let l; try { l = JSON.parse($("#tg-json").value); } catch (e) { return toast("that is not valid JSON", true); } v2("targets", {action: "replace", source: $("#tg-src").value || "import", targets: Array.isArray(l) ? l : (l.targets || [])}); };
-    this.list = new Table($("#tg-list"), {id: "tg-list", title: "Target list", maxh: "55vh", key: r => r.id, sig: r => [r.heard, r.cells, r.best_level, r.sdr_dbm, r.search, r.decode, r.df, r.n_alerts, r.auto_decode, r.auto_df, r.label].join("|"), empty: "no targets yet - add one above, or press the flag on a cell in Cells",
+    let s = `<circle class="ring" r="92"/>`;
+    for (let a = 0; a < 360; a += 15) { const r1 = a % 90 ? 86 : 80, x = Math.sin(a * Math.PI / 180), y = -Math.cos(a * Math.PI / 180); s += `<line class="tick" x1="${x * r1}" y1="${y * r1}" x2="${x * 92}" y2="${y * 92}"/>`; }
+    for (const [a, l] of [[0, "0"], [90, "+90"], [-90, "-90"], [180, "180"]]) s += `<text class="lbl" x="${Math.sin(a * Math.PI / 180) * 70}" y="${-Math.cos(a * Math.PI / 180) * 70}">${l}</text>`;
+    s += `<line class="needle" id="tf-needle" x1="0" y1="0" x2="0" y2="-84" style="opacity:.15"/><circle r="4" fill="var(--accent)"/>`;
+    $("#tf-compass").innerHTML = s;
+    this.list = new Table($("#tg-list"), {id: "tg-list", title: "Targets - click one to see everything about it above", maxh: "40vh", key: r => r.id,
+      sig: r => [r.heard, r.cells, r.best_level, r.sdr_dbm, r.search, r.decode, r.df, r.n_alerts, r.auto_decode, r.auto_df, r.label, r.id === this.sel].join("|"),
+      empty: "no targets yet - open Add targets below, or press the flag on a cell in Cells",
       cols: [
         {k: "heard", l: "Heard", f: (v, r) => v ? `<span class="st bad">heard ${r.n_cells > 1 ? "x" + r.n_cells : ""}</span>` : `<span class="faint">not heard</span>`, v: r => r.heard ? 1 : 0},
-        {k: "label", l: "Label"}, {k: "tech", l: "Kind", f: v => v ? techTag(v) : "any", v: r => TECH[r.tech] || "any"},
-        {k: "chan", l: "Channel", num: 1}, {k: "cid", l: "PCI / BSIC / PSC", num: 1}, {k: "cell_id", l: "Cell ID", num: 1}, {k: "tac", l: "TAC / LAC", num: 1}, {k: "operator", l: "Operator"},
-        {k: "search", l: "Searched by", title: "which modem scans look for this target (when the modems follow the targets)"},
-        {k: "cells", l: "Matched cells", title: "the cells heard now that fit this target - click to see them in Cells", f: v => v ? `<a href="#cells">${esc(v)}</a>` : ""},
-        {k: "best_level", l: "Modem dBm", num: 1, title: "the strongest matching cell's power from the modem"},
-        {k: "sdr_dbm", l: "SDR dBm", num: 1, title: "the blade's level on the modem's scale (level - gain - the band's learned offset): compare with Modem dBm. Empty until the decode service has a few readings in this band", f: (v, r) => isNum(v) ? `${v}${isNum(r.sdr_vs_modem) ? ` <span class="faint">(${r.sdr_vs_modem > 0 ? "+" : ""}${r.sdr_vs_modem})</span>` : ""}` : ""},
-        {k: "by", l: "Heard by", hide: 1},
+        {k: "label", l: "Label", f: (v, r) => `${r.id === this.sel ? "&#9656; " : ""}<b>${esc(v || r.id)}</b>`},
+        {k: "tech", l: "Kind", f: v => v ? techTag(v) : "any", v: r => TECH[r.tech] || "any"},
+        {k: "chan", l: "Channel", num: 1}, {k: "cid", l: "PCI / BSIC / PSC", num: 1}, {k: "cell_id", l: "Cell ID", num: 1, hide: 1}, {k: "tac", l: "TAC / LAC", num: 1, hide: 1}, {k: "operator", l: "Operator"},
+        {k: "search", l: "Searched by", hide: 1},
+        {k: "best_level", l: "Modem dBm", num: 1}, {k: "sdr_dbm", l: "SDR dBm", num: 1},
         {k: "last_heard", l: "Last heard", f: (v, r) => v ? `${hms(v)} <span class="faint">${fage(r.ago_s)} ago</span>` : "", v: r => r.last_heard},
-        {k: "decode", l: "Decode", f: v => v ? `<a href="#decode">${stTag(v)}</a>` : ""},
-        {k: "df", l: "DF", f: v => v ? `<a href="#df"><span class="st ok">DF on it</span></a>` : "", v: r => r.df ? 1 : 0},
+        {k: "decode", l: "Decode", f: v => v ? stTag(v) : ""},
+        {k: "df", l: "DF", f: v => v ? `<span class="st ok">DF on it</span>` : "", v: r => r.df ? 1 : 0},
         {k: "n_alerts", l: "Alerts", num: 1, f: (v, r) => v ? `<span class="badge bad" title="${esc(r.last_alert)}">${v}</span>` : ""},
-        {k: "mismatch", l: "Not as expected", f: v => v ? `<span class="st bad">${esc(v)}</span>` : "", hide: 1},
         {k: "auto_decode", l: "Auto decode", f: v => `<input type="checkbox" data-a="adec" ${v ? "checked" : ""}>`},
         {k: "auto_df", l: "Auto DF", f: v => `<input type="checkbox" data-a="adf" ${v ? "checked" : ""}>`},
-        {k: "priority", l: "Priority", num: 1, hide: 1}, {k: "source", l: "From"}, {k: "added", l: "Added", f: v => hms(v), hide: 1}, {k: "note", l: "Note", hide: 1},
+        {k: "priority", l: "Priority", num: 1, hide: 1}, {k: "source", l: "From", hide: 1}, {k: "added", l: "Added", f: v => hms(v), hide: 1}, {k: "note", l: "Note", hide: 1},
       ],
-      actions: r => `<button class="sm" data-a="dec" title="Decode the cells this target matches now">Decode</button><button class="sm ${r.df ? "on" : ""}" data-a="df" title="DF the strongest matching cell">DF</button>` +
-        `<button class="sm ghost" data-a="edit" title="Load into the form to change it">Edit</button><button class="sm danger" data-a="rm">&#10005;</button>`,
+      actions: r => `<button class="sm ghost" data-a="edit" title="Load into the form to change it">Edit</button><button class="sm danger" data-a="rm">&#10005;</button>`,
+      onRow: r => this.pick(r.id),
       onAction: (a, r, b) => {
         if (a === "rm") return confirm(`Remove target ${r.label || r.id}?`) && v2("targets", {action: "remove", id: r.id});
-        if (a === "edit") return editCellForm(form, r);
-        if (a === "dec" || a === "df") return v2("target_now", {id: r.id, what: a === "df" ? "df" : "decode"});
+        if (a === "edit") { $("#tg-add").open = true; return editCellForm(form, r); }
         return v2("targets", {action: "set", id: r.id, fields: a === "adec" ? {auto_decode: b.checked} : {auto_df: b.checked}});
       },
-      rowCls: r => r.heard ? "target" : "",
+      rowCls: r => (r.heard ? "target" : "") + (r.id === this.sel ? " sel" : ""),
       onClear: () => confirm("Remove every target (all sources)?") && v2("targets", {action: "clear"})});
-    this.cells = new Table($("#tg-cells"), {id: "tg-cells", title: "Cells matching a target now", maxh: "40vh", cols: CELL_COLS, actions: cellActions, onAction: cellAction, rowCls: cellRowCls, empty: "no target is heard right now", sig: r => r.seen + r.decode});
+    this.cells = new Table($("#tg-cells"), {id: "tg-cells", title: "Cells matching any target now", maxh: "40vh", collapsed: true, cols: CELL_COLS, actions: cellActions, onAction: cellAction, rowCls: cellRowCls, empty: "no target is heard right now", sig: r => r.seen + r.decode + r.sdr_dbm});
     this.log = new Table($("#tg-log"), {id: "tg-log", title: "Automatic actions", maxh: "30vh", collapsed: true, key: r => r.t + r.text, sig: () => 1, empty: "nothing done automatically yet",
       cols: [{k: "t", l: "Time"}, {k: "text", l: "What"}]});
   },
+  pick(id) { this.sel = id; store.set("tg-sel", id); kick(); },
   update(j) {
-    $("#tg-heard").textContent = `${j.heard || 0} / ${j.total || 0}`;
+    const ts = j.targets || [];
+    const f = j.focus;
+    if (f && f.id !== this.sel) this.sel = f.id;                 // the chosen one was removed: the first one
+    if (!ts.length && !this._opened) { $("#tg-add").open = true; this._opened = true; }
+    const t = ts.find(x => f && x.id === f.id);
+    this.head(t, f, j);
+    this.modems(t, f);
+    this.decode(t, f);
+    this.df(t, f);
+    this.settings(j);
+    this.list.set(ts);
+    this.cells.set(j.rows || []);
+    this.log.set(j.auto || []);
+  },
+  head(t, f, j) {
+    $("#tg-focus").style.display = t ? "" : "none";
+    if (!t) { $("#tg-head").innerHTML = `<div class="card"><b>No targets yet.</b> <span class="muted">Add one below (give the network and channel so the modems search only there), or press the flag on a cell in Cells.</span></div>`; return; }
+    const cell = f.cells.find(c => c.id !== null && c.id !== undefined) || null;
+    const best = f.cells.slice().sort((a, b) => (b.rsrp ?? -999) - (a.rsrp ?? -999))[0];
+    const fields = [["Channel", t.chan], ["PCI / BSIC / PSC", t.cid], ["Cell ID", t.cell_id], ["TAC / LAC", t.tac], ["Operator", t.operator]].filter(x => x[1] !== null && x[1] !== undefined && x[1] !== "");
+    $("#tg-head").innerHTML = `<div class="card focushead ${t.heard ? "heard" : ""}">
+      <div class="row" style="align-items:center;gap:14px;margin:0"><span style="font-size:20px">&#9873;</span><div><div style="font-size:18px;font-weight:700">${esc(t.label || t.id)} ${t.tech ? techTag(t.tech) : ""}</div>
+        <div class="muted">${fields.map(x => `${x[0]} <b>${esc(x[1])}</b>`).join(" &middot; ") || "any cell"}${ts_count(j)}</div></div>
+      <span class="spacer"></span>
+      <div style="text-align:right">${t.heard ? `<div class="st bad" style="font-size:14px">HEARD${f.cells.length > 1 ? " - " + f.cells.length + " cells" : ""}</div><div class="muted">${best && isNum(best.rsrp) ? `modem <b>${best.rsrp} dBm</b>` : ""}${isNum(t.sdr_dbm) ? ` &middot; SDR <b>${t.sdr_dbm} dBm</b>` : ""} &middot; ${esc(best ? best.source : "")} &middot; ${fage(t.ago_s)} ago</div>` :
+        `<div class="faint" style="font-size:14px">not heard yet</div><div class="muted">${t.last_heard ? "last heard " + hms(t.last_heard) : "the modems are looking"}</div>`}</div>
+      <div class="row" style="gap:6px;margin:0"><button class="primary" data-f="df" ${cell ? "" : "disabled title='not heard yet (needs a cell with a PCI / BSIC / PSC)'"}>&#10148; ${f.df.on ? "DF on it" : "DF it"}</button>
+        <button class="primary" data-f="dec" ${t.tech && t.chan !== null ? "" : (f.cells.length ? "" : "disabled title='not heard yet'")}>&#9851; Decode it</button>
+        <label class="chk"><input type="checkbox" data-f="adec" ${t.auto_decode ? "checked" : ""}> auto-decode</label><label class="chk"><input type="checkbox" data-f="adf" ${t.auto_df ? "checked" : ""}> auto-DF</label></div></div></div>`;
+    $$("#tg-head [data-f]").forEach(b => {
+      const a = b.dataset.f;
+      if (a === "df" || a === "dec") b.onclick = () => v2("target_now", {id: t.id, what: a === "df" ? "df" : "decode"});
+      else b.onchange = () => v2("targets", {action: "set", id: t.id, fields: a === "adec" ? {auto_decode: b.checked} : {auto_df: b.checked}});
+    });
+    function ts_count(j) { return (j.total || 0) > 1 ? ` <span class="faint">&middot; ${j.heard || 0} of ${j.total} targets heard</span>` : ""; }
+  },
+  modems(t, f) {
+    if (!t) return;
+    const run = f.modems.filter(m => m.running).length;
+    $("#tf-mdot").className = "dot " + (run ? "on" : "warn");
+    const pl = f.plan || {};
+    let h = `<div class="muted" style="margin-bottom:6px">Looking for it with: <b>${esc(f.search)}</b>${pl.follow ? "" : ` <span class="st warn">modems are not following the targets (switch in Add targets)</span>`}</div>`;
+    h += f.modems.map(m => `<div class="tf-mod"><span class="dot ${m.running ? "on" : m.error ? "warn" : ""}"></span><b>${esc(m.label)}</b> <span class="muted">${m.running ? "running" : esc(m.error || "off")}</span>${m.for_this ? ` <span class="st info">${esc(m.for_this)}</span>` : ""}<div class="faint mono tf-last" title="${esc(m.last)}">${esc(m.last)}</div></div>`).join("") || `<div class="faint">no modem set up</div>`;
+    if (!run) h += `<div class="row" style="margin-top:6px"><button class="sm primary" id="tf-mstart">Start the modems</button></div>`;
+    h += `<div style="margin-top:8px"><b>Heard</b> ${f.cells.length ? "" : `<span class="faint">- nothing matching yet</span>`}</div>` + f.cells.map(c =>
+      `<div class="tf-cell">${techTag(c.tech)} <b>${esc(c.chan)}</b> / ${esc(c.id)} ${esc(c.operator || "")} ${isNum(c.rsrp) ? `<b>${c.rsrp} dBm</b>` : ""} <span class="faint">${esc(c.source)} &middot; ${esc(c.seen || "")}${c.cell_id ? " &middot; Cell ID " + esc(c.cell_id) : ""}${c.tac ? " &middot; TAC " + esc(c.tac) : ""}</span></div>`).join("");
+    $("#tf-mod").innerHTML = h;
+    if ($("#tf-mstart")) $("#tf-mstart").onclick = () => v2("modems", {action: "start", default: true});
+  },
+  decode(t, f) {
+    if (!t) return;
+    const ok = f.decode.some(d => /decoded/i.test(d.status || ""));
+    $("#tf-ddot").className = "dot " + (!f.decode_running ? "" : ok ? "on" : "warn");
+    let h = "";
+    if (!f.decode_running) h += `<div class="row"><span class="st warn">decode service is off</span><button class="sm primary" id="tf-dstart">Start it</button></div>`;
+    if (!f.decode.length) h += `<div class="faint">${t.heard || (t.tech && t.chan !== null) ? "not on the decode list - press <b>Decode it</b>" : "waiting for the modems to hear it"}</div>`;
+    for (const d of f.decode) {
+      const x = d.ident || {};
+      const idk = Object.keys(x).filter(k => x[k] !== null && x[k] !== "" && typeof x[k] !== "object");
+      h += `<div class="tf-dec"><div>${techTag(d.tech)} <b>${esc(d.key.split(":").slice(1).join(" / "))}</b> ${stTag(d.status)}</div>
+        <div class="kv">${idk.map(k => `<span>${esc(k.replace(/_/g, " "))}</span><span><b>${esc(x[k])}</b></span>`).join("")}
+        <span>heard</span><span>${d.seen || 0} of ${d.visits || 0} visits${d.last_seen ? " &middot; last " + hms(d.last_seen) : ""}</span>
+        ${isNum(d.decode_s) ? `<span>full decode</span><span>${fs(d.decode_s)}</span>` : ""}${isNum(d.check_s) ? `<span>quick check</span><span>${fs(d.check_s)}</span>` : ""}
+        ${isNum(d.gain) ? `<span>blade</span><span>gain ${d.gain} dB &middot; ${isNum(d.level) ? fx(d.level, 1) + " dBFS" : ""}</span>` : ""}
+        ${d.mismatch ? `<span>not as expected</span><span class="st bad">${esc(d.mismatch)}</span>` : ""}</div></div>`;
+    }
+    if (f.alerts.length) h += `<div style="margin-top:6px"><b>Alerts</b></div>` + f.alerts.slice().reverse().map(a => `<div class="tf-alert"><span class="st bad">${esc(a.kind)}</span> ${esc(a.text)} <span class="faint">${hms(a.t)}</span></div>`).join("");
+    $("#tf-dec").innerHTML = h;
+    if ($("#tf-dstart")) $("#tf-dstart").onclick = () => v2("decode", {action: "start"});
+  },
+  df(t, f) {
+    if (!t) return;
+    const d = f.df || {};
+    $("#tf-fdot").className = "dot " + (d.on && d.running ? "on" : "");
+    const nd = $("#tf-needle");
+    if (d.on && isNum(d.bearing)) { nd.style.transform = `rotate(${d.bearing}deg)`; nd.style.opacity = d.conf >= 0.5 ? 1 : 0.5; } else nd.style.opacity = .15;
+    let h;
+    if (!d.on) h = `<div class="faint">DF is ${d.running ? `on another cell (${esc(d.key || "")})` : "off"}.</div><div class="muted" style="margin-top:6px">${d.cells.length ? "Press <b>DF it</b> above." : "It can start once the modems hear this target."}</div>`;
+    else {
+      const tr = d.true || null;
+      h = `<div class="big">${isNum(d.bearing) ? fx(d.bearing, 0) + "&deg;" : "&ndash;"}</div><div class="sub">relative to the antennas${d.running ? "" : " <span class='st warn'>DF stopped</span>"}</div>
+        ${tr && isNum(tr.true) ? `<div style="margin-top:4px"><b>${fx(tr.true, 0)}&deg;</b> compass <span class="faint">(or ${fx(tr.back, 0)}&deg; behind)</span></div>` : `<div class="faint" style="margin-top:4px">no compass bearing (needs GPS heading)</div>`}
+        <div class="kv" style="margin-top:6px"><span>cell</span><span>${esc(d.key)}</span><span>confidence</span><span>${isNum(d.conf) ? fx(d.conf, 2) : "-"}</span><span>reading</span><span>${esc((d.utc || "").replace("T", " "))}</span>${d.clone ? `<span>clone</span><span class="st bad">two directions</span>` : ""}${d.gain ? `<span>gain</span><span>${esc(d.gain)}</span>` : ""}</div>
+        <div class="row" style="margin-top:6px"><button class="sm danger" id="tf-dfstop">Stop DF</button></div>`;
+    }
+    $("#tf-df").innerHTML = h;
+    if ($("#tf-dfstop")) $("#tf-dfstop").onclick = () => post("/api/control", {action: "stop", job: "df"});
+  },
+  settings(j) {
     $("#tg-auto").classList.toggle("on", !!j.auto_enabled);
-    $("#tg-autol").textContent = j.auto_enabled ? "automatic on" : "automatic off";
+    $("#tg-autol").textContent = j.auto_enabled ? "automatic decode / DF on (per target ticks)" : "automatic decode / DF off";
     $("#tg-auto").onclick = () => v2("settings", {auto: {enabled: !j.auto_enabled}});
-    $("#tg-adot").className = "dot " + (j.auto_enabled ? "on" : "");
     const pl = j.plan || {};
     $("#tg-follow").classList.toggle("on", !!pl.follow);
     $("#tg-follow").onclick = () => v2("settings", {auto: {modems_follow: !pl.follow}});
     const usual = `<span class="faint">its usual scan</span>`;
-    $("#tg-plan").innerHTML = !pl.follow ? `<span>Modems</span><span class="faint">on their usual scans (switch on to make them scan the targets' networks and bands)</span>` :
+    $("#tg-plan").innerHTML = !pl.follow ? `<span>Modems</span><span class="faint">on their usual scans</span>` :
       `<span>Calyx</span><span>${pl.calyx ? esc(pl.calyx) : usual}</span><span>Quectel</span><span>${pl.quectel ? esc(pl.quectel) : usual}</span>` +
-      (pl.calyx || pl.quectel ? `<span></span><span class="faint">every ${pl.full_every || 6}th pass is the usual scan, so other cells are still found</span>` : "") +
       (pl.err ? `<span>Modem box</span><span class="st bad">${esc(pl.err)}</span>` : pl.pi ? `<span>Modem box</span><span class="faint">${pl.on_pi ? "plan sent" : "sending..."}</span>` : "");
     const src = Object.entries(j.sources || {}).map(([k, n]) => `${esc(k)} ${n}`).join(", ");
     $("#tg-kv").innerHTML = `<span>Sources</span><span>${src || "-"}</span><span>List changed</span><span>${esc((j.updated || "").replace("T", " ").replace("Z", ""))}</span>`;
     $("#tg-feeds").innerHTML = (j.feeds || []).length ? `<div class="muted">Pushed lists</div>` + j.feeds.map(f => `<div class="row"><b>${esc(f.source)}</b> ${f.n} target(s) <span class="faint">at ${hms(f.t)} (${fage(Date.now() / 1000 - f.t)} ago)</span></div>`).join("") : `<div class="faint">no list pushed by a server yet</div>`;
-    this.list.set(j.targets || []);
-    this.cells.set(j.rows || []);
-    this.log.set(j.auto || []);
   },
 };
 P.settings = {
