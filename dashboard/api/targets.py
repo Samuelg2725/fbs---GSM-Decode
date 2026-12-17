@@ -3,6 +3,7 @@ import re
 import time
 
 import core.common as C
+import modems.plan as MP
 from dashboard.api.base import AUTO, TSEEN, _CELL_CACHE, _LOCK, _read_json, _write_json, fpath, settings
 from dashboard.api.cells import cells_rows
 from dashboard.api.channels import _mhz
@@ -107,6 +108,7 @@ def targets_state(sup):
         hits = [r for r in rows if t["id"] in r.get("target_ids", [])]
         keys = [r["key"] for r in hits]
         best = max((r for r in hits if r.get("rsrp") is not None), key=lambda r: r["rsrp"], default=None)
+        sdr = max((r for r in hits if r.get("sdr_dbm") is not None), key=lambda r: r["sdr_dbm"], default=None)
         al = [a for a in alerts if a.get("key") in keys or any(a.get("key") == "%s:%s" % (r["tech"], r["chan"])
                                                                 for r in hits)]
         dstat = sorted({r.get("decode") for r in hits if r.get("decode")})
@@ -119,7 +121,8 @@ def targets_state(sup):
                  last_heard=seen, ago_s=round(now - seen) if seen else None,
                  decode=", ".join(dstat), df=any(r.get("df") for r in hits), n_alerts=len(al),
                  last_alert=("%s: %s" % (al[-1]["kind"], al[-1]["text"])) if al else "",
-                 mismatch="; ".join(mism))
+                 mismatch="; ".join(mism), search=MP.covers(t),
+                 sdr_dbm=sdr["sdr_dbm"] if sdr else None, sdr_vs_modem=sdr.get("sdr_vs_modem") if sdr else None)
         out.append(x)
     out.sort(key=lambda x: (not x["heard"], -(x.get("priority") or 0), x.get("label") or ""))
     doc = _read_json(fpath("targets.json"), {})
@@ -127,7 +130,9 @@ def targets_state(sup):
     srcs = {}
     for t in out:
         srcs[t.get("source") or "manual"] = srcs.get(t.get("source") or "manual", 0) + 1
+    from dashboard.api.auto import plan_state            # (auto imports this file)
     return {"targets": out, "rows": [r for r in rows if r.get("target_ids")], "feeds": feeds, "sources": srcs,
+            "plan": plan_state(),
             "auto": AUTO["log"][::-1], "auto_enabled": settings()["auto"].get("enabled", True),
             "updated": doc.get("updated"), "heard": sum(1 for t in out if t["heard"]), "total": len(out)}
 

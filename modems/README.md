@@ -10,6 +10,7 @@ dashboard's **Modems** page sets their roles and starts / stops them. These comm
 | `quectel_scan.py` | 5G (and 4G) cell scan with the Quectel (`AT+QSCAN`) |
 | `lock.py` | Lock a CALYX onto exact cells / carriers and read the Cell ID it camps on |
 | `timing.py` | How long a full modem scan takes per technology and band, and what it finds |
+| `plan.py` | Modems follow the targets: works out what each modem scans from the target list (below) |
 | `probe.py` | Find a modem's serial port and send it any AT command |
 | `doctor.py` | Finds out why modems drop or hang (power, USB, ModemManager, ports) - run it on the Pi |
 | `api.py` | The plain calls other programs should use (see `docs/LIBRARIES.md`) |
@@ -58,6 +59,25 @@ its MIB checked (still there, same PCI, same frequency offset) and is printed as
 SIB1 is decoded again every 10 minutes (`--full-every MINUTES`), and at once if the MIB check fails or the
 frequency offset has jumped (a different transmitter on the same PCI). The time goes to the cells not yet decoded.
 `--always-decode` keeps the old behaviour (full decode every pass, to measure how reliably each cell decodes).
+
+#### Following the targets (`--plan`): `modems/plan.py`
+
+The dashboard writes `~/field/modem_plan.json` from the target list (and sends it to the Pi when the modems run
+there). `calyx_scan.py --plan FILE` and `quectel_scan.py --plan FILE` read it at the start of every pass, so a new
+target changes what they scan without a restart:
+
+| Target | Calyx (2G / 3G / 4G) | Quectel (4G / 5G) |
+|---|---|---|
+| 4G with a channel | only that channel's band (`AT^NETSCAN=2,<band>`) - quicker | 4G sweep (always all 4G bands) |
+| 4G, no channel | all of 4G | 4G sweep |
+| 2G | all of 2G - this firmware refuses a band for 2G (error 50) | its usual sweep |
+| 3G | all of 3G | its usual sweep |
+| 5G with a channel | its usual scan | 5G, band list set to the targets' bands |
+| several | each of the above in turn, every pass | 4G + 5G together when both are needed |
+
+Every 6th pass is the modem's usual scan, so other cells are still found. A target with no technology does not
+change the plan. The Quectel's 5G band list is changed only when the plan changes (then a 5 s pause - a sweep
+straight after a band change has come back empty) and is put back to its usual list afterwards.
 
 #### Full modem scan of 2G and 4G with timings: `modems/timing.py`
 

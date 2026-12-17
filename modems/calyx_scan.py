@@ -38,6 +38,7 @@ if __name__ == "__main__":       # run as a file (python3 modems/calyx_scan.py):
     sys.path[0] = HERE
 import core.common as C                                   # noqa: E402
 from modems.probe import open_port, command          # noqa: E402
+import modems.plan as MP                                  # noqa: E402
 
 RAT = {"gsm": 0, "umts": 1, "lte": 2, "all": 3}
 LTE_RE = re.compile(r'"?4G"?\s*,\s*Freq:\s*(\d+)\s*,\s*RSRP:\s*(-?\d+)\s*,\s*RSRQ:\s*(-?\d+)\s*,\s*PCI:\s*(\d+)\s*,'
@@ -657,6 +658,10 @@ def main():
                     help="seconds to wait per scan before the modem counts as stuck and its radio is restarted "
                          "(default 180)")
     ap.add_argument("--loop", action="store_true", help="scan again and again; the table keeps every cell seen")
+    ap.add_argument("--plan", metavar="FILE",
+                    help="follow the targets: read this plan (modem_plan.json, written by the dashboard) before "
+                         "every pass and scan what it asks for (e.g. only 4G band 20); every few passes, and when "
+                         "the plan is empty, the usual --rat scan")
     ap.add_argument("--raw", action="store_true", help="also print the modem's raw answer")
     ap.add_argument("--sdr", action="store_true",
                     help="then decode the same cells with the SDR (lte/decode.py) and show the comparison again")
@@ -722,6 +727,11 @@ def main():
         while True:
             n += 1
             jobs = [(rat, band) for rat in rats for band in (args.band or [None])]
+            pj = MP.calyx_jobs(MP.read(args.plan), n) if args.plan else None
+            if pj:
+                jobs = pj
+                C.info("pass %d: following the targets - %s" % (n, ", ".join(
+                    ("%s band %s" % (r.upper(), b)) if b else "all of %s" % r.upper() for r, b in pj)))
             for rat, band in jobs:
                 try:
                     lines = scan(fd, RAT[rat], band, args.timeout)
@@ -759,7 +769,7 @@ def main():
                             c["level"], c["rsrq"] = old["level"], old.get("rsrq")
                     seen[key] = c
             try:
-                nb = neighbours(fd) if "lte" in rats or "all" in rats else []
+                nb = neighbours(fd) if any(r in ("lte", "all") for r, _b in jobs) else []
             except OSError as e:
                 nb = []
                 fd, port = _reconnect(fd, port, args, e)

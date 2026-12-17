@@ -3,7 +3,7 @@ import os
 import sys
 
 import dashboard.terminal as DB
-from dashboard.api.base import _ANSI, settings
+from dashboard.api.base import _ANSI, fpath, settings
 from dashboard.api.hardware import calyx_devices, quectel_devices
 from dashboard.api.pi import REMOTE, pi_on, pi_state
 
@@ -44,11 +44,15 @@ def slot_cmd(slot):
     """-> (cmd, error) for a modem slot's job (job name 'm_<slot>')."""
     s = settings()["modems"].get(slot) or {}
     role = s.get("role") or ""
+    if role == "off":
+        return None, "not in use (switched off) - click a network on it to use it again"
+    plan = ["--plan", fpath("modem_plan.json")]            # follow the targets (modems/plan.py)
     if slot == "quectel":
         if role not in QUECTEL_ROLES:
             return None, "the Quectel has no role set"
         uk = s.get("uk", True) and settings()["region"].get("uk", True)
-        return [sys.executable, "modems/quectel_scan.py", "--loop"] + QUECTEL_ROLES[role][1] + (["--uk"] if uk else []), None
+        return ([sys.executable, "modems/quectel_scan.py", "--loop"] + QUECTEL_ROLES[role][1] + (["--uk"] if uk else [])
+                + plan), None
     if role not in CALYX_ROLES:
         return None, "%s has no role set" % slot
     usb = slot_device(slot)
@@ -56,7 +60,8 @@ def slot_cmd(slot):
         other = "Calyx 2" if slot == "calyx1" else "Calyx 1"
         return None, "no free Calyx on the USB - the one plugged in is used by %s" % other
     auto = [] if s.get("usb") else ["--usb-auto"]          # not bound by you: the scan may move to another Calyx
-    return [sys.executable, "modems/calyx_scan.py", "--loop"] + CALYX_ROLES[role][1] + (["--usb", usb] + auto if usb else []), None
+    return ([sys.executable, "modems/calyx_scan.py", "--loop"] + CALYX_ROLES[role][1] + (["--usb", usb] + auto if usb else [])
+            + plan), None
 
 
 

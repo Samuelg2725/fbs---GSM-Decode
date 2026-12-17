@@ -70,8 +70,60 @@ async function pollLive() {
     $("#clock").textContent = d.time;
     $("#host").textContent = d.host;
     renderPills(d);
+    showHits(d);
     if (CUR && P[CUR].live) P[CUR].live(d);
   } catch (e) { $("#conn").className = "dot bad"; $("#conn").title = "lost the rig: " + e.message; }
+}
+// ---- target heard: a pop-up on every page (stays until dismissed) and a beep
+const HIT_SEEN = new Set(store.get("hits-seen", []));
+let HIT_FIRST = true;
+function showHits(d) {
+  for (const h of d.hits || []) {
+    if (HIT_SEEN.has(h.id)) continue;
+    HIT_SEEN.add(h.id);
+    if (HIT_FIRST && isNum(d.now) && d.now - h.t > 180) continue;   // old news when the page opened
+    hitPopup(h);
+  }
+  HIT_FIRST = false;
+  store.set("hits-seen", Array.from(HIT_SEEN).slice(-200));
+}
+function hitPopup(h) {
+  const box = $("#hitpops");
+  if (!box) return;
+  while (box.children.length >= 4) box.lastElementChild.remove();
+  const el = document.createElement("div");
+  el.className = "hitpop flash";
+  el.innerHTML = `<div class="hp-head">&#9873; Target ${h.again ? "heard again" : "found"}<span class="spacer"></span><span class="faint" style="text-transform:none;font-weight:400">${hms(h.t)}</span><button class="sm ghost" data-x title="dismiss">&#10005;</button></div>
+    <div class="hp-name">${esc(h.label || "target " + h.target_id)}</div>
+    <div class="hp-cell">${techTag(h.tech)} <b>${esc(h.chan)}</b> / ${esc(h.cid)}${h.operator ? " &middot; " + esc(h.operator) : ""}${isNum(h.rsrp) ? ` &middot; <b>${h.rsrp} dBm</b>` : ""}${h.cell_id ? ` &middot; Cell ID ${esc(h.cell_id)}` : ""}
+      <div class="faint">heard by ${esc(h.by || "-")}${h.auto_df ? " &middot; auto-DF on" : ""}${h.auto_decode ? " &middot; auto-decode on" : ""}</div></div>
+    <div class="row"><button class="sm primary" data-a="go">Open target</button><button class="sm" data-a="dec">Decode</button><button class="sm" data-a="df">DF it</button><button class="sm ghost" data-a="all">Dismiss all</button></div>`;
+  el.onclick = e => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.a === "go") { location.hash = "targets"; el.remove(); }
+    else if (b.dataset.a === "dec") v2("decode", {action: "add", tech: h.tech, chan: h.chan, id: h.cid, modem_dbm: h.rsrp, label: h.label || "target"});
+    else if (b.dataset.a === "df") v2("df_cell", {tech: h.tech, chan: h.chan, id: h.cid, operator: h.operator, cell_id: h.cell_id});
+    else if (b.dataset.a === "all") box.innerHTML = "";
+    else if (b.dataset.x !== undefined) el.remove();
+  };
+  box.prepend(el);
+  beep();
+}
+function beep() {
+  try {
+    const A = window.AudioContext || window.webkitAudioContext;
+    if (!A) return;
+    const ctx = beep.ctx || (beep.ctx = new A());
+    [0, 0.22, 0.44].forEach(dt => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = 1050; o.connect(g); g.connect(ctx.destination);
+      g.gain.setValueAtTime(0.0001, ctx.currentTime + dt);
+      g.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + dt + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + dt + 0.16);
+      o.start(ctx.currentTime + dt); o.stop(ctx.currentTime + dt + 0.18);
+    });
+  } catch (e) { /* no sound: the pop-up is still there */ }
 }
 function renderPills(d) {
   const j = d.jobs || {};
@@ -79,7 +131,7 @@ function renderPills(d) {
   const c = d.cells || {};
   const s = d.sys || {};
   const pills = [];
-  pills.push(`<span class="pill link ${mods ? "ok" : ""}" data-go="modems"><span class="dot ${mods ? "on" : ""}"></span>Modems <b>${mods}/3</b> &middot; 2G <b>${c.GSM || 0}</b> 3G <b>${c.UMTS || 0}</b> 4G <b>${c.LTE || 0}</b> 5G <b>${c.NR || 0}</b></span>`);
+  pills.push(`<span class="pill link ${mods ? "ok" : ""}" data-go="modems"><span class="dot ${mods ? "on" : ""}"></span>Modems <b>${mods}/${d.modems_used || 3}</b> &middot; 2G <b>${c.GSM || 0}</b> 3G <b>${c.UMTS || 0}</b> 4G <b>${c.LTE || 0}</b> 5G <b>${c.NR || 0}</b></span>`);
   const dc = d.decode || {};
   pills.push(`<span class="pill link ${dc.running ? "ok" : ""} ${dc.stale ? "warn" : ""}" data-go="decode"><span class="dot ${dc.running ? "on" : ""}"></span>Decode <b>${dc.rows || 0}</b>${dc.alerts ? ` <span class="badge bad">${dc.alerts}</span>` : ""}${dc.round_s ? ` <span class="faint">${fx(dc.round_s, 1)}s/round</span>` : ""}</span>`);
   const df = d.df || {};
@@ -94,7 +146,7 @@ function renderPills(d) {
   const nb = (k, v, cls) => { const e = $("#nb-" + k); if (!e) return; e.style.display = v ? "" : "none"; e.textContent = v || ""; e.className = "badge " + (cls || ""); };
   nb("decode", dc.alerts, "bad");
   nb("cells", (c.GSM || 0) + (c.UMTS || 0) + (c.LTE || 0) + (c.NR || 0));
-  nb("modems", mods ? mods + "/3" : "", "ok");
+  nb("modems", mods ? mods + "/" + (d.modems_used || 3) : "", "ok");
   nb("df", df.running ? "on" : "", "ok");
   const rc = d.rig || {};
   nb("rigcheck", rc.bad || rc.warn || "", rc.bad ? "bad" : "warn");

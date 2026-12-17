@@ -2,12 +2,14 @@
 import threading
 import time
 
+import modems.plan as MP
+
 from dashboard.api.array import array_tick
-from dashboard.api.base import AUTO, _auto_note, save_settings, settings
+from dashboard.api.base import AUTO, _auto_note, fpath, save_settings, settings
 from dashboard.api.cells import cells_rows
 from dashboard.api.decode import decode_action
 from dashboard.api.lists import _wkey, read_targets, read_watch
-from dashboard.api.pi import PI_ADDR, REMOTE, _pi_find, pi_on, pi_sync_once
+from dashboard.api.pi import PI_ADDR, REMOTE, _pi, _pi_find, pi_on, pi_sync_once
 from dashboard.api.targets import _spec_expect, df_cell
 
 
@@ -39,6 +41,48 @@ def auto_tick(sup):
             AUTO["df_key"] = r["key"]
             _auto_note("auto-DF %s (%s): %s" % (r["key"], t.get("label") or t["id"], msg))
             break
+
+
+
+PLAN = {"plan": None, "pushed": None, "t_push": 0.0, "err": ""}   # the modems' target plan (modems/plan.py)
+
+
+def plan_tick(sup, now=None):
+    """Work out what the modems should scan from the targets; write ~/field/modem_plan.json (the scans read it
+    every pass) and send it to the Pi when the modems run there. Sent again every minute in case the Pi restarted."""
+    now = now or time.time()
+    follow = settings()["auto"].get("modems_follow", True)
+    ts = [t for t in read_targets() if t.get("tech")]
+    plan = MP.build(ts) if follow else {"off": True, "t": now}
+    changed = not MP.same(plan, PLAN["plan"])
+    if changed:
+        PLAN["plan"] = plan
+        MP.write(fpath("modem_plan.json"), plan)
+        d = MP.describe(plan)
+        if follow and (d["calyx"] or d["quectel"]):
+            _auto_note("modems follow the targets - Calyx: %s | Quectel: %s" % (d["calyx"] or "usual scan",
+                                                                                 d["quectel"] or "usual scan"))
+        elif PLAN.get("said"):
+            _auto_note("modems back on their usual scans")
+        PLAN["said"] = True
+    if pi_on() and (changed or PLAN["pushed"] is not PLAN["plan"] or now - PLAN["t_push"] > 60):
+        try:
+            r = _pi("plan", PLAN["plan"], timeout=5)
+            if "unknown" in str(r.get("msg") or ""):
+                PLAN["err"] = "the modem box runs old code - update it (setup/update_pi.sh)"
+            else:
+                PLAN.update(pushed=PLAN["plan"], err="")
+        except Exception as e:                           # noqa: BLE001
+            PLAN["err"] = "could not send the plan to the modem box: %s" % getattr(e, "reason", e)
+        PLAN["t_push"] = now
+
+
+def plan_state():
+    p = PLAN["plan"] or {}
+    d = MP.describe(p) if not p.get("off") else {"calyx": "", "quectel": ""}
+    return {"follow": settings()["auto"].get("modems_follow", True), "calyx": d["calyx"], "quectel": d["quectel"],
+            "full_every": p.get("full_every"), "t": p.get("t"), "pi": pi_on(),
+            "on_pi": pi_on() and PLAN["pushed"] is PLAN["plan"] and not PLAN["err"], "err": PLAN["err"] if pi_on() else ""}
 
 
 
@@ -145,6 +189,10 @@ def start_auto_thread(sup):
                 gps_tick(sup)
             except Exception as e:                       # noqa: BLE001
                 _auto_note("GPS error: %s" % e)
+            try:
+                plan_tick(sup)
+            except Exception as e:                       # noqa: BLE001
+                _auto_note("modem plan error: %s" % e)
             try:
                 auto_tick(sup)
             except Exception as e:                       # noqa: BLE001

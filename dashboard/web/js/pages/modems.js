@@ -5,7 +5,8 @@
 P.modems = {
   parts: ["modems"], every: 3000,
   mount(el) {
-    el.innerHTML = `<div class="row section"><button class="primary" id="m-start" title="Calyx 1 = 2G, Calyx 2 = 4G, Quectel = 5G">Start all (2G &middot; 4G &middot; 5G)</button><button id="m-stop">Stop all</button><span class="spacer"></span><span class="hint" style="margin:0">Start all sets Calyx 1 = 2G, Calyx 2 = 4G (also picks the DF cell for auto mode), Quectel = 5G. Click networks on a modem to turn them on / off - it scans all the lit ones in turn and restarts with them.</span></div>
+    el.innerHTML = `<div class="row section"><button class="primary" id="m-start" title="Calyx 1 = 2G + 3G + 4G, Calyx 2 off, Quectel = 5G + 4G">Start all (Calyx 2G &middot; 3G &middot; 4G, Quectel 5G &middot; 4G)</button><button id="m-stop">Stop all</button><span class="spacer"></span><span class="hint" style="margin:0">Start all sets Calyx 1 = 2G + 3G + 4G (also picks the DF cell for auto mode), Quectel = 5G + 4G, and leaves Calyx 2 off (not in use for now). Click networks on a modem to turn them on / off. With targets set, the modems scan what the targets need (see below).</span></div>
+      <div class="card section" id="m-plan"></div>
       <div id="m-pi"></div><div class="grid g3 section" id="m-slots"></div><div class="grid g2"><div id="m-res"></div><div id="m-log"></div></div><div id="m-dev"></div>`;
     $("#m-start").onclick = () => v2("modems", {action: "start", default: true});
     $("#m-stop").onclick = () => v2("modems", {action: "stop"});
@@ -69,6 +70,12 @@ P.modems = {
       ${pi.ok ? `<span class="st ok">linked</span> <span class="muted">${pi.addr ? `at ${esc(pi.addr)} &middot; ` : ""}synced ${pi.age_s}s ago &middot; ${pi.rtt_ms} ms${isNum(pi.pi_temp) ? ` &middot; Pi ${fx(pi.pi_temp, 0)}&deg;C` : ""}</span>` : `<span class="st bad">not reachable</span> <span class="muted">${esc(pi.err || "")}${isNum(pi.age_s) ? ` - last heard ${pi.age_s}s ago` : ""}</span>`}
       ${isNum(pi.offset_s) && Math.abs(pi.offset_s) > 2 ? `<span class="st warn">clocks differ by ${fx(pi.offset_s, 1)} s - set up the time sync (setup/pi.sh)</span>` : ""}
       <span class="spacer"></span><a href="#settings">change</a></div></div>` : "";
+    const pl = j.plan || {};
+    $("#m-plan").innerHTML = `<div class="row"><span class="dot ${pl.follow && (pl.calyx || pl.quectel) ? "on" : ""}"></span><b>Following the targets</b><span class="spacer"></span><a href="#targets">targets</a></div>` +
+      (!pl.follow ? `<div class="faint">off - the modems do their usual scans (switch it on on the Targets page)</div>` :
+       `<div class="kv"><span>Calyx</span><span>${pl.calyx ? esc(pl.calyx) : `<span class="faint">usual scan (no 2G / 3G / 4G target)</span>`}</span><span>Quectel</span><span>${pl.quectel ? esc(pl.quectel) : `<span class="faint">usual scan (no 4G / 5G target)</span>`}</span></div>` +
+       (pl.err ? `<div class="st bad">${esc(pl.err)}</div>` : "") +
+       `<div class="hint">A running modem picks a new plan up at its next pass. Every ${pl.full_every || 6}th pass is its usual scan, so other cells are still found. The Calyx can limit 4G to one band (quicker); 2G and 3G are always scanned whole (this firmware refuses a 2G band). The Quectel's 5G can be limited to the targets' bands; its 4G sweep is always all bands.</div>`);
     for (const s of j.slots || []) this.card(s, j);
     for (const k in this.res) this.res[k].feed((j.results || {})[k]);
     this.dev.set((j.calyx || []).map(d => Object.assign({kind: "Calyx ALA440"}, d)).concat((j.quectel || []).map(d => Object.assign({kind: "Quectel"}, d))));

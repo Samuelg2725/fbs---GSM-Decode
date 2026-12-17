@@ -15,7 +15,8 @@ What it serves (JSON, GET):
   /agent/file?name=N&offset=O        new lines of modem_cells.csv / modem5g_cells.csv from byte O (-1 = the tail)
   /agent/target                      df_target.json (the 4G modem's DF pick) with its mtime
   /agent/log?job=m_calyx1&n=200      a modem's output
-and POST /agent/modem {slot, role, usb, uk, action} and /agent/modems {action: start|stop}.
+and POST /agent/modem {slot, role, usb, uk, action}, /agent/modems {action: start|stop} and /agent/plan (the
+modems' target plan, modems/plan.py - written to ~/field/modem_plan.json, which the scans read every pass).
 """
 import argparse
 import json
@@ -34,6 +35,7 @@ if __name__ == "__main__":       # run as a file (python3 pi/agent.py): import f
 import core.common as C          # noqa: E402
 import dashboard.api as W           # noqa: E402
 import dashboard.state as S         # noqa: E402
+import modems.plan as MP            # noqa: E402
 from dashboard.supervisor import Supervisor, kill_leftovers   # noqa: E402  (runs the modem jobs)
 
 VERSION = 1
@@ -83,7 +85,8 @@ class Agent(object):
         return {"agent": VERSION, "host": socket.gethostname(), "time": time.time(), "uptime": time.time() - T_START,
                 "modems": st, "jobs": {k: v for k, v in jobs.items() if k.startswith("m_")},
                 "load": os.getloadavg(), "temp": _cpu_temp(), "watch": sorted(W.WATCH["want"]),
-                "auto": W.AUTO["log"][-10:], "heal": W.heal_state(), "throttled": _throttled()}
+                "auto": W.AUTO["log"][-10:], "heal": W.heal_state(), "throttled": _throttled(),
+                "plan": MP.describe(MP.read(os.path.join(self.field, "modem_plan.json")))}
 
     def post(self, path, b):
         if path == "modem":
@@ -92,6 +95,9 @@ class Agent(object):
             return W.post(self.sup, "modems", b)
         if path == "settings":
             return W.post(self.sup, "settings", {k: v for k, v in b.items() if k in ("modems", "region", "heal")})
+        if path == "plan":                               # what the modems should scan for the targets
+            MP.write(os.path.join(self.field, "modem_plan.json"), b if isinstance(b, dict) else {"off": True})
+            return {"msg": "plan saved"}
         return {"msg": "unknown request"}
 
 

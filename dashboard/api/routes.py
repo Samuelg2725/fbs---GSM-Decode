@@ -5,7 +5,7 @@ import time
 import core.common as C
 import core.gain_learn as G
 from dashboard.api.array import array_action, array_state
-from dashboard.api.base import AUTO, DEFAULTS, _CELL_CACHE, field, save_settings, settings
+from dashboard.api.base import AUTO, DEFAULTS, HITS, _CELL_CACHE, field, save_settings, settings
 from dashboard.api.cells import cells_rows, df_cell_key
 from dashboard.api.decode import decode_action, decode_state
 from dashboard.api.files import delete_file, files_state, log_lines
@@ -49,7 +49,7 @@ def live(sup):
     for r in rows:
         counts[r["tech"]] = counts.get(r["tech"], 0) + 1
     alerts = dec.get("alerts") or []
-    return {"time": time.strftime("%H:%M:%S"), "jobs": jobs, "host": os.uname().nodename,
+    return {"time": time.strftime("%H:%M:%S"), "now": time.time(), "jobs": jobs, "host": os.uname().nodename,
             "sys": {"cpu": (snap.get("total") or {}).get("total"), "temp": snap.get("cpu_temp"),
                     "power": snap.get("power_w"), "mem": snap.get("mem"), "ncpu": snap.get("ncpu"),
                     "load": snap.get("load")},
@@ -64,6 +64,8 @@ def live(sup):
             "rec": {"on": REC["on"], "label": REC["label"], "rows": REC["rows"]},
             "hw": hw_present(), "blades": len(C.list_blades()), "auto": AUTO["log"][-5:],
             "rig": RC.summary(sup), "gps": gbrief, "array_page": bool(settings()["array"].get("show")),
+            "hits": HITS[-10:], "modems_used": sum(1 for s in SLOTS if (settings()["modems"].get(s) or {}).get("role")
+                                                   not in ("off", "")),
             "pi": {"enabled": pi_on(), "ok": pi_state()["ok"]} if pi_on() else None}
 
 
@@ -73,6 +75,8 @@ def part(sup, name, q):
         return {"rows": cells_rows(sup), "targets": read_targets()}
     if name == "modems":
         st = modems_state(sup)
+        from dashboard.api.auto import plan_state
+        st["plan"] = plan_state()
         st["results"] = {k: v for k, v in _results(sup, None).items() if k in ("modem", "modem2g", "modem3g", "modem5g")}
         return st
     if name == "decode":
@@ -203,8 +207,8 @@ def post(sup, path, b):
         act = b.get("action")
         msgs = []
         if act == "start" and b.get("default"):
-            # "Start all": back to the usual split (Calyx 1 = 2G, Calyx 2 = 4G, Quectel = 5G); a running modem
-            # on another role restarts on its default one
+            # "Start all": back to the usual split (Calyx 1 = 2G + 3G + 4G, Calyx 2 off, Quectel = 5G + 4G); a
+            # running modem on another role restarts on its default one
             cur = settings()["modems"]
             for slot in SLOTS:
                 want = DEFAULTS["modems"][slot]["role"]
@@ -218,6 +222,8 @@ def post(sup, path, b):
                 if sup.running(name):
                     msgs.append(sup.stop(name))
             elif act == "start":
+                if (settings()["modems"].get(slot) or {}).get("role") == "off":
+                    continue                                 # not in use (Calyx 2 for now)
                 if not sup.running(name):
                     cmd, err = slot_cmd(slot)
                     if err:

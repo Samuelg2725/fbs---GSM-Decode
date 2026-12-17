@@ -28,6 +28,7 @@ if __name__ == "__main__":       # run as a file (python3 modems/quectel_scan.py
 import core.common as C                                   # noqa: E402
 from modems.probe import open_port, command          # noqa: E402
 from modems.calyx_scan import claim, release                # noqa: E402  (one program per modem: the CALYX scans skip it)
+import modems.plan as MP                                  # noqa: E402
 
 FIELD = C.field_dir()
 OUT_CSV = os.path.join(FIELD, "modem5g_cells.csv")
@@ -434,6 +435,10 @@ def main():
                          "change straight before a sweep made it return empty - so this is off by default")
     ap.add_argument("--full-every", dest="full_every", type=int, default=5, metavar="N",
                     help="with --focus: a full sweep every N passes (default 5)")
+    ap.add_argument("--plan", metavar="FILE",
+                    help="follow the targets: read this plan (modem_plan.json, written by the dashboard) before "
+                         "every pass - 4G, 5G or both, and the 5G bands of the targets; every few passes, and when "
+                         "the plan is empty, the usual --rat sweep")
     ap.add_argument("--timeout", type=float, default=300, help="longest to wait for one sweep, s (default 300)")
     ap.add_argument("--no-color", action="store_true", help="plain text output")
     args = ap.parse_args()
@@ -462,6 +467,17 @@ def main():
     focus_on = args.focus and args.loop and args.rat == "nr" and bool(full)
     mode = {"lte": 1, "nr": 2, "both": 3}[args.rat]
     cmd = "AT+QSCAN=%d,1" % mode
+    base = full                                      # the 5G band list to go back to after a target plan
+    if args.plan and not base:
+        try:
+            fd = open_port(port)
+            try:
+                base = nr_bands(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            base = None
+    applied = base
     C.info("Quectel on %s - %s sweeps with %s. Ctrl-C to stop." % (port, {"nr": "5G", "lte": "4G",
                                                                           "both": "5G + 4G"}[args.rat], cmd))
     npass = 0
@@ -475,6 +491,18 @@ def main():
                 what = ("only band(s) %s (full sweep every %d)" % (focus, args.full_every) if use_focus
                         else "full sweep %s" % full)
                 C.info("  pass %d: %s" % (npass, what))
+            cmd = "AT+QSCAN=%d,1" % mode
+            pq = MP.quectel_pass(MP.read(args.plan), npass) if args.plan else None
+            if pq:
+                cmd = "AT+QSCAN=%d,1" % {"lte": 1, "nr": 2, "both": 3}[pq[0]]
+                C.info("  pass %d: following the targets - %s" % (npass, {"lte": "4G", "nr": "5G", "both": "5G + 4G"}[
+                    pq[0]] + (" (5G band n%s)" % ", n".join(pq[1].split(":")) if pq[1] and pq[0] != "lte" else "")))
+            if args.plan and not focus_on:
+                want = (pq[1] if pq and pq[1] and pq[0] != "lte" else None) or base
+                if want and want != applied:
+                    if set_bands(port, want, quiet=True):
+                        applied = want
+                        time.sleep(5)                # a sweep straight after a band change has come back empty
             text, secs = "", 0.0
             try:
                 fd = open_port(port)
@@ -544,6 +572,11 @@ def main():
     except KeyboardInterrupt:
         C.clear_status()
         print("")
+    if args.plan and base and applied != base:
+        try:
+            set_bands(port, base, quiet=True)        # leave the modem on its usual list
+        except Exception:                            # noqa: BLE001
+            pass
     if focus_on:
         try:
             set_bands(port, full, quiet=True)        # leave the modem on the full list, not the focused one

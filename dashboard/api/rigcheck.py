@@ -288,6 +288,9 @@ def modem_items(sup):
     for s in st.get("slots") or []:
         name = s.get("label") or s.get("slot")
         role = s.get("role")
+        if role == "off":
+            out.append(_item(name, "info", "not in use (switched off)"))
+            continue
         if not s.get("present"):
             if role:
                 out.append(_item(name, "bad", "not found on the USB%s" % (" of the modem box" if pi_on() else ""),

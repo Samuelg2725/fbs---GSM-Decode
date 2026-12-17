@@ -15,13 +15,14 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _LOCK = threading.Lock()
 
 DEFAULTS = {
-    "modems": {"calyx1": {"role": "2g", "usb": ""}, "calyx2": {"role": "4g", "usb": ""},
-               "quectel": {"role": "5g", "uk": True}},
+    # one Calyx (2G + 3G + 4G) and the Quectel (5G + 4G); Calyx 2 is not used for now ("off")
+    "modems": {"calyx1": {"role": "all", "usb": ""}, "calyx2": {"role": "off", "usb": ""},
+               "quectel": {"role": "5g4g", "uk": True}},
     "blades": {},                       # serial -> "decode" | "df" | "spare"
     "limes": {},                        # LimeSDR serial -> "decode" | "df" | "spare" (sdr/lime.py)
     "decode": {"dual": False, "gain": 30, "full_every_s": 10, "lost_after": 3, "gsm_full_secs": 2.3},
     "df": {"use_learned_gain": True},
-    "auto": {"enabled": True},
+    "auto": {"enabled": True, "modems_follow": True},   # modems_follow: the modems scan what the targets need
     "heal": {"enabled": True},
     "gps": {"df_offset": 0.0, "array_offset": 0.0, "manual_heading": None, "auto": True},   # gps/reader.py          # self-healing (dashboard/api/heal.py)
     "region": {"uk": True},
@@ -90,6 +91,8 @@ def save_settings(patch):
 _CELL_CACHE = {"t": 0.0, "rows": []}
 
 TSEEN = {}                                               # target id -> when a cell matching it was last heard
+HITS = []                 # target heard (first time, or again after HIT_GAP_S of silence): the pop-ups on every page
+HIT_GAP_S = 300
 
 AUTO = {"df_key": None, "log": []}
 

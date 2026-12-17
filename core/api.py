@@ -45,11 +45,12 @@ df_fingerprint = _T.fingerprint
 
 # learned receive gain per cell / carrier / band
 suggest_gain = _G.suggest
+modem_scale = _G.modem_scale
 remember_gain = _G.remember
 
 __all__ = [
     "PcapWriter", "cpu_temp", "df_fingerprint", "field_dir", "gsm_carriers", "heading", "info",
     "list_blades", "lte_carrier", "lte_downlink_mhz", "nr_arfcn_to_mhz", "nr_band", "nr_band_of_mhz",
-    "read_df_target", "remember_gain", "resolve", "suggest_gain", "umts_band", "umts_band_of_uarfcn",
+    "modem_scale", "read_df_target", "remember_gain", "resolve", "suggest_gain", "umts_band", "umts_band_of_uarfcn",
     "utc_iso", "utra_carrier", "warn", "write_df_targets",
 ]

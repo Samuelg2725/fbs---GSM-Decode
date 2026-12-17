@@ -1,0 +1,232 @@
+"""Modems follow the targets, pop-ups when a target is heard, the SDR power baseline. No modem or radio needed.
+
+    python3 tests/modem_plan.py
+
+Checks:
+  * modems/plan.py turns targets into the right scans (a 4G target puts both modems on 4G, the Calyx on the
+    target's band; 2G / 3G are scanned whole; 5G bands go to the Quectel; every 6th pass is the usual scan),
+  * the real calyx_scan.py and quectel_scan.py, run against pretend modems, send those scans,
+  * the dashboard writes the plan, keeps Calyx 2 off, raises a "target heard" event once, and shows the SDR's
+    level on the modem's scale. Exit code 0 = all passed."""
+import json
+import os
+import sys
+import tempfile
+import time
+
+if __name__ == "__main__":
+    sys.path[0] = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+HOME = tempfile.mkdtemp(prefix="fbs_plan_")
+os.environ["HOME"] = HOME                                # ~/field in a scratch folder
+os.environ.pop("SUDO_USER", None)
+FIELD = os.path.join(HOME, "field")
+os.makedirs(FIELD)
+
+import modems.plan as MP                                 # noqa: E402
+
+RESULTS = []
+
+
+def check(name, ok, note=""):
+    RESULTS.append(bool(ok))
+    print("  %s %s%s" % ("PASS" if ok else "FAIL", name, "  (%s)" % (note,) if note else ""))
+
+
+def plan_rules():
+    print("plan rules")
+    p = MP.build([{"tech": "LTE", "chan": 6300}])
+    check("4G target: Calyx scans only band 20", p["calyx"]["jobs"] == [["lte", 20]], p["calyx"])
+    check("4G target: Quectel on 4G too", p["quectel"]["rat"] == "lte", p["quectel"])
+    p = MP.build([{"tech": "LTE", "chan": 6300}, {"tech": "LTE", "chan": 1617}])
+    check("two 4G targets: bands 3 and 20", p["calyx"]["jobs"] == [["lte", 3], ["lte", 20]], p["calyx"])
+    p = MP.build([{"tech": "LTE"}])
+    check("4G target without a channel: all of 4G", p["calyx"]["jobs"] == [["lte", None]])
+    p = MP.build([{"tech": "GSM", "chan": 60}, {"tech": "NR", "chan": 636666}])
+    check("2G target: all of 2G (no band)", p["calyx"]["jobs"] == [["gsm", None]], p["calyx"])
+    check("5G n78 target: Quectel 5G band 78", p["quectel"] == dict(p["quectel"], rat="nr", nr_bands="78"),
+          p["quectel"])
+    p = MP.build([{"tech": "NR", "chan": 636666}, {"tech": "LTE", "chan": 6300}])
+    check("4G + 5G targets: Quectel both", p["quectel"]["rat"] == "both")
+    p = MP.build([{"tech": "UMTS", "chan": 10612}])
+    check("3G target: Calyx 3G, Quectel left alone", p["calyx"]["jobs"] == [["umts", None]] and p["quectel"] is None)
+    p = MP.build([{"operator": "O2"}])
+    check("target with no technology: usual scans", p["calyx"] is None and p["quectel"] is None)
+    p = MP.build([{"tech": "LTE", "chan": 6300}])
+    check("every 6th pass is the usual scan", MP.calyx_jobs(p, 5) and MP.calyx_jobs(p, 6) is None
+          and MP.quectel_pass(p, 6) is None)
+
+
+def run_calyx(plan, passes):
+    import modems.calyx_scan as M
+    M.OUT_CSV = os.path.join(FIELD, "modem_cells.csv")
+    M.RAW = os.path.join(FIELD, "modem_scan_raw.txt")
+    M.SDR_CSV = os.path.join(FIELD, "lte_cells.csv")
+    scans = []
+    M.find_port = lambda given, imei=None: "/dev/fake"
+    M.open_port = lambda port: 99
+    M.command = lambda fd, cmd, t=3: "+CFUN: 1\r\nOK" if cmd == "AT+CFUN?" else "OK"
+    M.os.close = lambda fd: None
+
+    def scan(fd, rat, band, timeout, quiet=False):
+        scans.append((rat, band))
+        if len(scans) >= passes * 10:
+            raise KeyboardInterrupt
+        return ["OK"]
+    M.scan = scan
+    npass = [0]
+    show0 = M.__dict__.setdefault("_show0", M.show)          # the real one (a second run wraps it again)
+
+    def show(*a, **k):
+        npass[0] += 1
+        if npass[0] >= passes:
+            raise KeyboardInterrupt
+        return show0(*a, **k)
+    M.show = show
+    path = os.path.join(FIELD, "plan_c.json")
+    MP.write(path, plan)
+    sys.argv = ["calyx_scan.py", "--port", "/dev/fake", "--rat", "all", "--loop", "--plan", path, "--no-color"]
+    import io
+    import contextlib
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        try:
+            M.main()
+        except (KeyboardInterrupt, SystemExit):
+            pass
+    return scans
+
+
+def calyx():
+    print("Calyx scan (pretend modem)")
+    p = MP.build([{"tech": "LTE", "chan": 6300}, {"tech": "GSM", "chan": 60}])
+    s = run_calyx(p, 6)
+    check("passes 1-5 scan 2G whole and 4G band 20", s[:10] == [(0, None), (2, 20)] * 5, s[:10])
+    check("pass 6 is its usual scan (all networks)", s[10:11] == [(3, None)], s[10:])
+    s = run_calyx({"off": True}, 2)
+    check("plan switched off: usual scan", s[:2] == [(3, None), (3, None)], s)
+
+
+def quectel():
+    print("Quectel scan (pretend modem)")
+    import modems.quectel_scan as Q
+    Q.FIELD = FIELD
+    Q.OUT_CSV = os.path.join(FIELD, "modem5g_cells.csv")
+    Q.RAW = os.path.join(FIELD, "modem5g_raw.txt")
+    Q.BANDS_ORIG = os.path.join(FIELD, "quectel_nr5g_band_orig.txt")
+    Q.modemmanager_running = lambda: False
+    Q.find_port = lambda given, *a, **k: "/dev/fake"
+    Q.open_port = lambda port: 98
+    Q.os.close = lambda fd: None
+    state = {"bands": "1:3:7:8:20:28:38:40:78", "cmds": [], "sweeps": 0}
+
+    def command(fd, cmd, t=3):
+        state["cmds"].append(cmd)
+        if cmd == 'AT+QNWPREFCFG="nr5g_band"':
+            return '+QNWPREFCFG: "nr5g_band",%s\r\nOK' % state["bands"]
+        if cmd.startswith('AT+QNWPREFCFG="nr5g_band",'):
+            state["bands"] = cmd.split(",", 1)[1]
+            return "OK"
+        if cmd.startswith("AT+QSCAN"):
+            state["sweeps"] += 1
+            if state["sweeps"] > 6:
+                raise KeyboardInterrupt
+            return '+QSCAN: "NR5G",234,10,636666,1,-90,-11,20,0,1,0\r\nOK'
+        return "OK"
+    Q.command = command
+    sleep0 = time.sleep
+    Q.time.sleep = lambda s: None
+    path = os.path.join(FIELD, "plan_q.json")
+    MP.write(path, MP.build([{"tech": "NR", "chan": 636666}, {"tech": "LTE", "chan": 6300}]))
+    sys.argv = ["quectel_scan.py", "--rat", "nr", "--loop", "--uk", "--plan", path, "--no-color"]
+    import io
+    import contextlib
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        try:
+            Q.main()
+        except (KeyboardInterrupt, SystemExit):
+            pass
+    Q.time.sleep = sleep0
+    sw = [c for c in state["cmds"] if c.startswith("AT+QSCAN")]
+    check("4G + 5G targets: sweeps 4G and 5G together", sw[:5] == ["AT+QSCAN=3,1"] * 5, sw)
+    check("pass 6 is its usual scan (5G)", sw[5:6] == ["AT+QSCAN=2,1"], sw)
+    sets = [c.split(",", 1)[1] for c in state["cmds"] if c.startswith('AT+QNWPREFCFG="nr5g_band",')]
+    check("5G band list set to the target's band, then back", "78" in sets and sets[-1] == Q.UK_NR_BANDS, sets)
+
+
+def dashboard():
+    print("dashboard: plan file, Calyx 2 off, target heard pop-up, power baseline")
+    import dashboard.state as S
+    S.FIELD_DIR = FIELD
+    import dashboard.api.base as B
+    from dashboard.api.auto import PLAN, plan_tick
+    from dashboard.api.modems import slot_cmd
+    from dashboard.api.targets import targets_action, targets_state
+    from dashboard.api.cells import cells_rows
+    import core.common as C
+
+    class Sup(object):
+        t0, df_mode, freq_target, wifi_target = 0, "lte", None, None
+
+        def df_target_path(self):
+            return os.path.join(FIELD, "none.json")
+
+        def running(self, name):
+            return False
+    sup = Sup()
+    cmd, err = slot_cmd("calyx2")
+    check("Calyx 2 is off by default", cmd is None and "not in use" in err, err)
+    cmd, err = slot_cmd("quectel")
+    check("Quectel defaults to 5G + 4G and reads the plan", cmd and "both" in cmd and "--plan" in cmd, cmd)
+    targets_action(sup, {"action": "add", "target": {"tech": "LTE", "chan": 6300, "cid": 268, "label": "mast A"}})
+    plan_tick(sup)
+    p = MP.read(os.path.join(FIELD, "modem_plan.json"))
+    check("plan file written from the targets", p and p["calyx"]["jobs"] == [["lte", 20]], p)
+    t_plan = os.path.getmtime(os.path.join(FIELD, "modem_plan.json"))
+    time.sleep(0.05)
+    plan_tick(sup)
+    check("plan not rewritten when nothing changed", os.path.getmtime(os.path.join(FIELD, "modem_plan.json")) == t_plan)
+    B.save_settings({"auto": {"modems_follow": False}})
+    plan_tick(sup)
+    check("switched off: the scans see no plan", MP.read(os.path.join(FIELD, "modem_plan.json")) is None)
+    B.save_settings({"auto": {"modems_follow": True}})
+    plan_tick(sup)
+    # the modem hears the target; the decode service has it at gain 30, level -25 dBFS
+    with open(os.path.join(FIELD, "modem_cells.csv"), "w") as fh:
+        fh.write("utc,rat,freq,pci_or_bsic,plmn,tac_or_lac,cell_id,enb,sector,level_dbm,rsrq,barred\n")
+        fh.write("%s,LTE,6300,268,23410,100,123456,,,-88,-10,0\n" % C.utc_iso())
+    with open(os.path.join(FIELD, "decode_watch.json"), "w") as fh:
+        json.dump({"entries": [{"tech": "LTE", "chan": 6300, "id": 268}]}, fh)
+    with open(os.path.join(FIELD, "decode_status.json"), "w") as fh:
+        json.dump({"t": time.time(), "rows": [{"key": "LTE:6300:268", "tech": "LTE", "chan": 6300, "id": 268,
+                                              "status": "decoded", "gain": 30, "level": -25.0}]}, fh)
+    with open(os.path.join(FIELD, "gain_pairs.csv"), "w") as fh:      # band 20: level - gain - modem = 35 dB
+        fh.write("utc,tech,band,chan,id,modem_dbm,gain,level_dbfs,peak\n")
+        for g, lvl, m in ((20, -35, -90), (40, -14, -89), (30, -25, -90)):
+            fh.write("x,LTE,LTE B20,6300,268,%d,%d,%d,0.5\n" % (m, g, lvl))
+    B._CELL_CACHE["t"] = 0
+    rows = cells_rows(sup)
+    r = next((x for x in rows if x["key"] == "LTE:6300:268"), {})
+    check("target heard: one pop-up event", len(B.HITS) == 1 and B.HITS[0]["label"] == "mast A", B.HITS)
+    cells_rows(sup)
+    check("no second pop-up while it stays heard", len(B.HITS) == 1)
+    check("SDR level on the modem's scale: -25 - 30 - 35 = -90 dBm", r.get("sdr_dbm") == -90.0, r.get("sdr_dbm"))
+    check("SDR vs modem difference", r.get("sdr_vs_modem") == -2.0, r.get("sdr_vs_modem"))
+    st = targets_state(sup)
+    t = st["targets"][0]
+    check("Targets page: searched by, SDR dBm, plan", "band 20" in t["search"] and t["sdr_dbm"] == -90.0
+          and "band 20" in st["plan"]["calyx"], (t["search"], t["sdr_dbm"], st["plan"]))
+    check("plan kept in memory", PLAN["plan"] is not None)
+
+
+def main():
+    plan_rules()
+    calyx()
+    quectel()
+    dashboard()
+    ok = all(RESULTS)
+    print("%d/%d passed" % (sum(RESULTS), len(RESULTS)))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

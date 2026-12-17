@@ -3,7 +3,7 @@ import time
 
 import core.gain_learn as G
 import dashboard.terminal as DB
-from dashboard.api.base import TSEEN, _CELL_CACHE, fpath
+from dashboard.api.base import HIT_GAP_S, HITS, TSEEN, _CELL_CACHE, fpath
 from dashboard.api.channels import _ident_text, _mhz, umts_band
 from dashboard.api.lists import _wkey, decode_status, match_targets, read_targets, read_watch
 
@@ -118,11 +118,21 @@ def cells_rows(sup, light=False):
             r["cell_id"] = r["cell_id"] or x.get("cell_id") or x.get("cid") or x.get("nci")
             r["tac"] = r["tac"] or x.get("tac") or x.get("lac") or ""
         r["alerts"] = len([a for a in dec.get("alerts", []) if a.get("key") == dk])
+        if model is not None and d and d.get("level") is not None and d.get("gain") is not None:
+            b = G.modem_scale(tech, chan, d["gain"], d["level"], _model=model)    # the power baseline
+            if b:
+                r["sdr_rel"], r["sdr_dbm"], r["sdr_pairs"] = b["rel"], b["dbm"], b["n"]
+                r["sdr_gain"], r["sdr_level"] = d["gain"], d["level"]
+                if b["dbm"] is not None and r["rsrp"] is not None:
+                    r["sdr_vs_modem"] = round(b["dbm"] - r["rsrp"], 1)
         r["df"] = dk == df_key
         m = match_targets(r, targets)
         for t in m:
             if r["t"] and r["t"] > TSEEN.get(t["id"], 0):
+                prev = TSEEN.get(t["id"], 0)
                 TSEEN[t["id"]] = r["t"]
+                if r["t"] - prev > HIT_GAP_S and time.time() - r["t"] < 600:
+                    note_hit(t, r, first=not prev)
         r["target"] = ", ".join(t.get("label") or t["id"] for t in m)
         r["target_ids"] = [t["id"] for t in m]
         if model is not None and tech != "UMTS":
@@ -133,6 +143,17 @@ def cells_rows(sup, light=False):
     out = sorted(rows.values(), key=lambda r: ({"GSM": 0, "UMTS": 1, "LTE": 2, "NR": 3}[r["tech"]], r["chan"], r["id"]))
     _CELL_CACHE.update(t=time.time(), rows=out)
     return out
+
+
+
+def note_hit(t, r, first):
+    """A target was heard (first time, or again after a quiet spell): an event for the pop-up on every page."""
+    HITS.append({"id": "%s@%d" % (t["id"], int(r["t"])), "t": r["t"], "target_id": t["id"],
+                 "label": t.get("label") or "", "key": r["key"], "tech": r["tech"], "chan": r["chan"], "cid": r["id"],
+                 "cell_id": r.get("cell_id"), "operator": r.get("operator") or "", "rsrp": r.get("rsrp"),
+                 "by": r.get("source") or "", "again": not first, "auto_df": bool(t.get("auto_df")),
+                 "auto_decode": bool(t.get("auto_decode"))})
+    del HITS[:-50]
 
 
 

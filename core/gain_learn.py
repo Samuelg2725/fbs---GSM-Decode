@@ -13,6 +13,9 @@ Two things are kept in ~/field:
                    blade's bandwidth add power, so the offset is learned per band from real pairs (median, so a
                    few odd readings do not matter), not assumed.
 
+modem_scale() is the same model turned round: the blade's level and gain -> the modem's dBm scale (the power
+baseline shown next to the modem's power on the Cells and Targets pages).
+
 suggest() answers in this order: this cell's last good gain -> this carrier's -> the band model with the
 modem's current power (needs >= MIN_PAIRS pairs in that band) -> None (the caller's own default/auto gain).
 The automatic gain in the tools still fine-tunes from there.
@@ -193,6 +196,22 @@ def suggest(tech, chan, cid=None, modem_dbm=None, target_level=TARGET_LEVEL, _mo
             g = max(GAIN_MIN, min(GAIN_MAX, round(g)))
             return float(g), "modem power %.0f dBm (%s, %d pairs)" % (modem_dbm, band_of(tech, chan), m["n"])
     return None, None
+
+
+def modem_scale(tech, chan, gain, level, _model=None):
+    """The power baseline: the blade's level put on the modem's dBm scale, so SDR and modem readings can be compared
+    however the blade's gain moves. level - gain removes the gain (the blade's gain is in dB), and the band's
+    learned offset (blade level - gain - modem power, from real pairs) lines it up with the modem.
+    -> {"rel": level - gain (dBFS at 0 dB gain), "dbm": modem-scale dBm or None until the band has MIN_PAIRS pairs,
+        "spread": the band's spread dB, "n": pairs}  or None when there is no reading."""
+    try:
+        rel = float(level) - float(gain)
+    except (TypeError, ValueError):
+        return None
+    m = (_model if _model is not None else model()).get(band_of(tech, chan))
+    if not m or m["n"] < MIN_PAIRS:
+        return {"rel": round(rel, 1), "dbm": None, "spread": None, "n": (m or {}).get("n", 0)}
+    return {"rel": round(rel, 1), "dbm": round(rel - m["offset"], 1), "spread": m["spread"], "n": m["n"]}
 
 
 def summary():

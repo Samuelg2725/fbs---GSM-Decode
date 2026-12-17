@@ -12,22 +12,27 @@ P.targets = {
         <div class="row"><label class="field"><span>Source name</span><input class="w120" id="tg-src" value="import"></label><button id="tg-import">Import (replaces that source's earlier list)</button></div></details></div>
       <div class="card"><h3><span class="dot" id="tg-adot"></span>Status<span class="spacer"></span><span class="muted" id="tg-autol" style="font-weight:400;margin-right:6px"></span><button class="toggle" id="tg-auto" title="automatic decode / DF on targets"></button></h3>
         <div class="row" style="gap:28px"><div><div class="big" id="tg-heard">&ndash;</div><div class="sub">targets heard now</div></div><div class="kv" id="tg-kv" style="flex:1"></div></div>
+        <div class="row" style="margin-top:10px"><button class="toggle" id="tg-follow" title="modems scan what the targets need"></button><b>Modems follow the targets</b></div>
+        <div class="kv" id="tg-plan" style="margin-top:4px"></div>
         <div id="tg-feeds" style="margin-top:10px"></div>
         <div class="hint">A server (Kestral) can push its list: <code>POST /api/v2/targets {"action":"replace","source":"kestral","targets":[...]}</code> - it replaces only that source's targets; your own stay.</div></div></div>
       <div id="tg-list"></div><div id="tg-cells"></div><div id="tg-log"></div>`;
     const form = $("#tg-form");
     bindCellForm(form, "target");
     $("#tg-import").onclick = () => { let l; try { l = JSON.parse($("#tg-json").value); } catch (e) { return toast("that is not valid JSON", true); } v2("targets", {action: "replace", source: $("#tg-src").value || "import", targets: Array.isArray(l) ? l : (l.targets || [])}); };
-    this.list = new Table($("#tg-list"), {id: "tg-list", title: "Target list", maxh: "55vh", key: r => r.id, sig: r => [r.heard, r.cells, r.best_level, r.decode, r.df, r.n_alerts, r.auto_decode, r.auto_df, r.label].join("|"), empty: "no targets yet - add one above, or press the flag on a cell in Cells",
+    this.list = new Table($("#tg-list"), {id: "tg-list", title: "Target list", maxh: "55vh", key: r => r.id, sig: r => [r.heard, r.cells, r.best_level, r.sdr_dbm, r.search, r.decode, r.df, r.n_alerts, r.auto_decode, r.auto_df, r.label].join("|"), empty: "no targets yet - add one above, or press the flag on a cell in Cells",
       cols: [
         {k: "heard", l: "Heard", f: (v, r) => v ? `<span class="st bad">heard ${r.n_cells > 1 ? "x" + r.n_cells : ""}</span>` : `<span class="faint">not heard</span>`, v: r => r.heard ? 1 : 0},
         {k: "label", l: "Label"}, {k: "tech", l: "Kind", f: v => v ? techTag(v) : "any", v: r => TECH[r.tech] || "any"},
         {k: "chan", l: "Channel", num: 1}, {k: "cid", l: "PCI / BSIC / PSC", num: 1}, {k: "cell_id", l: "Cell ID", num: 1}, {k: "tac", l: "TAC / LAC", num: 1}, {k: "operator", l: "Operator"},
-        {k: "cells", l: "Matched cells", title: "the cells heard now that fit this target"},
-        {k: "best_level", l: "Best dBm", num: 1}, {k: "by", l: "Heard by", hide: 1},
+        {k: "search", l: "Searched by", title: "which modem scans look for this target (when the modems follow the targets)"},
+        {k: "cells", l: "Matched cells", title: "the cells heard now that fit this target - click to see them in Cells", f: v => v ? `<a href="#cells">${esc(v)}</a>` : ""},
+        {k: "best_level", l: "Modem dBm", num: 1, title: "the strongest matching cell's power from the modem"},
+        {k: "sdr_dbm", l: "SDR dBm", num: 1, title: "the blade's level on the modem's scale (level - gain - the band's learned offset): compare with Modem dBm. Empty until the decode service has a few readings in this band", f: (v, r) => isNum(v) ? `${v}${isNum(r.sdr_vs_modem) ? ` <span class="faint">(${r.sdr_vs_modem > 0 ? "+" : ""}${r.sdr_vs_modem})</span>` : ""}` : ""},
+        {k: "by", l: "Heard by", hide: 1},
         {k: "last_heard", l: "Last heard", f: (v, r) => v ? `${hms(v)} <span class="faint">${fage(r.ago_s)} ago</span>` : "", v: r => r.last_heard},
-        {k: "decode", l: "Decode", f: v => v ? stTag(v) : ""},
-        {k: "df", l: "DF", f: v => v ? `<span class="st ok">DF on it</span>` : "", v: r => r.df ? 1 : 0},
+        {k: "decode", l: "Decode", f: v => v ? `<a href="#decode">${stTag(v)}</a>` : ""},
+        {k: "df", l: "DF", f: v => v ? `<a href="#df"><span class="st ok">DF on it</span></a>` : "", v: r => r.df ? 1 : 0},
         {k: "n_alerts", l: "Alerts", num: 1, f: (v, r) => v ? `<span class="badge bad" title="${esc(r.last_alert)}">${v}</span>` : ""},
         {k: "mismatch", l: "Not as expected", f: v => v ? `<span class="st bad">${esc(v)}</span>` : "", hide: 1},
         {k: "auto_decode", l: "Auto decode", f: v => `<input type="checkbox" data-a="adec" ${v ? "checked" : ""}>`},
@@ -54,6 +59,14 @@ P.targets = {
     $("#tg-autol").textContent = j.auto_enabled ? "automatic on" : "automatic off";
     $("#tg-auto").onclick = () => v2("settings", {auto: {enabled: !j.auto_enabled}});
     $("#tg-adot").className = "dot " + (j.auto_enabled ? "on" : "");
+    const pl = j.plan || {};
+    $("#tg-follow").classList.toggle("on", !!pl.follow);
+    $("#tg-follow").onclick = () => v2("settings", {auto: {modems_follow: !pl.follow}});
+    const usual = `<span class="faint">its usual scan</span>`;
+    $("#tg-plan").innerHTML = !pl.follow ? `<span>Modems</span><span class="faint">on their usual scans (switch on to make them scan the targets' networks and bands)</span>` :
+      `<span>Calyx</span><span>${pl.calyx ? esc(pl.calyx) : usual}</span><span>Quectel</span><span>${pl.quectel ? esc(pl.quectel) : usual}</span>` +
+      (pl.calyx || pl.quectel ? `<span></span><span class="faint">every ${pl.full_every || 6}th pass is the usual scan, so other cells are still found</span>` : "") +
+      (pl.err ? `<span>Modem box</span><span class="st bad">${esc(pl.err)}</span>` : pl.pi ? `<span>Modem box</span><span class="faint">${pl.on_pi ? "plan sent" : "sending..."}</span>` : "");
     const src = Object.entries(j.sources || {}).map(([k, n]) => `${esc(k)} ${n}`).join(", ");
     $("#tg-kv").innerHTML = `<span>Sources</span><span>${src || "-"}</span><span>List changed</span><span>${esc((j.updated || "").replace("T", " ").replace("Z", ""))}</span>`;
     $("#tg-feeds").innerHTML = (j.feeds || []).length ? `<div class="muted">Pushed lists</div>` + j.feeds.map(f => `<div class="row"><b>${esc(f.source)}</b> ${f.n} target(s) <span class="faint">at ${hms(f.t)} (${fage(Date.now() / 1000 - f.t)} ago)</span></div>`).join("") : `<div class="faint">no list pushed by a server yet</div>`;
