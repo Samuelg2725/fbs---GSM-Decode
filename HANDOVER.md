@@ -539,3 +539,9 @@ ID 0x5570), which has no Linux driver, so software can neither read nor set it. 
 `set_fans_full()`, the System page "Fan full speed" switch and fan list, the Rig check "Fan" row, and the self-heal
 fan step. Kept: the CPU temperature check (warn 80 °C, bad 90 °C) and self-heal turning CPU boost off at 92 °C.
 If it runs hot: BIOS fan mode Performance / Full (Del or F2 at power-on).
+
+## 9o. Array page hidden until the 3 blades are set up (17 Dec)
+The "Array (3 blades)" menu entry is hidden by default. **Settings → Automatic actions → "Show the Array (3 blades)
+page"** brings it back (saved as `array.show` in `dash_settings.json`; the live data carries it as `array_page`).
+While hidden, opening `#array` goes to Overview and Rig check no longer says "the 4-antenna array needs 3".
+Nothing else about the array changed: its code, settings and tests are as before.
