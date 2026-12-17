@@ -72,7 +72,10 @@ for weak sectors), `--no-auto-gain --gain N`.
 
 #### Tracking one carrier (`lte/track.py`)
 Stays on one EARFCN and repeats: record → find every PCI → decode any PCI not identified yet. In a city one
-EARFCN carries many cells (different PCIs); this shows them all as they come and go:
+EARFCN carries many cells (different PCIs); this shows them all as they come and go. Like `decode.py` it records
+at the cell's own width once the MIB gives it (up to 30.72 Msps for 20 MHz), levels the gain before every
+recording it decodes, and retries an unidentified cell every cycle (`--max-tries 10`, then every `--slow-every`
+cycles). The decode service on the dashboard runs this for every 4G channel on its list:
 
 ```
 14:02:11.120  NEW PCI 117 (strength 9, weak-cell search)

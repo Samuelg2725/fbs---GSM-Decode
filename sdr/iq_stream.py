@@ -291,10 +291,18 @@ class StreamRadio(object):
         self.start_head = 0
         self.skipped = 0
 
+    MAX_BUFFER_BYTES = 500e6     # rolling buffer limit: 2.6 s at 15.36 Msps fits; at 30.72 Msps it is ~2 s
+
+    def buffer_for(self, rate):
+        """Seconds of rolling buffer at this rate: buffer_s, but at most MAX_BUFFER_BYTES (never under 1.3 s - a
+        4G full decode records 1 s)."""
+        per_s = float(rate) * (8 if self.dual else 4)            # int16 I + Q per channel
+        return min(self.buffer_s, max(1.3, self.MAX_BUFFER_BYTES / per_s))
+
     def _open(self, freq_hz, rate, gain, gain2):
         if self.st is not None:
             self.st.close()
-        self.st = self.opener(freq_hz, rate, gain, gain2, self.buffer_s)
+        self.st = self.opener(freq_hz, rate, gain, gain2, self.buffer_for(rate))
         self.key, self.gain = (freq_hz, rate), (gain, gain2)
         self.min_start = self.st.ring.head
         self.start_head = self.st.ring.head

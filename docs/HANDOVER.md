@@ -545,3 +545,26 @@ The "Array (3 blades)" menu entry is hidden by default. **Settings → Automatic
 page"** brings it back (saved as `array.show` in `dash_settings.json`; the live data carries it as `array_page`).
 While hidden, opening `#array` goes to Overview and Rig check no longer says "the 4-antenna array needs 3".
 Nothing else about the array changed: its code, settings and tests are as before.
+
+## 9p. Decode service decodes 4G like the LTE scan (17 Dec)
+Field finding: driving, the LTE scan (`lte/decode.py`) identified cells nearly every loop while the decode service
+mostly failed. Same decoder (`decode_cell`, srsRAN) - the difference was around it. Fixed in `lte/track.py` (which
+the service runs per 4G channel) and `dashboard/decode_service.py`:
+- **Width:** the service recorded every 4G channel at 15.36 Msps (only 10 MHz wide). A 15 / 20 MHz cell (most
+  band 3 / 7, e.g. EE EARFCN 1617) then decodes its MIB but almost never SIB1 (Cell ID / TAC / operator), which is
+  spread over the whole width. Now each channel is recorded at its cell's width once the MIB gives it (7.68 /
+  15.36 / 23.04 / 30.72 Msps); 4G channels are visited grouped by rate, so the stream restarts at most once per
+  rate per round. The stream's rolling buffer is capped at 500 MB (2.0 s at 30.72 Msps on two antennas).
+- **Gain:** the gain is levelled before every recording that is decoded (`L.auto_gain`, up to 3 re-records, aim
+  half full scale), and between visits the scan's targets (`L.better_gain`) replace the old +-6 dB at the extremes.
+- **Antennas:** always both (`--rx1-only` to override; the Decode page's tick box is gone). A one-channel radio
+  (LimeSDR Mini) falls back to RX1 by itself.
+- **Retries:** an unidentified cell is retried every visit for 10 tries, then every 3rd visit (was 3, then every
+  10th). A re-check that misses is repeated on the next visits (up to 3) instead of 10 s later; the last identity
+  is kept meanwhile.
+- **Why:** a failed decode is written to the visit log and console ("not decoded: PCI 430 MIB only - SIB1 failed").
+- Test: `python3 tests/decode_service.py` (in `python3 -m tests`): the real service and tracker against a pretend
+  radio and srsRAN that only decode a 20 MHz cell from a wide, levelled, two-antenna recording. The old code fails
+  9 of its 11 checks; the new code passes all. **Not yet checked on the rig**: run the service on 1617 and compare
+  the share of successful full decodes with before.
+- The LTE "track carrier" tool uses the same `lte/track.py`, so it gets the same width / gain / retry behaviour.

@@ -373,10 +373,11 @@ def recording(args, rate, secs):
 
 def retry_due(args, cell, cycles):
     """An unidentified PCI is tried every --retry-every cycles (default: every cycle) for --max-tries tries,
-    then every 10 cycles. A weak cell is decoded on some recordings and not others, so tries pay off."""
+    then every --slow-every cycles. A weak cell is decoded on some recordings and not others, so tries pay off."""
     if cell.ident:
         return False
-    every = args.retry_every if cell.tries < args.max_tries else max(args.retry_every, 10)
+    every = args.retry_every if cell.tries < args.max_tries else max(args.retry_every,
+                                                                      getattr(args, "slow_every", 10))
     return cell.tries == 0 or cycles - cell.last_try >= every
 
 
@@ -460,6 +461,10 @@ def visit(args, st, ctx):
             L.SHOW_LEVELS[0] = True
             x1, x2 = L.auto_gain(args, args.freq_mhz_now, rate, x1, x2)
             L.SHOW_LEVELS[0] = False
+        elif full:
+            # a recording that will be decoded: bring it to the right level first (re-records only when the
+            # level is off - clipping, or a peak under a quarter of full scale). Levels change fast when moving.
+            x1, x2 = L.auto_gain(args, args.freq_mhz_now, rate, x1, x2)
         if x1 is None:
             cycles -= 1
             return {"failed": True}
@@ -485,8 +490,10 @@ def visit(args, st, ctx):
             t_capture = time.time()
             y1, y2 = recording(args, rate, args.secs)
             if y1 is not None:
+                y1, y2 = L.auto_gain(args, args.freq_mhz_now, rate, y1, y2)
+            if y1 is not None:
                 x1, x2, full = y1, y2, True
-                raw, peak = L.LAST_RAW[0], max(peak, L.LAST_PEAK[0])
+                raw, peak = L.LAST_RAW[0], L.LAST_PEAK[0]     # the recording that is decoded (levelled above)
         now = time.time()
         heard = {}                                          # pci -> (cell, offset, strength, how)
         new_pcis = []
@@ -659,13 +666,12 @@ def visit(args, st, ctx):
                 ("RX1 ", "gain_now", L.LAST_PEAKS[0]), ("RX2 ", "gain_now2", L.LAST_PEAKS[1])]
             for name, attr, pk in chans:
                 g = getattr(args, attr, args.gain_now)
-                if pk >= 0.99 and g > 0:
-                    setattr(args, attr, max(0.0, g - 6))
-                    C.info("  %sclipping - gain lowered to %g dB" % (name, getattr(args, attr)))
-                elif 0 < pk < 0.12 and g < 60:
-                    setattr(args, attr, min(60.0, g + 6))
-                    C.info("  %ssignal low - gain raised to %g dB" % (name, getattr(args, attr)))
-        if want_rate != rate and not multi:
+                new = L.better_gain(g, pk)                   # same targets as lte/decode.py
+                if new is not None and new != g:
+                    setattr(args, attr, new)
+                    C.info("  %s%s - gain %s to %g dB" % (name, "clipping" if pk >= 0.99 else "signal low",
+                                                          "lowered" if new < g else "raised", new))
+        if want_rate != rate:                               # per carrier, also when hopping between several
             rate = want_rate
             C.info("  the carrier is %s MHz wide - recording %.2f Msps from now on%s" % (
                 L.BW_MHZ.get(max(c.width or 0 for c in cells.values()), "?"), rate / 1e6,
@@ -770,7 +776,10 @@ def build_parser():
                     help="delete the oldest recordings above this total size, GB (default 20, 0 = no limit)")
     ap.add_argument("--retry-every", type=int, default=1,
                     help="re-try decoding an unidentified PCI every N cycles (default 1 = every cycle)")
-    ap.add_argument("--max-tries", type=int, default=10, help="tries at --retry-every before slowing to every 10 cycles (default 10)")
+    ap.add_argument("--max-tries", type=int, default=10,
+                    help="tries at --retry-every before slowing to every --slow-every cycles (default 10)")
+    ap.add_argument("--slow-every", type=int, default=10,
+                    help="after --max-tries, re-try an unidentified PCI every N cycles (default 10)")
     ap.add_argument("--sector-every", type=int, default=10,
                     help="re-check the other sectors of each mast every N cycles (default 10)")
     ap.add_argument("--no-siblings", action="store_true", help="do not try the other sectors of each mast")

@@ -14,8 +14,6 @@ def decode_cmd():
     cmd = [sys.executable, "dashboard/decode_service.py", "--gain", str(d.get("gain") or 30),
            "--full-every", str(d.get("full_every_s") or 10), "--lost-after", str(d.get("lost_after") or 3),
            "--gsm-full-secs", str(d.get("gsm_full_secs") or 2.3)]
-    if d.get("dual"):
-        cmd.append("--dual")
     return cmd, None
 
 

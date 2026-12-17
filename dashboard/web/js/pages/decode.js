@@ -13,7 +13,7 @@ P.decode = {
           <label class="field" title="a cell not heard on this many visits in a row is marked lost"><span>Lost after (visits)</span><input class="w50" id="d-lost"></label>
           <label class="field" title="seconds of air to record on a 2G full decode (longer = more chance of catching the system information)"><span>2G decode air (s)</span><input class="w50" id="d-gsms"></label>
           <label class="field" title="radio gain (dB) to use when there is no learned gain for the cell yet"><span>Gain if nothing learned</span><input class="w50" id="d-gain"></label>
-          <label class="chk"><input type="checkbox" id="d-dual"> both antennas</label>
+          <span class="muted" title="The decode service always uses RX1 + RX2, like the LTE scan">both antennas</span>
           <button id="d-save">Save</button></div>
         <div class="hint">First visit to a channel = full decode (identity). Then quick "still there" checks (0.2-0.5 s). Every <i>N</i> seconds - sooner if a cell goes missing - a full decode again; a changed identity raises an alert.</div></div>
       <div class="card"><h3>Add cells to decode</h3><div id="a-form">${cellForm("decode")}</div>
@@ -41,7 +41,7 @@ P.decode = {
     $("#d-restart").onclick = () => v2("decode", {action: "restart"});
     $("#d-stop").onclick = () => v2("decode", {action: "stop"});
     $("#d-clear").onclick = () => { if (confirm("Remove every cell from the decode list?")) v2("decode", {action: "clear"}); };
-    $("#d-save").onclick = () => v2("decode", {action: "settings", full_every_s: $("#d-full").value, lost_after: $("#d-lost").value, gsm_full_secs: $("#d-gsms").value, gain: $("#d-gain").value, dual: $("#d-dual").checked});
+    $("#d-save").onclick = () => v2("decode", {action: "settings", full_every_s: $("#d-full").value, lost_after: $("#d-lost").value, gsm_full_secs: $("#d-gsms").value, gain: $("#d-gain").value});
     this.rows = new Table($("#d-rows"), {id: "dec-rows", title: "Cells being decoded", maxh: "50vh", empty: "nothing on the list - press Decode on a cell or add one above",
       sig: r => r.status + r.last_seen,
       cols: [
@@ -102,7 +102,7 @@ P.decode = {
     const s = j.status || {};
     const st = j.settings || {};
     if (!this.formSet) {
-      $("#d-full").value = st.full_every_s; $("#d-lost").value = st.lost_after; $("#d-gsms").value = st.gsm_full_secs; $("#d-gain").value = st.gain; $("#d-dual").checked = !!st.dual;
+      $("#d-full").value = st.full_every_s; $("#d-lost").value = st.lost_after; $("#d-gsms").value = st.gsm_full_secs; $("#d-gain").value = st.gain;
       this.formSet = true;
     }
     $("#d-run").className = "dot " + (j.running ? (s.stale ? "warn" : "on") : "");

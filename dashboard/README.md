@@ -23,7 +23,7 @@ It runs as the service `fbs-dashboard` and starts at power-on. It does no radio 
 | Cells | ONE table of every 2G / 3G / 4G / 5G cell the modems or the SDR hear; Decode and DF buttons per cell |
 | Modems | The three modem slots, their roles (2G / 3G / 4G / 5G), start / stop, the modem box (Pi) link |
 | Targets | The target list: cells to watch for, with auto-decode / auto-DF |
-| Decode | The decode service: one blade decoding many cells in turn, its watch list and visit history |
+| Decode | The decode service: one blade decoding many cells in turn, its watch list and visit history. 4G decodes as the LTE scan does: both antennas always, each channel recorded at its cell's width (up to 30.72 Msps for 20 MHz), gain levelled before every decode, unidentified cells retried every visit. A failed decode says why in the visit log |
 | DF | Direction finding with one blade (two antennas): live bearing, confidence, clone flag; with the GPS (ZED-F9R) the compass bearing, the **GPS and heading** card (fix, heading, antenna offsets) and **Where is it?** (crosses the compass bearings on a small map) |
 | Array (3 blades) | The 4-antenna array: blade roles, check, calibration steps, bearings (off until 3 blades are plugged in) |
 | Tools / scans | Every scan and check tool with its options |

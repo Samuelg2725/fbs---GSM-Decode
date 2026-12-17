@@ -16,6 +16,10 @@ table or type a channel in by hand; this service owns the decode blade and works
   * every --full-every seconds per channel (and sooner when a watched cell goes missing) it does the full decode
     again and compares the identity: a cell whose Cell ID / TAC / operator CHANGED, a cell that disappears or comes
     back, raise an alert;
+  * 4G works like the LTE scan (lte/decode.py): both antennas, each channel recorded at its cell's own width
+    (7.68 / 15.36 / 23.04 / 30.72 Msps once the MIB gives it; channels of the same rate are visited together so
+    the stream restarts as little as possible), the gain levelled before every recording that is decoded, and
+    an unidentified cell retried every visit (10 tries, then every 3rd visit);
   * the starting gain comes from core/gain_learn.py (this cell's last good gain, else the modems' power through the
     learned per-band offset); every good visit teaches it more.
 
@@ -177,7 +181,7 @@ class Unit(object):
 
     def full_due(self, rows):
         s = self.svc.settings
-        if self.visits == 0:
+        if self.visits == 0 or getattr(self, "recheck_retry", 0) > 0:   # first visit, or a re-check just missed
             return True
         now = time.time()
         if now - self.last_full >= s["full_every_s"]:
@@ -241,6 +245,7 @@ class LteUnit(Unit):
             raise ValueError("EARFCN %s is not an LTE downlink channel" % chan)
         a = svc.lte_args
         self.st = T._carrier_state(a, chan, self.mhz)
+        self.rate = self.st["rate"]                                   # recording rate: follows the cell's width
         self.ctx = {"writer": svc.iq_writer, "log": T.CycleLog(None), "multi": True, "t_all": svc.t0}
 
     def seed_gain(self, gain, how):
@@ -261,13 +266,16 @@ class LteUnit(Unit):
         elif not full:
             self.st["_last_full_search"] = max(self.st["_last_full_search"], self.st["cycles"])
         r = T.visit(a, self.st, self.ctx)
+        self.rate = self.st["rate"]                                   # this carrier's recording rate (cell width)
         if r is None or r.get("failed"):
             for pci, old in redo.items():
                 cells[pci].ident = old
             return None
         out = {"how": "full decode" if (not r["quick"] or r["full"]) else "quick check", "took": r["took"],
                "record_s": r["t_rec"], "check_s": r["t_search"], "decode_s": r["t_dec"] if r["decodes"] else None,
-               "gain": r["gain"], "level": r["level"], "peak": r["peak"], "cells": {}}
+               "gain": r["gain"], "level": r["level"], "peak": r["peak"], "cells": {},
+               "why": ", ".join("PCI %d %s" % (d["pci"], d.get("status") or "failed")
+                                for d in r["decodes"] if not d["ok"])}
         decoded_now = {d["pci"] for d in r["decodes"] if d["ok"]}
         for pci, cell in cells.items():
             if pci in redo and not cell.ident:
@@ -527,7 +535,7 @@ class Service(object):
         self.watch_path = os.path.expanduser(args.watch)
         self.status_path = os.path.expanduser(args.status)
         self.log_path = os.path.expanduser(args.log)
-        self.dual = args.dual
+        self.dual = not args.rx1_only                          # both antennas unless asked otherwise
         self.t0 = time.time()
         self.units = {}
         self.rows = {}
@@ -553,7 +561,7 @@ class Service(object):
     def _lte_args(self):
         import lte.track as T
         extra = ["--earfcn", "6300", "--gain", str(self.args.gain), "--save-iq", "none", "--csv", "", "--log", "",
-                 "--max-tries", "3", "--retry-every", "1"]
+                 "--max-tries", "10", "--retry-every", "1", "--slow-every", "3"]
         if self.dual:
             extra.append("--dual")
         a = T.build_parser().parse_args(extra)
@@ -579,6 +587,14 @@ class Service(object):
         L.RADIO[0].raw = _counted(L.RADIO[0].raw)          # count the air each visit takes (shown per visit)
         L.KEEP_RAW[0] = False
         L.SHOW_LEVELS[0] = False
+
+    def single_antenna(self):
+        """Fall back to RX1 (a radio with one receive channel, e.g. a LimeSDR Mini)."""
+        self.dual = False
+        self.lte_args.dual = False
+        self.nr_args.dual = False
+        self.close_radio()
+        self.open_radio()
 
     def close_radio(self):
         import lte.decode as L
@@ -665,7 +681,9 @@ class Service(object):
         return True
 
     def order(self):
-        return sorted(self.units.values(), key=lambda u: (TECH_ORDER[u.tech], u.chan))
+        """4G, 5G, 2G, 3G; inside 4G the channels recorded at the same rate (cell width) come together, so the
+        stream restarts at most once per rate in a round."""
+        return sorted(self.units.values(), key=lambda u: (TECH_ORDER[u.tech], getattr(u, "rate", 0), u.chan))
 
     # ---- modem power for the gain learning
     def refresh_modem(self):
@@ -714,6 +732,10 @@ class Service(object):
             res = u.visit(full)
         except Exception as e:                                 # noqa: BLE001
             C.clear_status()
+            if self.dual and "one receive channel" in str(e):
+                C.warn("  this radio has one receive channel - carrying on with RX1 only")
+                self.single_antenna()
+                return False
             C.warn("  %s: visit failed: %s" % (u.key, e))
             self.errors[u.key] = str(e)
             res = None
@@ -730,6 +752,8 @@ class Service(object):
         self.visit_n += 1
         if res["how"] == "full decode":
             u.last_full = now
+            missed = any(c.get("recheck_failed") for c in res["cells"].values() if c.get("heard"))
+            u.recheck_retry = (getattr(u, "recheck_retry", 0) or 3) - 1 if missed else 0
         heard_txt = []
         for cid, c in res["cells"].items():
             k = entry_key(u.tech, u.chan, cid)
@@ -772,7 +796,8 @@ class Service(object):
             C.c("%-11s #%-4d %5.2fs  %-11s gain %-4s" % (u.key, u.visits, res["took"], res["how"],
                                                          "%g" % res["gain"] if res.get("gain") is not None else "-"),
                 "grey"),
-            "  ".join(heard_txt) if heard_txt else C.c("nothing heard", "red"),
+            ("  ".join(heard_txt) if heard_txt else C.c("nothing heard", "red")) +
+            (C.c("  not decoded: " + res["why"], "yellow") if res.get("why") else ""),
             C.c("(air %s in %d recording(s) at %s Msps, record %s, check %s, decode %s%s)" % (
                 _s(res.get("air_s")), res.get("captures") or 0, "%g" % res["msps"] if res.get("msps") else "-",
                 _s(res.get("record_s")), _s(res.get("check_s")), _s(res.get("decode_s")),
@@ -781,7 +806,8 @@ class Service(object):
                    "record_s": res.get("record_s"), "check_s": res.get("check_s"), "decode_s": res.get("decode_s"),
                    "gain": res.get("gain"), "level": res.get("level"), "heard": " ".join(
                        str(c) for c, v in res["cells"].items() if v["heard"]), "switched": switched,
-                   "result": "; ".join(heard_txt) or "nothing heard",
+                   "result": ("; ".join(heard_txt) or "nothing heard") +
+                   (" | not decoded: " + res["why"] if res.get("why") else ""),
                    **{k: res.get(k) for k in ("air_s", "msps", "samples", "captures", "radio_s", "proc_s")}})
         if res.get("clone") and time.time() - getattr(u, "_clone_said", 0) > 60:
             u._clone_said = time.time()
@@ -992,7 +1018,10 @@ def build_parser():
     ap.add_argument("--status", default=None, help="status file (default ~/field/decode_status.json)")
     ap.add_argument("--log", default=None, help="per-visit log (default ~/field/decode_log.csv)")
     ap.add_argument("--add", nargs="+", metavar="CELL", help="add cells to the watch list first, e.g. LTE:6300:21")
-    ap.add_argument("--dual", action="store_true", help="use both antennas (better on weak cells)")
+    ap.add_argument("--rx1-only", action="store_true",
+                    help="use RX1 only (default: both antennas, as the LTE scan; falls back to RX1 by itself on a "
+                         "radio with one receive channel)")
+    ap.add_argument("--dual", action="store_true", help=argparse.SUPPRESS)   # the default now; kept for old commands
     ap.add_argument("--gain", type=float, default=30.0, help="gain when nothing better is known (default 30)")
     ap.add_argument("--full-every", type=float, default=10.0,
                     help="full decode of each channel every N seconds (default 10; quick checks in between)")
@@ -1028,7 +1057,7 @@ def main():
             L.PCAP[0] = None
     C.heading("Decode service   watch list %s%s" % (args.watch, "   blade %s" % C.blade_serial() if C.blade_serial() else ""))
     C.info("full decode of each channel every %g s, quick checks in between; %s" % (
-        args.full_every, "both antennas" if args.dual else "RX1"))
+        args.full_every, "RX1 only" if args.rx1_only else "both antennas"))
     C.stop_on_first_ctrl_c()
     svc = Service(args)
     svc.run(max_visits=args.visits)

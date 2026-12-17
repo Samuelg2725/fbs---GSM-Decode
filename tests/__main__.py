@@ -16,6 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SUITES = {
     "layers": (["tools/check_layers.py"], False),        # libraries only depend downwards (docs/LIBRARIES.md)
     "apis": (["tests/apis.py"], False),                  # every library's api.py front door
+    "decode_service": (["tests/decode_service.py"], False),   # 4G in the decode service decodes like the LTE scan
     "df": (["-m", "df.tests"], True),                    # direction finding: two antennas, array, coherence
     "gps": (["gps/reader.py", "--selftest"], False),
     "locate": (["gps/locate.py", "--selftest"], False),
