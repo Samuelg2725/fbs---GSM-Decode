@@ -96,8 +96,10 @@ Pages:
   "decoding only"). Each row has **DF**, **Decode** and a flag (make it a target). An SDR decode shows here
   only while that cell (or its channel) is on the Decode list.
 - **Modems** - the three modem cards. Each Calyx has separate **2G / 3G / 4G** on-off buttons (any mix; several
-  are scanned one after the other each loop); the Quectel has **5G / 4G**. **Start all (2G · 4G · 5G)** resets
-  the usual split: Calyx 1 = 2G, Calyx 2 = 4G (also picks the DF cell in auto mode), Quectel = 5G. Each Calyx
+  are scanned one after the other each loop); the Quectel has **5G / 4G**. **Start all** resets the usual split:
+  Calyx 1 = 2G + 3G + 4G (also picks the DF cell in auto mode), Quectel = 5G + 4G, Calyx 2 off (one Calyx is
+  broken - click a network on its card to use it again). A "Following the targets" card shows what each modem
+  scans for the targets (9q). Each Calyx
   card has a USB picker (auto, or a fixed socket like 3-1). Tables: 4G / 2G / 3G cells (Calyx), 5G/4G (Quectel).
 - **Targets** - cells you are hunting. Form (single row, or "add many at once" = repeated rows of the same
   boxes), auto-decode / auto-DF per target, JSON import (e.g. from Kestral; a server can POST
@@ -568,3 +570,28 @@ the service runs per 4G channel) and `dashboard/decode_service.py`:
   9 of its 11 checks; the new code passes all. **Not yet checked on the rig**: run the service on 1617 and compare
   the share of successful full decodes with before.
 - The LTE "track carrier" tool uses the same `lte/track.py`, so it gets the same width / gain / retry behaviour.
+
+## 9q. Modems follow the targets, target pop-ups, SDR power baseline (17 Dec)
+- **Two modems for now:** one Calyx is broken, so the usual split is Calyx 1 = 2G + 3G + 4G and Quectel = 5G + 4G;
+  Calyx 2's role is "off" (Start all skips it, Rig check shows it as not in use). Press **Start all** once after
+  updating to move to the new split.
+- **Modems follow the targets** (`modems/plan.py`, switch on the Targets page, on by default): the dashboard works
+  out from the targets what each modem should scan and writes `~/field/modem_plan.json` (sent to the Pi every
+  change and every minute - needs the Pi updated). The scans read it every pass. A 4G target puts both modems on
+  4G, the Calyx only on the target's band (`AT^NETSCAN=2,<band>`, quicker). 2G / 3G targets scan all of 2G / 3G:
+  this Calyx firmware refuses a band for 2G (error 50 - found earlier, see `modems/timing.py`). 5G targets set the
+  Quectel's 5G band list (earlier note: the RG255C was once seen to ignore the list, and a sweep straight after a
+  band change came back empty - so it changes only when the plan changes, waits 5 s, and goes back after). Every
+  6th pass is the usual scan so other cells are still found. A running modem picks up a new plan at its next pass.
+- **Pop-ups:** when a target is heard (first time, or again after 5 min quiet) every page shows a red pop-up with
+  the cell, power and who heard it, buttons Open target / Decode / DF it, and a beep. It stays until dismissed and
+  does not come back after a reload.
+- **Targets page:** "Searched by" (which modem scan looks for it), Modem dBm vs **SDR dBm**, matched cells /
+  decode / DF link to their pages, and the plan with the follow switch.
+- **Power baseline:** the blade's level minus its gain (dB) does not change when the gain moves; the band's
+  learned offset (`core/gain_learn.py`, from pairs the decode service records next to the modems) puts it on the
+  modem's dBm scale: `SDR dBm = level - gain - offset(band)`. Shown on Cells and Targets ("SDR dBm", the
+  difference in brackets); empty until a band has 3 good pairs. `G.modem_scale()`.
+- Test: `python3 tests/modem_plan.py` (in `python3 -m tests`, 27 checks): plan rules, the real Calyx and Quectel
+  scans against pretend modems, the plan file, Calyx 2 off, one pop-up event, the baseline sum. **Not yet checked
+  on the rig.**
