@@ -97,13 +97,13 @@ function hitPopup(h) {
     <div class="hp-name">${esc(h.label || "target " + h.target_id)}</div>
     <div class="hp-cell">${techTag(h.tech)} <b>${esc(h.chan)}</b> / ${esc(h.cid)}${h.operator ? " &middot; " + esc(h.operator) : ""}${isNum(h.rsrp) ? ` &middot; <b>${h.rsrp} dBm</b>` : ""}${h.cell_id ? ` &middot; Cell ID ${esc(h.cell_id)}` : ""}
       <div class="faint">heard by ${esc(h.by || "-")}${h.auto_df ? " &middot; auto-DF on" : ""}${h.auto_decode ? " &middot; auto-decode on" : ""}</div></div>
-    <div class="row"><button class="sm primary" data-a="go">Open target</button><button class="sm" data-a="dec">Decode</button><button class="sm" data-a="df">DF it</button><button class="sm ghost" data-a="all">Dismiss all</button></div>`;
+    <div class="row"><button class="primary" data-a="df" title="point the DF at this cell">&#10148; DF it</button><button class="primary" data-a="dec" title="put this cell on the decode service's list">&#9851; Decode it</button><button class="sm ghost" data-a="go">Open target</button><button class="sm ghost" data-a="all">Dismiss all</button></div>`;
   el.onclick = e => {
     const b = e.target.closest("button");
     if (!b) return;
     if (b.dataset.a === "go") { location.hash = "targets"; el.remove(); }
-    else if (b.dataset.a === "dec") v2("decode", {action: "add", tech: h.tech, chan: h.chan, id: h.cid, modem_dbm: h.rsrp, label: h.label || "target"});
-    else if (b.dataset.a === "df") v2("df_cell", {tech: h.tech, chan: h.chan, id: h.cid, operator: h.operator, cell_id: h.cell_id});
+    else if (b.dataset.a === "dec") { v2("decode", {action: "add", tech: h.tech, chan: h.chan, id: h.cid, modem_dbm: h.rsrp, label: h.label || "target"}); b.textContent = "decoding - see Decode"; b.disabled = true; }
+    else if (b.dataset.a === "df") { v2("df_cell", {tech: h.tech, chan: h.chan, id: h.cid, operator: h.operator, cell_id: h.cell_id}); b.textContent = "DF on it - see DF"; b.disabled = true; }
     else if (b.dataset.a === "all") box.innerHTML = "";
     else if (b.dataset.x !== undefined) el.remove();
   };
