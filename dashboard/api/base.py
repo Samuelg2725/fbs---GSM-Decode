@@ -26,7 +26,8 @@ DEFAULTS = {
     "gps": {"df_offset": 0.0, "array_offset": 0.0, "manual_heading": None, "auto": True},   # gps/reader.py          # self-healing (dashboard/api/heal.py)
     "region": {"uk": True},
     "array": {"tech": "lte", "chan": None, "id": None, "mhz": 1842.5, "spacing": 0.05, "geometry": "square",
-              "method": "music", "average": 3, "gain": 30, "clock": "chain"},   # 4-antenna array (3 blades)
+              "method": "music", "average": 3, "gain": 30, "clock": "chain",
+              "show": False},   # 4-antenna array (3 blades); show = its page in the menu (Settings)
     "pi": {"enabled": False, "host": "fbs-pi.local", "port": 8010},   # modems on a Pi (pi/agent.py)             # False: scan every band, channels from what the modems hear
 }
 

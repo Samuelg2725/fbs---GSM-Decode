@@ -70,6 +70,7 @@ P.settings = {
         <button id="st-reset">Reset every table layout</button><a href="/classic">old page (/classic)</a></div></div>
       <div class="card"><h3>Automatic actions</h3><div class="row"><button class="toggle" id="st-auto"></button><span class="muted">Targets marked auto-decode go on the decode list; auto-DF starts DF on a matched target when DF is idle. The targets themselves are on the <a href="#targets">Targets</a> page.</span></div>
         <div class="row" style="margin-top:8px"><button class="toggle" id="st-dfgain"></button><span class="muted">DF starts at the learned gain for its cell</span></div>
+        <div class="row" style="margin-top:8px"><button class="toggle" id="st-array"></button><span class="muted">Show the Array (3 blades) page in the menu - switch on once all three blades are set up</span></div>
         <div class="row" style="margin-top:8px"><span>Region</span><div class="seg" id="st-region"><button data-uk="1">UK</button><button data-uk="0">anywhere</button></div>
         <span class="muted">Anywhere: the 4G scan uses the channels the modems hear, 5G every band (or the ones heard), 2G both bands, the Quectel searches every band.</span></div></div></div>
       <div class="card section"><h3><span class="dot" id="pi-dot"></span>Modem box (Raspberry Pi)<span class="spacer"></span><button class="toggle" id="pi-on" title="modems on the Pi"></button></h3>
@@ -101,6 +102,8 @@ P.settings = {
     $("#st-auto").onclick = () => v2("settings", {auto: {enabled: !(s.auto || {}).enabled}});
     $("#st-dfgain").classList.toggle("on", !!(s.df || {}).use_learned_gain);
     $("#st-dfgain").onclick = () => v2("settings", {df: {use_learned_gain: !(s.df || {}).use_learned_gain}});
+    $("#st-array").classList.toggle("on", !!(s.array || {}).show);
+    $("#st-array").onclick = () => v2("settings", {array: {show: !(s.array || {}).show}});
     const pi = j.pi || {};
     $("#pi-on").classList.toggle("on", !!pi.enabled);
     $("#pi-on").onclick = () => v2("pi", {enabled: !pi.enabled, host: $("#pi-host").value || pi.host, port: $("#pi-port").value || pi.port});

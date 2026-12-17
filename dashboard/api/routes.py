@@ -63,7 +63,7 @@ def live(sup):
             "targets_hit": len({i for r in rows for i in r.get("target_ids", [])}),
             "rec": {"on": REC["on"], "label": REC["label"], "rows": REC["rows"]},
             "hw": hw_present(), "blades": len(C.list_blades()), "auto": AUTO["log"][-5:],
-            "rig": RC.summary(sup), "gps": gbrief,
+            "rig": RC.summary(sup), "gps": gbrief, "array_page": bool(settings()["array"].get("show")),
             "pi": {"enabled": pi_on(), "ok": pi_state()["ok"]} if pi_on() else None}
 
 
@@ -154,6 +154,8 @@ def post(sup, path, b):
             return {"msg": "saved, but the modem box does not answer yet: %s" % REMOTE["err"]}
     if path == "settings":
         patch = {k: v for k, v in b.items() if k in ("modems", "blades", "limes", "decode", "df", "auto", "region", "heal")}
+        if isinstance(b.get("array"), dict) and "show" in b["array"]:       # only the menu switch; the Array page
+            patch["array"] = {"show": bool(b["array"]["show"])}             # saves its own settings itself
         if pi_on() and ("modems" in patch or "region" in patch or "heal" in patch):
             try:
                 _pi("settings", {k: patch[k] for k in ("modems", "region", "heal") if k in patch}, timeout=25)

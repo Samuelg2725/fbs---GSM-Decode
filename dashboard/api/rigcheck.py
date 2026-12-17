@@ -194,7 +194,8 @@ def blade_items(sup):
     else:
         n = len(bl)
         out.append(_item("BladeRF count", "ok" if n != 2 else "info",
-                         "%d plugged in%s" % (n, "" if n >= 3 else " - the 4-antenna array needs 3")))
+                         "%d plugged in%s" % (n, "" if n >= 3 or not settings()["array"].get("show")
+                                               else " - the 4-antenna array needs 3")))
     for b in bl:
         sp = b.get("speed_mbps")
         role = {"decode": "decode", "df": "DF"}.get(b.get("role"), b.get("role") or "no role set")

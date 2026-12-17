@@ -12,8 +12,13 @@ const NAV = [
 const P = {};
 let CUR = null, TIMER = null, LIVE_TIMER = null;
 
+let SHOW_ARRAY = false;                     // the Array page is hidden until switched on in Settings
+function drawNav() {
+  $("#nav").innerHTML = NAV.filter(n => n[0] !== "array" || SHOW_ARRAY).map(([k, ico, l]) => `<a href="#${k}" data-p="${k}"><span class="ico">${ico}</span><span class="lbl">${l}</span><span class="badge" id="nb-${k}" style="display:none"></span></a>`).join("");
+  $$("#nav a").forEach(a => a.classList.toggle("on", a.dataset.p === CUR));
+}
 function buildNav() {
-  $("#nav").innerHTML = NAV.map(([k, ico, l]) => `<a href="#${k}" data-p="${k}"><span class="ico">${ico}</span><span class="lbl">${l}</span><span class="badge" id="nb-${k}" style="display:none"></span></a>`).join("");
+  drawNav();
   $("#side-toggle").onclick = () => { document.body.classList.toggle("side-small"); store.set("side-small", document.body.classList.contains("side-small")); };
   $("#menu-btn").onclick = () => document.body.classList.toggle("side-open");
   if (store.get("side-small", false)) document.body.classList.add("side-small");
@@ -21,7 +26,7 @@ function buildNav() {
 }
 function go() {
   const name = (location.hash || "#overview").slice(1).split("?")[0];
-  const page = P[name] ? name : "overview";
+  const page = P[name] && (name !== "array" || SHOW_ARRAY) ? name : "overview";
   document.body.classList.remove("side-open");
   if (CUR && P[CUR].unmount) P[CUR].unmount();
   clearInterval(TIMER);
@@ -57,6 +62,10 @@ async function pollLive() {
   try {
     const d = await getJ("/api/v2/live");
     LIVE.d = d;
+    if (!!d.array_page !== SHOW_ARRAY) {
+      SHOW_ARRAY = !!d.array_page; drawNav();
+      if (CUR === "array" && !SHOW_ARRAY) location.hash = "#overview";
+    }
     $("#conn").className = "dot on";
     $("#clock").textContent = d.time;
     $("#host").textContent = d.host;
