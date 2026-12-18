@@ -86,6 +86,8 @@ async function pollLive() {
     $("#conn").className = "dot on";
     $("#clock").textContent = d.time;
     $("#host").textContent = d.host;
+    $("#host").title = d.ver ? "code version " + d.ver : "";
+    const ve = $("#ver"); if (ve) ve.textContent = d.ver ? "v " + d.ver.split(" ")[0] : "";
     renderPills(d);
     showHits(d);
     if (CUR && P[CUR].live) P[CUR].live(d);

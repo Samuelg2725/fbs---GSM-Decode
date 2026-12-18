@@ -3,7 +3,7 @@
 
 // ------------------------------------------------------------------------------------------------ shared bits
 // one form for Decode, DF and Targets: Kind, Channel, PCI/BSIC/PSC, Cell ID, TAC/LAC, Operator, Label. "+ add
-// another" puts one more row under it (as many as you like); the button then sends them all at once.
+// row" puts one more row under it (as many as you like); the button then sends them all at once.
 const CELL_KINDS = [["", "any"], ["LTE", "4G"], ["NR", "5G"], ["UMTS", "3G"], ["GSM", "2G"]];
 const FORM_GO = {decode: ["Decode it", "Decode all"], df: ["DF it", "DF the first heard"], target: ["Add target", "Add all targets"]};
 function cellRow(to, attr, many, tech) {
@@ -16,7 +16,7 @@ function cellRow(to, attr, many, tech) {
 }
 function cellForm(to) {
   return `<div data-mrows>${cellRow(to, "data-f", false)}</div>
-    <div class="row" style="margin-top:6px"><button class="ghost" data-madd title="one more row - add several at once">+ add another</button><button class="primary" data-go>${FORM_GO[to][0]}</button></div>`;
+    <div class="row" style="margin-top:6px"><button class="ghost" data-madd title="one more row - add several at once">+ add row</button><button class="primary" data-go>${FORM_GO[to][0]}</button></div>`;
 }
 function bindCellForm(box, to) {
   const get = (e) => !e ? undefined : e.type === "checkbox" ? e.checked : e.value.trim();
@@ -32,15 +32,34 @@ function bindCellForm(box, to) {
     extra().forEach(drop);
     for (const e of $$("[data-f]", box)) { if (e.dataset.f === "tech") continue; if (e.type === "checkbox") e.checked = false; else e.value = ""; }
     relabel();
+    store.set(dkey, null);
   };
   box._relabel = relabel;
+  // what you typed is kept (this browser) when you go to another tab and come back, until it is added
+  const dkey = "draft-" + to;
+  const grab = el => Object.fromEntries($$("input,select", el).filter(e => e.dataset.f || e.dataset.m).map(e => [e.dataset.f || e.dataset.m, e.type === "checkbox" ? e.checked : e.value]));
+  const save = () => { if (box.dataset.edit) return; store.set(dkey, {first: grab($("[data-mrows] > .row", box)), more: extra().map(grab)}); };
+  const put = (el, v, attr) => { for (const [k, x] of Object.entries(v || {})) { const e = $(`[${attr}="${k}"]`, el); if (!e) continue; if (e.type === "checkbox") e.checked = !!x; else e.value = x; } };
+  box._clearDraft = () => store.set(dkey, null);
+  box.addEventListener("input", save);
+  box.addEventListener("change", save);
   $("[data-madd]", box).onclick = () => {
     const last = extra().pop();
     const tech = last ? $(`[data-m="tech"]`, last).value : val("tech");                         // same kind as the row above
     rows.insertAdjacentHTML("beforeend", cellRow(to, "data-m", true, tech));
     wire(); relabel();
     const n = extra().pop(); if (n) $(`[data-m="chan"]`, n).focus();
+    save();
   };
+  const d = store.get(dkey, null);                            // put back what was typed before
+  if (d && (d.first || (d.more || []).length)) {
+    put($("[data-mrows] > .row", box), d.first, "data-f");
+    for (const m of d.more || []) {
+      rows.insertAdjacentHTML("beforeend", cellRow(to, "data-m", true, m.tech));
+      put(extra().pop(), m, "data-m");
+    }
+    wire(); relabel();
+  }
   const filled = sp => ["chan", "cid", "cell_id", "tac", "operator", "label"].some(k => sp[k]);
   go.onclick = async () => {
     if (box.dataset.edit) { const id = box.dataset.edit, fields = Object.assign(one(), flags()); editCellForm(box, null); return v2("targets", {action: "set", id, fields}); }

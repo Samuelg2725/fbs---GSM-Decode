@@ -35,6 +35,7 @@ P.modems = {
       c.innerHTML = `<div class="head"><span class="dot" data-run></span><b>${esc(s.label)}</b><span class="muted" data-usb></span><span class="spacer"></span><button class="toggle" data-onoff title="On / off"></button></div>
         <div class="row"><span class="muted">Scans</span><div class="seg multi" data-roles>${slotTechs(s.slot).map(t => `<button data-tech="${t}" title="click to turn ${t.toUpperCase()} on / off">${t.toUpperCase()}</button>`).join("")}</div>
         ${s.slot === "quectel" ? `<label class="chk"><input type="checkbox" data-uk> UK bands only</label>` : `<span class="muted">USB</span><select data-bind></select>`}</div>
+        <div class="hp-auto" data-follow style="display:none"></div>
         ${Object.entries(s.band_choices || {}).map(([k, list]) => `<div class="row bandrow"><span class="muted" style="min-width:58px">${k === "nr" ? "5G" : k === "gsm" ? "2G" : "4G"} bands</span><div class="seg multi" data-bk="${k}"><button data-band="all" title="every band">all</button>${list.map(b => `<button data-band="${b}" title="light the bands to scan; none lit = all bands">${k === "nr" ? "n" : ""}${b}</button>`).join("")}</div></div>`).join("")}
         ${s.slot !== "quectel" ? `<div class="hint" style="margin:0 0 6px">2G 900 and 1800 are separate scans (none lit = both). 3G is scanned whole.</div>` : ""}
         <div class="kv"><span>Status</span><span data-st></span><span>CPU</span><span data-cpu class="mono"></span><span>Command</span><span data-cmd class="mono muted" style="word-break:break-all"></span></div>
@@ -88,6 +89,17 @@ P.modems = {
     $("[data-st]", c).innerHTML = s.running ? `<span class="st ok">running</span> ${fup(s.uptime)}` : s.error ? `<span class="st warn">${esc(s.error)}</span>` : !s.present ? `<span class="st warn">not plugged in</span>` : `<span class="st">off</span>` + (s.exit !== null && s.exit !== undefined ? ` <span class="muted">(exit ${s.exit})</span>` : "");
     $("[data-cpu]", c).textContent = s.running ? `${fx(s.cpu_tree ?? s.cpu, 1)}%` : "";
     $("[data-cmd]", c).textContent = s.cmd || "";
+    const pl = j.plan || {};
+    let fol = !pl.follow ? "" : s.slot === "quectel" ? (pl.quectel || "") : (pl.calyx || "");
+    if (fol && s.slot !== "quectel" && fol.includes("Calyx ")) {               // shared out between two Calyx
+      const mine = fol.split(" | ").find(x => x.startsWith("Calyx " + s.slot.slice(-1) + ":"));
+      fol = mine ? mine.replace(/^Calyx \d: /, "") : "";
+      if (fol === "usual scan") fol = "";
+    }
+    const fe = $("[data-follow]", c);
+    fe.style.display = fol && s.role !== "off" ? "" : "none";
+    fe.innerHTML = fol ? `&#9873; Following the targets: <b>${esc(fol)}</b> only. The band buttons below are for when there are no targets.` : "";
+    $$(".bandrow", c).forEach(r => r.style.opacity = fol ? ".45" : "");
     $("[data-last]", c).textContent = s.last || "";
     $("[data-last]", c).title = s.last || "";
   },
@@ -102,7 +114,7 @@ P.modems = {
       (!pl.follow ? `<div class="faint">off - the modems do their usual scans (switch it on on the Targets page)</div>` :
        `<div class="kv"><span>Calyx</span><span>${pl.calyx ? esc(pl.calyx) : `<span class="faint">usual scan (no 2G / 3G / 4G target)</span>`}</span><span>Quectel</span><span>${pl.quectel ? esc(pl.quectel) : `<span class="faint">usual scan (no 4G / 5G target)</span>`}</span></div>` +
        (pl.err ? `<div class="st bad">${esc(pl.err)}</div>` : "") +
-       `<div class="hint">A running modem picks a new plan up at its next pass. ${pl.full_every ? `Every ${pl.full_every}th pass is its usual full scan, so other cells are still found.` : "It scans only the targets' bands (no full scan - change that on the Targets page)."} The Calyx can limit 4G to one band (quicker); 2G 900 and 1800 are scanned separately (the plain 2G scan only gives 900); 3G is scanned whole. The Quectel limits both 5G and 4G to the targets' bands. Your own band picks below are used on the usual passes.</div>`);
+       `<div class="hint">A running modem picks a new plan up at its next pass. ${pl.full_every ? `Every ${pl.full_every}th pass is its usual full scan, so other cells are still found.` : "It scans only the targets' bands (no full scan - change that on the Targets page)."} The Calyx can limit 4G to one band (quicker); 2G 900 and 1800 are scanned separately (the plain 2G scan only gives 900); 3G is scanned whole. The Quectel's sweep always covers every band (it cannot be limited); it keeps only the targets' bands. The band buttons on each modem are used only when there are no targets.</div>`);
     for (const s of j.slots || []) this.card(s, j);
     for (const k in this.res) this.res[k].feed((j.results || {})[k]);
     this.dev.set((j.calyx || []).map(d => Object.assign({kind: "Calyx ALA440"}, d)).concat((j.quectel || []).map(d => Object.assign({kind: "Quectel"}, d))));

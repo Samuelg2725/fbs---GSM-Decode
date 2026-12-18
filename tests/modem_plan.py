@@ -189,6 +189,19 @@ def quectel():
           lte)
 
 
+def quectel_keep():
+    print("Quectel: only the targets' bands kept")
+    import modems.quectel_scan as Q
+    cells = [{"rat": "LTE", "band": "20", "arfcn": 6300}, {"rat": "LTE", "band": "1", "arfcn": 347},
+             {"rat": "LTE", "band": "", "arfcn": 6400}, {"rat": "NR", "band": "n28", "arfcn": 152690},
+             {"rat": "NR", "band": "n78", "arfcn": 651360}]
+    k, n = Q.keep_plan_bands(cells, ("lte", None, "20"))
+    check("4G band 20 target: only band 20 kept (blank band worked out from the channel)",
+          [c["arfcn"] for c in k] == [6300, 6400] and n == 3, k)
+    k, n = Q.keep_plan_bands(cells, ("both", "28", "20"))
+    check("5G n28 + 4G 20: those two bands kept", [c["arfcn"] for c in k] == [6300, 6400, 152690], k)
+
+
 def band_picker():
     print("band picker: Calyx 4G bands, dashboard save")
     import argparse
@@ -408,6 +421,7 @@ def main():
     plan_rules()
     calyx()
     quectel()
+    quectel_keep()
     band_picker()
     dashboard()
     on_found()

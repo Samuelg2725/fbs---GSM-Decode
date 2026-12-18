@@ -718,3 +718,15 @@ targets is not a surprise.
 `modems/plan.py FULL_EVERY` is now 0: while following targets the modems never do their usual full scan. The
 Targets page has "Also a full scan: never / every 3rd / 6th / 10th pass" (`settings.auto.full_every`, default 0),
 passed to `MP.build(full_every=)` by `plan_tick`. With no targets, the modems do their usual scans as before.
+
+**Form drafts, Quectel band filter, version (18 Dec).**
+- The add form's button reads "+ add row". What you type (all rows) is kept in this browser (`store` key
+  `draft-<target|decode|df>`) when you change tab and come back; cleared after a successful add.
+- The Quectel's AT+QSCAN sweep ignores the 4G band list: with a 4G band 20 target it still reported bands
+  1/3/7/8/40/66 (sweep ~15 s either way). While following targets, `quectel_scan.keep_plan_bands()` now keeps
+  only the plan's bands and kind (a blank band is worked out from the channel) and logs how many it left out.
+  The Calyx really does limit 4G (`AT^NETSCAN=2,<band>`).
+- Modems page: each card shows "Following the targets: X only" and dims its band buttons, which are only for
+  when there are no targets.
+- Top bar: `v <commit>` (`routes._version()`, git log once at start) shows which code is running. The user
+  saw the old form after an update because the mini PC was a commit behind; this makes that visible.

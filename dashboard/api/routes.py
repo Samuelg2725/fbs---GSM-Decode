@@ -28,6 +28,22 @@ from dashboard.tools import TOOLS
 
 
 # ------------------------------------------------------------------------------------------------- page parts
+
+_VER = {}
+
+
+def _version():
+    """The code's git commit (short) and date, read once - shown in the top bar to see that an update took."""
+    if "v" not in _VER:
+        import subprocess
+        try:
+            here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            _VER["v"] = subprocess.run(["git", "-C", here, "log", "-1", "--format=%h %cd", "--date=format:%d %b %H:%M"],
+                                       capture_output=True, text=True, timeout=3).stdout.strip()
+        except Exception:                                # noqa: BLE001
+            _VER["v"] = ""
+    return _VER["v"]
+
 def live(sup):
     """The light poll every page makes (~1.5 s): jobs, system summary, DF, decode and recording headline."""
     snap = MON.snapshot()
@@ -51,6 +67,7 @@ def live(sup):
             counts[r["tech"]] = counts.get(r["tech"], 0) + 1
     alerts = dec.get("alerts") or []
     return {"time": time.strftime("%H:%M:%S"), "now": time.time(), "jobs": jobs, "host": os.uname().nodename,
+            "ver": _version(),
             "sys": {"cpu": (snap.get("total") or {}).get("total"), "temp": snap.get("cpu_temp"),
                     "power": snap.get("power_w"), "mem": snap.get("mem"), "ncpu": snap.get("ncpu"),
                     "load": snap.get("load"), "per": [c.get("total") for c in snap.get("per_cpu") or []]},

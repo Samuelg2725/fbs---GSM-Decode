@@ -466,6 +466,26 @@ def save(cells, npass, secs):
                 c["scs_khz"], c["bw_rb"], c["cellkey"], round(secs, 1))) + "\n")
 
 
+
+def keep_plan_bands(cells, pq):
+    """-> (cells on the plan's bands, how many left out). pq = (rat, nr_bands "28:78" or None, lte_bands or None):
+    None = every band of that kind; a kind the plan does not scan (rat "lte" / "nr") is left out."""
+    rat, nrb, lteb = pq
+    nr_ok = None if not nrb else {s for s in str(nrb).split(":")}
+    lte_ok = None if not lteb else {s for s in str(lteb).split(":")}
+    keep = []
+    for c in cells:
+        b = str(c.get("band") or "").lstrip("nNbB")
+        if not b:                                         # no band in the answer: work it out from the channel
+            b = str((MP.nr_band if c.get("rat") == "NR" else MP.lte_band)(c.get("arfcn")) or "")
+        if c.get("rat") == "NR":
+            ok = rat in ("nr", "both") and (nr_ok is None or b in nr_ok)
+        else:
+            ok = rat in ("lte", "both") and (lte_ok is None or b in lte_ok)
+        if ok:
+            keep.append(c)
+    return keep, len(cells) - len(keep)
+
 def main():
     ap = argparse.ArgumentParser(description="5G/4G cell scan with the Quectel RG255C (EBD070).",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -626,6 +646,11 @@ def main():
                 C.info("  self-heal: the Quectel is working again after %d failed pass(es)" % fails)
             fails = 0
             cells = parse(text)
+            if pq:                                   # following targets: the sweep covers every band - keep theirs
+                cells, dropped = keep_plan_bands(cells, pq)
+                if dropped:
+                    C.info("  pass %d: kept only the targets' bands (%d cell(s) on other bands left out - the "
+                           "Quectel's sweep always covers every band)" % (npass, dropped))
             if focus_on and (not focus or (npass - 1) % max(1, args.full_every) == 0):
                 seen = sorted({int(str(c["band"]).lstrip("nN")) for c in cells
                                if c["rat"] == "NR" and str(c["band"]).lstrip("nN").isdigit()})
