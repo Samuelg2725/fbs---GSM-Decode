@@ -602,3 +602,26 @@ the service runs per 4G channel) and `dashboard/decode_service.py`:
   confidence, Stop DF). The form, import and automatic settings moved into "Add targets" lower down (open when
   there are no targets). The pop-up's Open target jumps to that target. `targets_state(sup, sel)` /
   `target_focus()` in `dashboard/api/targets.py`.
+
+## 9r. SDR measures each cell's RSRP, bands picked by hand, Quectel 4G bands (18 Dec)
+- **Per-cell SDR power (`lte/rsrp.py`):** the decode service now measures the decoded 4G cell's own RSRP from its
+  reference signals (port 0, symbols 0 and 4, divided by the known sequence; one timing slope over the whole
+  recording, then the average of neighbouring-subcarrier products, so noise and other cells mostly cancel). It
+  reads the cell itself, not the whole channel, so it still works under a stronger cell (self-test: a cell 20 dB
+  under another one). Measured on antenna 1. Output: dBFS per resource element, SINR, and a "reliable" flag.
+- **Matching the modem:** RSRP minus gain does not move with the gain, so `SDR dBm = RSRP - gain - offset(band)`.
+  The offset is learned per band from pairs (SDR RSRP next to the modem's RSRP, recorded every 30 s when reliable,
+  `~/field/gain_pairs_rsrp.csv`, median, 3 pairs needed). Cells and Targets show it as SDR dBm; when there is no
+  fresh reliable RSRP (2G / 3G / 5G, or older than 2 min) the old channel-level figure is shown, marked *.
+  Hover the value for where it came from, SINR and gain. **Not yet checked on the rig** - after a few minutes of
+  decoding next to the modems the two figures should agree within a few dB at any gain.
+- **Bands by hand (Modems page):** 4G band buttons on the Calyx and the Quectel, 5G band buttons on the Quectel
+  (none lit = all). Saved in settings, given to the scans as `--lte-bands` / `--bands`, a running modem restarts.
+  When following targets, the target bands are used on 5 passes and the hand-picked ones on every 6th.
+- **Quectel 4G bands:** `AT+QNWPREFCFG="lte_band",<a:b:c>` is now set like the 5G list (from the plan or the
+  buttons), with the original saved in `~/field/quectel_lte_band_orig.txt` and put back at exit. **Untested on
+  the RG255C** - if its 4G sweep ignores the list, the scan still works, it just covers every band.
+- **2G bands:** still whole (Calyx error 50). New `modems/band_probe.py` tries other ways of writing the band and
+  reports which work: run it on the Pi with the Calyx scan stopped.
+- Tests: `tests/modem_plan.py` 35 checks (Quectel 4G list set and put back, Calyx band jobs, the Modems page band
+  save, RSRP preferred over channel level); `lte/rsrp.py` self-test (suite `rsrp`).
