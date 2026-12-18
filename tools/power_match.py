@@ -10,6 +10,7 @@ SDR dBm = SDR RSRP - gain - offset. The offset is learned per band, and per 10 d
 3 pairs (so it holds if the blade's gain is not exactly 1 dB per step). The report says:
   * offset per band and its spread (half the middle 50%) - small spread = the two agree well;
   * offset per gain step - if these differ by more than ~2 dB, the gain matters and the per-step offsets are used;
+  * the same per cell - two cells of one band with different offsets look like "gain matters" in the band row;
   * how far SDR dBm lands from the modem's dBm with the learned offsets (the error you would see on the dashboard).
 To get pairs across many gains quickly: Decode page -> tick "power test (gain sweep)" -> Save, put a few cells the
 modems hear on the decode list, leave it 10+ minutes (standing still is best), then run this. Untick it after.
@@ -50,6 +51,19 @@ def report(kind, last=0, out=print):
         out("%-8s %6d %8.1f %7.1f    %s%s" % (band, b["n"], b["offset"], b["spread"],
                                              "  ".join("%d dB: %.1f (%d)" % (k, s["offset"], s["n"]) for k, s in steps.items()),
                                              ("   <- gain matters (%.1f dB)" % swing) if swing > 2 else ""))
+    cells = {}                                   # the same split per cell: a cell offset by itself is not the gain
+    for r in rows:
+        try:
+            off = float(r["level_dbfs"]) - float(r["gain"]) - float(r["modem_dbm"])
+            cells.setdefault((r["band"], r["chan"], r["id"]), {}).setdefault(G.gain_step(float(r["gain"])), []).append(off)
+        except (KeyError, TypeError, ValueError):
+            continue
+    if cells:
+        out("\nper cell (offset per gain step, pairs) - if cells in one band differ, it is the cell, not the gain:")
+        for (band, chan, cid), st in sorted(cells.items()):
+            allv = [v for vs in st.values() for v in vs]
+            out("  %-8s %-6s %-5s %5d  %6.1f    %s" % (band, chan, cid, len(allv), statistics.median(allv), "  ".join(
+                "%d dB: %.1f (%d)" % (k, statistics.median(v), len(v)) for k, v in sorted(st.items()))))
     errs = []
     for r in rows:
         try:
