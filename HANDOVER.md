@@ -628,3 +628,14 @@ the service runs per 4G channel) and `dashboard/decode_service.py`:
   `AT^SYSCFGEX?` band mask 2000000400180 = EGSM 900 + DCS 1800 + WCDMA 2100 + WCDMA 900.
 - Tests: `tests/modem_plan.py` 35 checks (Quectel 4G list set and put back, Calyx band jobs, the Modems page band
   save, RSRP preferred over channel level); `lte/rsrp.py` self-test (suite `rsrp`).
+
+## 9s. Seven pages and a new top bar (18 Dec)
+- Menu: **Targets** (opens first; Overview merged in), Cells, DF, Decode, Wi-Fi, **Rig** (tabs Rig check / Modems /
+  System), Array (hidden), **Settings** (tabs Settings / Files / Manual scans). `dashboard/web/js/pages/combo.js`
+  builds the tabbed pages from the old ones; old addresses are moved (`MOVED` in `shell.js`).
+- Top bar: Targets heard, Modems, **Blade** (what holds the blade: idle / decoding / DF / Wi-Fi, stop button), **PC**
+  (CPU %, one bar per thread, temperature, W), **Pi** (CPU %, temperature - the Pi agent now reports CPU %, so
+  update the Pi). `live` gives `sys.per`, `blade` and `pi.cpu / pi.temp`.
+- One blade = one job: DF it / Decode it (pop-up, Targets, Cells, Decode) ask "stop decoding and DF this?" when the
+  blade is busy with the other (`bladeFor()` in `shell.js`); with 2+ blades it does not ask.
+- Still to settle: the default when a target is found (now: pop-up and beep; per-target auto-decode / auto-DF ticks).
