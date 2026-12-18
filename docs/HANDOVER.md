@@ -621,7 +621,10 @@ the service runs per 4G channel) and `dashboard/decode_service.py`:
 - **Quectel 4G bands:** `AT+QNWPREFCFG="lte_band",<a:b:c>` is now set like the 5G list (from the plan or the
   buttons), with the original saved in `~/field/quectel_lte_band_orig.txt` and put back at exit. **Untested on
   the RG255C** - if its 4G sweep ignores the list, the scan still works, it just covers every band.
-- **2G bands:** still whole (Calyx error 50). New `modems/band_probe.py` tries other ways of writing the band and
-  reports which work: run it on the Pi with the Calyx scan stopped.
+- **2G bands (probe run on the rig):** `modems/band_probe.py` found `AT^NETSCAN=0,2` = 2G 1800 only, and that the
+  plain 2G scan `AT^NETSCAN=0` returned **only 900 MHz cells** (13, 116, 119) while `0,2` found 1800 cells (649,
+  662) - so before this, 1800 MHz 2G cells were probably being missed. Every 2G scan is now the plain scan plus
+  `0,2`; a 2G target scans only its band (512-885 = 1800). Band 4 gave ERROR after 60 s (maybe 900; not used).
+  `AT^SYSCFGEX?` band mask 2000000400180 = EGSM 900 + DCS 1800 + WCDMA 2100 + WCDMA 900.
 - Tests: `tests/modem_plan.py` 35 checks (Quectel 4G list set and put back, Calyx band jobs, the Modems page band
   save, RSRP preferred over channel level); `lte/rsrp.py` self-test (suite `rsrp`).

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Find out whether the CALYX (ALA440) can scan one 2G band, and how to ask for it.
 
-AT^NETSCAN=0,<band> came back with error 50 for the band numbers tried so far, so the 2G scan always covers every
-band. This tries the other ways a band is usually written (plain numbers, MHz, bit masks) and reports which ones the
+First run (ALA440_A.57.8, 18 Dec): AT^NETSCAN=0,2 gives only 1800 MHz cells, and the plain AT^NETSCAN=0 gave only
+900 MHz cells - so the scans now do both. 1 and 3 (850 / 1900, not fitted) give error 50; 4 (900?) gave ERROR after
+60 s. This tries the other ways a band is usually written (plain numbers, MHz, bit masks) and reports which ones the
 modem accepts and which channels came back - a band only counts if every channel it found is in that band.
 
   sudo python3 modems/band_probe.py                 # the whole list (stop the Calyx scan first)
@@ -99,6 +100,7 @@ def main():
             print("%-16s %s" % (q, ans.replace("\n", " | ") or "(nothing)"))
         text, secs = run(fd, "AT^NETSCAN=0", args.timeout)
         res, arf = verdict(text, None)
+        res = res.replace("WORKS - only", "plain scan gave only")
         line = "%-22s %-44s %3.0f s  %s" % ("AT^NETSCAN=0", "(all bands) " + res, secs, arf[:12])
         out.append(line)
         print(line)

@@ -36,7 +36,7 @@ P.modems = {
         <div class="row"><span class="muted">Scans</span><div class="seg multi" data-roles>${slotTechs(s.slot).map(t => `<button data-tech="${t}" title="click to turn ${t.toUpperCase()} on / off">${t.toUpperCase()}</button>`).join("")}</div>
         ${s.slot === "quectel" ? `<label class="chk"><input type="checkbox" data-uk> UK bands only</label>` : `<span class="muted">USB</span><select data-bind></select>`}</div>
         ${Object.entries(s.band_choices || {}).map(([k, list]) => `<div class="row bandrow"><span class="muted" style="min-width:58px">${k === "nr" ? "5G" : "4G"} bands</span><div class="seg multi" data-bk="${k}"><button data-band="all" title="every band">all</button>${list.map(b => `<button data-band="${b}" title="light the bands to scan; none lit = all bands">${k === "nr" ? "n" : ""}${b}</button>`).join("")}</div></div>`).join("")}
-        ${s.slot !== "quectel" ? `<div class="hint" style="margin:0 0 6px">2G and 3G are scanned whole: this Calyx refused a 2G band (error 50). <code>modems/band_probe.py</code> on the Pi tries other ways.</div>` : ""}
+        ${s.slot !== "quectel" ? `<div class="hint" style="margin:0 0 6px">2G: 900 MHz by the plain 2G scan, 1800 MHz by its own scan (it only gives 900 otherwise). 3G: scanned whole.</div>` : ""}
         <div class="kv"><span>Status</span><span data-st></span><span>CPU</span><span data-cpu class="mono"></span><span>Command</span><span data-cmd class="mono muted" style="word-break:break-all"></span></div>
         <div class="last" data-last></div><div class="row"><button class="sm ghost" data-showlog>show output &#8600;</button></div>`;
       c._nroles = (s.roles || []).length;
@@ -97,7 +97,7 @@ P.modems = {
       (!pl.follow ? `<div class="faint">off - the modems do their usual scans (switch it on on the Targets page)</div>` :
        `<div class="kv"><span>Calyx</span><span>${pl.calyx ? esc(pl.calyx) : `<span class="faint">usual scan (no 2G / 3G / 4G target)</span>`}</span><span>Quectel</span><span>${pl.quectel ? esc(pl.quectel) : `<span class="faint">usual scan (no 4G / 5G target)</span>`}</span></div>` +
        (pl.err ? `<div class="st bad">${esc(pl.err)}</div>` : "") +
-       `<div class="hint">A running modem picks a new plan up at its next pass. Every ${pl.full_every || 6}th pass is its usual scan, so other cells are still found. The Calyx can limit 4G to one band (quicker); 2G and 3G are always scanned whole (this firmware refuses a 2G band). The Quectel limits both 5G and 4G to the targets' bands. Your own band picks below are used on the usual passes.</div>`);
+       `<div class="hint">A running modem picks a new plan up at its next pass. Every ${pl.full_every || 6}th pass is its usual scan, so other cells are still found. The Calyx can limit 4G to one band (quicker); 2G 900 and 1800 are scanned separately (the plain 2G scan only gives 900); 3G is scanned whole. The Quectel limits both 5G and 4G to the targets' bands. Your own band picks below are used on the usual passes.</div>`);
     for (const s of j.slots || []) this.card(s, j);
     for (const k in this.res) this.res[k].feed((j.results || {})[k]);
     this.dev.set((j.calyx || []).map(d => Object.assign({kind: "Calyx ALA440"}, d)).concat((j.quectel || []).map(d => Object.assign({kind: "Quectel"}, d))));

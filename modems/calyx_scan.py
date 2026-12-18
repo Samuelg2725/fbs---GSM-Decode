@@ -638,14 +638,33 @@ def run_sdr(todo, extra):
         pass
 
 
+# 2G band numbers AT^NETSCAN=0,<band> takes (modems/band_probe.py on the ALA440_A.57.8 firmware, 18 Dec): 2 = 1800
+# MHz. The plain 2G scan (AT^NETSCAN=0) came back with only 900 MHz cells, so 1800 gets a scan of its own.
+GSM_1800 = 2
+
+
+def job_name(rat, band):
+    if rat == "gsm" and band == GSM_1800:
+        return "2G 1800"
+    if rat == "gsm" and band is None:
+        return "2G (900)"
+    return ("%s band %s" % (rat.upper(), band)) if band else "all of %s" % rat.upper()
+
+
 def usual_jobs(rats, args):
-    """This modem's own scans each pass: every network of its role, 4G per band when --lte-bands is given."""
+    """This modem's own scans each pass: every network of its role, 4G per band when --lte-bands is given, and 2G
+    1800 on its own (the plain 2G scan only reports 900 MHz)."""
     if args.lte_bands and not args.band:
         out = []
         for rat in (["gsm", "umts", "lte"] if rats == ["all"] else rats):
             out += [(rat, b) for b in args.lte_bands] if rat == "lte" else [(rat, None)]
+            if rat == "gsm":
+                out.append(("gsm", GSM_1800))
         return out
-    return [(rat, band) for rat in rats for band in (args.band or [None])]
+    out = [(rat, band) for rat in rats for band in (args.band or [None])]
+    if any(r in ("gsm", "all") for r in rats) and not args.band:
+        out.append(("gsm", GSM_1800))
+    return out
 
 
 def main():
@@ -742,8 +761,7 @@ def main():
             pj = MP.calyx_jobs(MP.read(args.plan), n) if args.plan else None
             if pj:
                 jobs = pj
-                C.info("pass %d: following the targets - %s" % (n, ", ".join(
-                    ("%s band %s" % (r.upper(), b)) if b else "all of %s" % r.upper() for r, b in pj)))
+                C.info("pass %d: following the targets - %s" % (n, ", ".join(job_name(r, b) for r, b in pj)))
             for rat, band in jobs:
                 try:
                     lines = scan(fd, RAT[rat], band, args.timeout)

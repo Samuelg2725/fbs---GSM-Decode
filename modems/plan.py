@@ -55,16 +55,26 @@ def nr_band(arfcn):
     return int(name[1:]) if name else None
 
 
+GSM_1800 = 2    # AT^NETSCAN=0,2 = 2G 1800 MHz; the plain 2G scan (no band) only gives 900 (band_probe.py, 18 Dec)
+
+
+def gsm_jobs(arfcn):
+    """The Calyx 2G scans that cover this ARFCN: 1800 MHz (512-885) its own scan, 900 the plain one, unknown both."""
+    if arfcn is None:
+        return [None, GSM_1800]
+    return [GSM_1800] if 512 <= int(arfcn) <= 885 else [None]
+
+
 def build(targets, full_every=FULL_EVERY):
     """The plan for both modems from the target list (see the top of this file)."""
-    gsm = umts = False
+    gsm, umts = set(), False      # gsm: 2G scans needed, None = the plain scan (900), 2 = 1800
     lte = set()              # LTE bands; None in it = a 4G target without a known band (scan all of 4G)
     nr = set()               # 5G bands; None = all
     for t in targets or []:
         tech = (t.get("tech") or "").upper()
         ch = t.get("chan")
         if tech == "GSM":
-            gsm = True
+            gsm |= set(gsm_jobs(ch))
         elif tech == "UMTS":
             umts = True
         elif tech == "LTE":
@@ -74,9 +84,9 @@ def build(targets, full_every=FULL_EVERY):
     plan = {"t": time.time(), "full_every": int(full_every), "n_targets": len(targets or []),
             "calyx": None, "quectel": None}
     jobs, what = [], []
-    if gsm:
-        jobs.append(["gsm", None])
-        what.append("2G (all of 2G - this modem cannot limit 2G to a band)")
+    for b in sorted(gsm, key=lambda x: -1 if x is None else x):
+        jobs.append(["gsm", b])
+        what.append("2G 1800" if b == GSM_1800 else "2G 900")
     if umts:
         jobs.append(["umts", None])
         what.append("3G (all of 3G)")
@@ -151,7 +161,7 @@ def covers(t):
     tech = (t.get("tech") or "").upper()
     ch = t.get("chan")
     if tech == "GSM":
-        return "Calyx: all of 2G"
+        return "Calyx: " + " + ".join("2G 1800" if b == GSM_1800 else "2G 900" for b in gsm_jobs(ch))
     if tech == "UMTS":
         return "Calyx: all of 3G"
     if tech == "LTE":

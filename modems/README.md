@@ -71,7 +71,7 @@ target changes what they scan without a restart:
 |---|---|---|
 | 4G with a channel | only that channel's band (`AT^NETSCAN=2,<band>`) - quicker | 4G sweep, 4G band list set to the targets' bands |
 | 4G, no channel | all of 4G | 4G sweep |
-| 2G | all of 2G - this firmware refuses a band for 2G (error 50) | its usual sweep |
+| 2G | 900 MHz channel: the plain 2G scan; 1800 MHz channel: `AT^NETSCAN=0,2`; no channel: both | its usual sweep |
 | 3G | all of 3G | its usual sweep |
 | 5G with a channel | its usual scan | 5G, band list set to the targets' bands |
 | several | each of the above in turn, every pass | 4G + 5G together when both are needed |
@@ -88,9 +88,11 @@ They are used on the modem's own passes (the usual scan, every 6th pass when fol
 `calyx_scan.py --lte-bands 20 3` scans 2G and 3G whole and 4G band by band; `quectel_scan.py --lte-bands 3:20
 --bands 78` sets the Quectel's 4G and 5G lists. Changing them restarts a running modem.
 
-2G cannot be limited to a band yet: the Calyx answered `AT^NETSCAN=0,<band>` with error 50 for the numbers tried.
-`sudo python3 modems/band_probe.py` (stop the Calyx scan first) tries other forms (band numbers, MHz, bit masks)
-and says which, if any, gives only one band's cells; the answers are kept in `~/field/band_probe.txt`.
+2G bands: `modems/band_probe.py` (18 Dec, firmware ALA440_A.57.8) found `AT^NETSCAN=0,2` gives only 1800 MHz
+cells, while the plain `AT^NETSCAN=0` gave only 900 MHz cells. So every 2G scan is now two scans: the plain one
+(900) and `0,2` (1800, about 6 s). 1, 3, 8, MHz numbers and bit masks are refused; 4 gave ERROR after 60 s.
+`sudo python3 modems/band_probe.py` (stop the Calyx scan first) runs the tries again; answers go to
+`~/field/band_probe.txt`.
 
 #### Full modem scan of 2G and 4G with timings: `modems/timing.py`
 

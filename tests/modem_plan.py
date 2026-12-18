@@ -4,7 +4,7 @@
 
 Checks:
   * modems/plan.py turns targets into the right scans (a 4G target puts both modems on 4G, the Calyx on the
-    target's band; 2G / 3G are scanned whole; 5G bands go to the Quectel; every 6th pass is the usual scan),
+    target's band; 2G 900 / 1800 scanned separately, 3G whole; 5G bands go to the Quectel; every 6th pass is the usual scan),
   * the real calyx_scan.py and quectel_scan.py, run against pretend modems, send those scans,
   * the dashboard writes the plan, keeps Calyx 2 off, raises a "target heard" event once, and shows the SDR's
     level on the modem's scale. Exit code 0 = all passed."""
@@ -43,9 +43,13 @@ def plan_rules():
     p = MP.build([{"tech": "LTE"}])
     check("4G target without a channel: all of 4G", p["calyx"]["jobs"] == [["lte", None]])
     p = MP.build([{"tech": "GSM", "chan": 60}, {"tech": "NR", "chan": 636666}])
-    check("2G target: all of 2G (no band)", p["calyx"]["jobs"] == [["gsm", None]], p["calyx"])
+    check("2G 900 target: the plain 2G scan", p["calyx"]["jobs"] == [["gsm", None]], p["calyx"])
     check("5G n78 target: Quectel 5G band 78", p["quectel"] == dict(p["quectel"], rat="nr", nr_bands="78"),
           p["quectel"])
+    p = MP.build([{"tech": "GSM", "chan": 649}])
+    check("2G 1800 target: its own scan (AT^NETSCAN=0,2)", p["calyx"]["jobs"] == [["gsm", 2]], p["calyx"])
+    p = MP.build([{"tech": "GSM"}])
+    check("2G target, no channel: 900 and 1800", p["calyx"]["jobs"] == [["gsm", None], ["gsm", 2]], p["calyx"])
     p = MP.build([{"tech": "NR", "chan": 636666}, {"tech": "LTE", "chan": 6300}])
     check("4G + 5G targets: Quectel both", p["quectel"]["rat"] == "both")
     p = MP.build([{"tech": "UMTS", "chan": 10612}])
@@ -101,9 +105,9 @@ def calyx():
     p = MP.build([{"tech": "LTE", "chan": 6300}, {"tech": "GSM", "chan": 60}])
     s = run_calyx(p, 6)
     check("passes 1-5 scan 2G whole and 4G band 20", s[:10] == [(0, None), (2, 20)] * 5, s[:10])
-    check("pass 6 is its usual scan (all networks)", s[10:11] == [(3, None)], s[10:])
+    check("pass 6 is its usual scan (all networks, then 2G 1800)", s[10:12] == [(3, None), (0, 2)], s[10:])
     s = run_calyx({"off": True}, 2)
-    check("plan switched off: usual scan", s[:2] == [(3, None), (3, None)], s)
+    check("plan switched off: usual scan", s[:4] == [(3, None), (0, 2)] * 2, s)
 
 
 def quectel():
@@ -168,9 +172,12 @@ def band_picker():
     import modems.calyx_scan as CS
     a = argparse.Namespace(lte_bands=[20, 3], band=None)
     check("Calyx 'all' with 4G bands 20+3: 2G, 3G whole, 4G per band",
-          CS.usual_jobs(["all"], a) == [("gsm", None), ("umts", None), ("lte", 20), ("lte", 3)], CS.usual_jobs(["all"], a))
+          CS.usual_jobs(["all"], a) == [("gsm", None), ("gsm", 2), ("umts", None), ("lte", 20), ("lte", 3)],
+          CS.usual_jobs(["all"], a))
     a = argparse.Namespace(lte_bands=None, band=None)
-    check("no bands picked: whole scan as before", CS.usual_jobs(["all"], a) == [("all", None)], CS.usual_jobs(["all"], a))
+    check("no bands picked: whole scan + 2G 1800", CS.usual_jobs(["all"], a) == [("all", None), ("gsm", 2)],
+          CS.usual_jobs(["all"], a))
+    check("4G only: no 2G scan added", CS.usual_jobs(["lte"], a) == [("lte", None)], CS.usual_jobs(["lte"], a))
 
 
 def dashboard():
