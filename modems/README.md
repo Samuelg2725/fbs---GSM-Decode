@@ -83,7 +83,7 @@ for its 4G list (`AT+QNWPREFCFG="lte_band"`, saved in `~/field/quectel_lte_band_
 
 #### Picking bands by hand (Modems page)
 
-Each modem card has **4G bands** (Calyx and Quectel) and **5G bands** (Quectel) buttons; none lit = every band.
+Each modem card has **2G bands** (Calyx: 900 / 1800, `--gsm-bands`), **4G bands** (Calyx and Quectel) and **5G bands** (Quectel) buttons; none lit = every band.
 They are used on the modem's own passes (the usual scan, every 6th pass when following targets):
 `calyx_scan.py --lte-bands 20 3` scans 2G and 3G whole and 4G band by band; `quectel_scan.py --lte-bands 3:20
 --bands 78` sets the Quectel's 4G and 5G lists. Changing them restarts a running modem.

@@ -20,6 +20,7 @@ CALYX_ROLES = {"2g": ("2G", ["--rat", "gsm"]), "3g": ("3G", ["--rat", "umts"]),
 # bands you can pick on each modem (Modems page). Nothing picked = every band. 2G on the Calyx: no band can be
 # picked until modems/band_probe.py finds a way this firmware accepts (AT^NETSCAN=0,<band> gives error 50)
 LTE_BAND_CHOICES = [1, 3, 7, 8, 20, 28, 32, 38, 40]
+GSM_BAND_CHOICES = [900, 1800]        # Calyx 2G: 900 = the plain 2G scan, 1800 = AT^NETSCAN=0,2 (modems/band_probe.py)
 NR_BAND_CHOICES = [1, 3, 7, 8, 20, 28, 38, 40, 78]
 
 
@@ -77,9 +78,11 @@ def slot_cmd(slot):
         other = "Calyx 2" if slot == "calyx1" else "Calyx 1"
         return None, "no free Calyx on the USB - the one plugged in is used by %s" % other
     auto = [] if s.get("usb") else ["--usb-auto"]          # not bound by you: the scan may move to another Calyx
+    gsm = [b for b in picked_bands(slot, "gsm") if b in GSM_BAND_CHOICES]
     lte = picked_bands(slot, "lte")
     return ([sys.executable, "modems/calyx_scan.py", "--loop"] + CALYX_ROLES[role][1] + (["--usb", usb] + auto if usb else [])
-            + (["--lte-bands"] + [str(b) for b in lte] if lte else []) + plan), None
+            + (["--lte-bands"] + [str(b) for b in lte] if lte else [])
+            + (["--gsm-bands"] + [str(b) for b in gsm] if gsm else []) + plan), None
 
 
 
@@ -124,9 +127,9 @@ def modems_state(sup):
                 break
         out.append({"slot": slot, "label": {"calyx1": "Calyx 1", "calyx2": "Calyx 2", "quectel": "Quectel RG255C"}[slot],
                     "role": cfg.get("role") or "", "roles": [[k, v[0]] for k, v in roles.items()],
-                    "bands": {k: picked_bands(slot, k) for k in ("lte", "nr")},
+                    "bands": {k: picked_bands(slot, k) for k in (("lte", "nr") if slot == "quectel" else ("gsm", "lte"))},
                     "band_choices": {"lte": LTE_BAND_CHOICES, "nr": NR_BAND_CHOICES} if slot == "quectel"
-                    else {"lte": LTE_BAND_CHOICES},
+                    else {"gsm": GSM_BAND_CHOICES, "lte": LTE_BAND_CHOICES},
                     "usb": dev, "bound": cfg.get("usb") or "", "uk": cfg.get("uk", True),
                     "present": bool(dev) if slot != "quectel" else bool(quectel_devices()),
                     "running": bool(j.get("running")), "uptime": j.get("uptime"), "cpu": j.get("cpu"),

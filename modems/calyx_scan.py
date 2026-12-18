@@ -652,18 +652,21 @@ def job_name(rat, band):
 
 
 def usual_jobs(rats, args):
-    """This modem's own scans each pass: every network of its role, 4G per band when --lte-bands is given, and 2G
-    1800 on its own (the plain 2G scan only reports 900 MHz)."""
-    if args.lte_bands and not args.band:
-        out = []
-        for rat in (["gsm", "umts", "lte"] if rats == ["all"] else rats):
-            out += [(rat, b) for b in args.lte_bands] if rat == "lte" else [(rat, None)]
-            if rat == "gsm":
-                out.append(("gsm", GSM_1800))
-        return out
-    out = [(rat, band) for rat in rats for band in (args.band or [None])]
-    if any(r in ("gsm", "all") for r in rats) and not args.band:
-        out.append(("gsm", GSM_1800))
+    """This modem's own scans each pass: every network of its role; 4G band by band when --lte-bands is given; 2G
+    900 (the plain 2G scan) and 1800 (its own scan - the plain one only reports 900), or just the --gsm-bands."""
+    if args.band:
+        return [(rat, band) for rat in rats for band in args.band]
+    gsm, lte = getattr(args, "gsm_bands", None), args.lte_bands
+    if rats == ["all"] and not lte and not gsm:
+        return [("all", None), ("gsm", GSM_1800)]
+    out = []
+    for rat in (["gsm", "umts", "lte"] if rats == ["all"] else rats):
+        if rat == "gsm":
+            out += [("gsm", GSM_1800 if b == 1800 else None) for b in (gsm or [900, 1800])]
+        elif rat == "lte":
+            out += [("lte", b) for b in lte] if lte else [("lte", None)]
+        else:
+            out.append((rat, None))
     return out
 
 
@@ -683,6 +686,8 @@ def main():
     ap.add_argument("--earfcn", type=int, nargs="+",
                     help="only these LTE carriers (the modem scans their band; other carriers are left out)")
     ap.add_argument("--band", type=int, nargs="+", help="only these bands (LTE e.g. 20 3 1 8 7; GSM 1=900 2=1800)")
+    ap.add_argument("--gsm-bands", dest="gsm_bands", type=int, nargs="+", choices=[900, 1800], metavar="MHZ",
+                    help="2G: only these bands (900 and / or 1800); default both, each its own scan")
     ap.add_argument("--lte-bands", dest="lte_bands", type=int, nargs="+", metavar="BAND",
                     help="limit only the 4G scans to these bands (2G / 3G still scanned whole), e.g. 3 20")
     ap.add_argument("--timeout", type=float, default=180,

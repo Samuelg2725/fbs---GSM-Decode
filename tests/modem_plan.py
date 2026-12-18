@@ -178,6 +178,9 @@ def band_picker():
     check("no bands picked: whole scan + 2G 1800", CS.usual_jobs(["all"], a) == [("all", None), ("gsm", 2)],
           CS.usual_jobs(["all"], a))
     check("4G only: no 2G scan added", CS.usual_jobs(["lte"], a) == [("lte", None)], CS.usual_jobs(["lte"], a))
+    a = argparse.Namespace(lte_bands=None, band=None, gsm_bands=[1800])
+    check("2G 1800 picked: 1800 scan, 3G, 4G - no 900", CS.usual_jobs(["all"], a) == [("gsm", 2), ("umts", None), ("lte", None)],
+          CS.usual_jobs(["all"], a))
 
 
 def dashboard():
@@ -209,11 +212,12 @@ def dashboard():
     cmd, err = slot_cmd("quectel")
     check("Modems page bands saved: Quectel told 4G 3:20, 5G n78",
           cmd and cmd[cmd.index("--lte-bands") + 1] == "3:20" and "78" in cmd[cmd.index("--bands") + 1], cmd)
-    post(sup, "modem", {"slot": "calyx1", "bands": {"lte": [20]}})
+    post(sup, "modem", {"slot": "calyx1", "bands": {"lte": [20], "gsm": [1800]}})
     cmd, err = slot_cmd("calyx1")
-    check("Calyx 4G band 20 picked", cmd and cmd[cmd.index("--lte-bands") + 1] == "20", cmd)
+    check("Calyx 4G band 20 and 2G 1800 picked", cmd and cmd[cmd.index("--lte-bands") + 1] == "20"
+          and cmd[cmd.index("--gsm-bands") + 1] == "1800", cmd)
     post(sup, "modem", {"slot": "quectel", "bands": {"lte": [], "nr": []}})
-    post(sup, "modem", {"slot": "calyx1", "bands": {"lte": []}})
+    post(sup, "modem", {"slot": "calyx1", "bands": {"lte": [], "gsm": []}})
     cmd, err = slot_cmd("quectel")
     check("bands cleared: back to every band (UK 5G list)", "--lte-bands" not in cmd and "--uk" in cmd, cmd)
     targets_action(sup, {"action": "add", "target": {"tech": "LTE", "chan": 6300, "cid": 268, "label": "mast A"}})

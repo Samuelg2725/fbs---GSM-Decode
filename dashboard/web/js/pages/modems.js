@@ -35,8 +35,8 @@ P.modems = {
       c.innerHTML = `<div class="head"><span class="dot" data-run></span><b>${esc(s.label)}</b><span class="muted" data-usb></span><span class="spacer"></span><button class="toggle" data-onoff title="On / off"></button></div>
         <div class="row"><span class="muted">Scans</span><div class="seg multi" data-roles>${slotTechs(s.slot).map(t => `<button data-tech="${t}" title="click to turn ${t.toUpperCase()} on / off">${t.toUpperCase()}</button>`).join("")}</div>
         ${s.slot === "quectel" ? `<label class="chk"><input type="checkbox" data-uk> UK bands only</label>` : `<span class="muted">USB</span><select data-bind></select>`}</div>
-        ${Object.entries(s.band_choices || {}).map(([k, list]) => `<div class="row bandrow"><span class="muted" style="min-width:58px">${k === "nr" ? "5G" : "4G"} bands</span><div class="seg multi" data-bk="${k}"><button data-band="all" title="every band">all</button>${list.map(b => `<button data-band="${b}" title="light the bands to scan; none lit = all bands">${k === "nr" ? "n" : ""}${b}</button>`).join("")}</div></div>`).join("")}
-        ${s.slot !== "quectel" ? `<div class="hint" style="margin:0 0 6px">2G: 900 MHz by the plain 2G scan, 1800 MHz by its own scan (it only gives 900 otherwise). 3G: scanned whole.</div>` : ""}
+        ${Object.entries(s.band_choices || {}).map(([k, list]) => `<div class="row bandrow"><span class="muted" style="min-width:58px">${k === "nr" ? "5G" : k === "gsm" ? "2G" : "4G"} bands</span><div class="seg multi" data-bk="${k}"><button data-band="all" title="every band">all</button>${list.map(b => `<button data-band="${b}" title="light the bands to scan; none lit = all bands">${k === "nr" ? "n" : ""}${b}</button>`).join("")}</div></div>`).join("")}
+        ${s.slot !== "quectel" ? `<div class="hint" style="margin:0 0 6px">2G 900 and 1800 are separate scans (none lit = both). 3G is scanned whole.</div>` : ""}
         <div class="kv"><span>Status</span><span data-st></span><span>CPU</span><span data-cpu class="mono"></span><span>Command</span><span data-cmd class="mono muted" style="word-break:break-all"></span></div>
         <div class="last" data-last></div><div class="row"><button class="sm ghost" data-showlog>show output &#8600;</button></div>`;
       c._nroles = (s.roles || []).length;
@@ -50,8 +50,8 @@ P.modems = {
         if (!on.size) return toast("leave at least one network on - use the switch to turn the modem off", true);
         const role = techsRole(s.slot, on);
         if (!c._roleKeys.includes(role)) return toast("that mix is not available on this modem", true);
-        c._role = role; paintTechs(c);
-        return v2("modem", {slot: s.slot, role});
+        c._role = role; paintTechs(c); c._hold = Date.now() + 15000;
+        clearTimeout(c._rt); c._rt = setTimeout(() => v2("modem", {slot: s.slot, role: c._role}), 800);
       });
       $$("[data-bk]", c).forEach(seg => seg.onclick = e => {
         const btn = e.target.closest("[data-band]");
@@ -61,8 +61,8 @@ P.modems = {
         if (btn.dataset.band === "all") on = new Set();
         else { const n = +btn.dataset.band; if (on.has(n)) on.delete(n); else on.add(n); }
         c._bands = Object.assign({}, c._bands, {[k]: Array.from(on).sort((a, b) => a - b)});
-        paintBands(c);
-        v2("modem", {slot: s.slot, bands: {[k]: c._bands[k]}});
+        paintBands(c); c._hold = Date.now() + 15000;
+        clearTimeout(c._bt); c._bt = setTimeout(() => v2("modem", {slot: s.slot, bands: c._bands}), 900);
       });
       if ($("[data-uk]", c)) $("[data-uk]", c).onchange = e => v2("modem", {slot: s.slot, uk: e.target.checked});
       if ($("[data-bind]", c)) $("[data-bind]", c).onchange = e => v2("modem", {slot: s.slot, usb: e.target.value});
@@ -72,8 +72,13 @@ P.modems = {
     $("[data-run]", c).className = "dot " + (s.running ? "on" : s.error ? "warn" : "");
     $("[data-onoff]", c).classList.toggle("on", s.running);
     $("[data-usb]", c).textContent = (s.usb ? "USB " + s.usb : "") + (s.where ? " · on " + s.where : "");
-    c._role = s.role; paintTechs(c);
-    c._bands = s.bands || {}; paintBands(c);
+    // a click shows at once; the rig's answer is taken once it agrees (or 15 s later, if the save failed)
+    const same = c._role === s.role && JSON.stringify(c._bands || {}) === JSON.stringify(s.bands || {});
+    if (same || !c._hold || Date.now() > c._hold) {
+      c._hold = 0;
+      c._role = s.role; paintTechs(c);
+      c._bands = s.bands || {}; paintBands(c);
+    }
     if ($("[data-uk]", c)) $("[data-uk]", c).checked = !!s.uk;
     const sel = $("[data-bind]", c);
     if (sel && document.activeElement !== sel) {

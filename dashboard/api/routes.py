@@ -203,7 +203,7 @@ def post(sup, path, b):
                     patch[k] = b[k]
             if isinstance(b.get("bands"), dict):         # {"lte": [3, 20], "nr": [78]} - [] = every band
                 patch["bands"] = {k: sorted({int(x) for x in v or []}) for k, v in b["bands"].items()
-                                  if k in ("lte", "nr")}
+                                  if k in ("lte", "nr", "gsm")}
             save_settings({"modems": {slot: patch}})
         name = "m_" + slot
         act = b.get("action")
