@@ -684,3 +684,15 @@ else the band's per gain step, else the band's median. `modem_scale(..., cid=)` 
 says "pairs for this cell (its own offset)". `tools/power_match.py` lists the offsets per cell, gives the gain
 verdict from each cell on its own (mixing cells no longer looks like "gain matters"), and shows the match with
 band-only offsets next to the match with per-cell offsets. Tests: `tests/modem_plan.py` cell_offsets (55 checks).
+
+**Heard NOW, pop-up batches (18 Dec).** Targets counted as "heard" for any matching cell still in the Cells data,
+however old, so after Clear all, or with the modems stopped, targets still showed red "heard" and new targets
+popped up for cells heard minutes earlier. Now `HEARD_NOW_S` (180 s, `api/base.py`) applies everywhere:
+- a target is heard only if a matching cell was heard in the last 3 minutes; older shows "earlier" plus Last heard;
+- pop-ups fire only for hearings in the last 3 minutes;
+- the Targets pill and the "Cells matching any target now" table use the same 3 minutes;
+- the Cells badge and the Modems pill count cells heard in the last 3 minutes, not every row ever seen.
+
+Pop-ups show at most 3 cards; more fold into one "N more targets found" card (Open Targets / Dismiss these),
+with one beep per batch. SDR dBm from the channel level (the fallback) is shown only while the decode service has
+visited that cell in the last 2 minutes, so it is blank when the blade is idle.
