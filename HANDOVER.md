@@ -667,3 +667,9 @@ the service runs per 4G channel) and `dashboard/decode_service.py`:
 - Starting gain from modem power: `G.suggest()` (decode service and DF) - the cell's last good gain, else the
   carrier's, else from the modem's dBm via the channel-level model. Gain is levelled again before every decode,
   so moving is fine.
+
+**Fix (18 Dec): Decode settings Save hung the dashboard.** `decode_action` held `_LOCK` and then called
+`save_settings`, which takes the same lock, so with a plain `threading.Lock` the request never returned. Nothing was
+saved (the power test box came back unticked), and every later decode, target or settings save hung until the
+dashboard was restarted. `_LOCK` is now an `RLock`. The "restart the service" note now shows only when the gain or
+the antennas actually change. Test: `tests/modem_plan.py` decode_save (52 checks).
