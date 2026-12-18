@@ -99,7 +99,7 @@ function hitPopup(h) {
   el.innerHTML = `<div class="hp-head">&#9873; Target ${h.again ? "heard again" : "found"}<span class="spacer"></span><span class="faint" style="text-transform:none;font-weight:400">${hms(h.t)}</span><button class="sm ghost" data-x title="dismiss">&#10005;</button></div>
     <div class="hp-name">${esc(h.label || "target " + h.target_id)}</div>
     <div class="hp-cell">${techTag(h.tech)} <b>${esc(h.chan)}</b> / ${esc(h.cid)}${h.operator ? " &middot; " + esc(h.operator) : ""}${isNum(h.rsrp) ? ` &middot; <b>${h.rsrp} dBm</b>` : ""}${h.cell_id ? ` &middot; Cell ID ${esc(h.cell_id)}` : ""}
-      <div class="faint">heard by ${esc(h.by || "-")}${h.auto_df ? " &middot; auto-DF on" : ""}${h.auto_decode ? " &middot; auto-decode on" : ""}</div></div>
+      <div class="faint">heard by ${esc(h.by || "-")}</div>${hitNote(h)}</div>
     <div class="row"><button class="primary" data-a="df" title="point the DF at this cell">&#10148; DF it</button><button class="primary" data-a="dec" title="put this cell on the decode service's list">&#9851; Decode it</button><button class="sm ghost" data-a="go">Open target</button><button class="sm ghost" data-a="all">Dismiss all</button></div>`;
   el.onclick = e => {
     const b = e.target.closest("button");
@@ -112,6 +112,13 @@ function hitPopup(h) {
   };
   box.prepend(el);
   beep();
+}
+function hitNote(h) {
+  const d = LIVE.d || {}, df = d.df || {};
+  if (h.auto_decode) return `<div class="hp-auto">&#9851; auto decode: put on the decode list (more targets are added as they are found)</div>`;
+  if (h.auto_df && df.running && df.key && df.key !== h.key) return `<div class="hp-auto warn">&#10148; auto DF: the blade is already DF'ing <b>${esc(df.key)}</b> (it does one at a time) - press <b>DF it</b> to switch to this one</div>`;
+  if (h.auto_df) return `<div class="hp-auto">&#10148; auto DF: DF'ing this one${(d.blade || []).includes("decode") ? " once decoding is stopped" : ""}</div>`;
+  return `<div class="hp-auto faint">DF it or Decode it?</div>`;
 }
 function beep() {
   try {
@@ -157,6 +164,8 @@ function renderPills(d) {
   else if (users.includes("decode")) { blade = `<b>decoding</b> ${dc.rows || 0} cell${dc.rows === 1 ? "" : "s"}${dc.round_s ? ` <span class="faint">${fx(dc.round_s, 1)}s/round</span>` : ""}`; go = "decode"; cls = dc.stale ? "warn" : "ok"; }
   else if (users.length) { blade = `<b>${esc(users.map(bladeName).join(" + "))}</b>`; go = users.some(n => n.startsWith("wifi")) ? "wifi" : "rig/system"; cls = "ok"; }
   pills.push(`<span class="pill link ${cls}" data-go="${go}" title="what the blade is doing - it does one thing at a time"><span class="dot ${users.length ? "on" : ""}"></span>Blade ${blade}${dc.alerts ? ` <span class="badge bad">${dc.alerts}</span>` : ""}${users.length ? ` <button class="sm ghost" data-bstop title="stop it">&#9632;</button>` : ""}</span>`);
+  const mode = d.on_found || "ask";
+  pills.push(`<span class="seg onfound" title="when a target is found: ask (pop-up), decode every match, or DF the first one (one at a time)"><span class="faint" style="padding:0 6px">target found:</span>${[["ask", "Ask"], ["decode", "Auto decode"], ["df", "Auto DF"]].map(([k, l]) => `<button class="sm ${mode === k ? "on" : ""}" data-mode="${k}">${l}</button>`).join("")}</span>`);
   const hot = t => t >= 85 ? "bad" : t >= 75 ? "warn" : "";
   pills.push(`<span class="pill link" data-go="rig/system" title="mini PC: overall CPU, every thread, temperature, power">PC <b>${fx(s.cpu, 0)}%</b> ${coreBars(s.per)}${isNum(s.temp) ? ` <span class="${hot(s.temp)}"><b>${fx(s.temp, 0)}&deg;C</b></span>` : ""}${isNum(s.power) ? ` <span class="faint">${fx(s.power, 1)} W</span>` : ""}</span>`);
   const pi = d.pi;
@@ -164,6 +173,11 @@ function renderPills(d) {
   if (d.rec && d.rec.on) pills.push(`<span class="pill bad link" data-go="settings/files"><span class="dot bad"></span>REC ${esc(d.rec.label)} <b>${d.rec.rows}</b></span>`);
   $("#pills").innerHTML = pills.join("");
   $$("#pills [data-go]").forEach(p => p.onclick = e => { if (e.target.closest("[data-bstop]")) return; location.hash = p.dataset.go; });
+  $$("#pills [data-mode]").forEach(b => b.onclick = () => {
+    const m = b.dataset.mode;
+    if (m === "df" && users.includes("decode") && !confirm("Auto DF needs the blade, which is decoding now. The next target found will be DF'd once decoding is stopped. Switch to Auto DF?")) return;
+    v2("settings", {auto: {on_found: m, enabled: true}});
+  });
   const bs = $("#pills [data-bstop]");
   if (bs) bs.onclick = () => { if (confirm("Stop " + users.map(bladeName).join(" + ") + "?")) users.forEach(n => post("/api/control", {action: "stop", job: n}, true)); };
   const nb = (k, v, cls) => { const e = $("#nb-" + k); if (!e) return; e.style.display = v ? "" : "none"; e.textContent = v || ""; e.className = "badge " + (cls || ""); };

@@ -274,12 +274,45 @@ def dashboard():
     check("plan kept in memory", PLAN["plan"] is not None)
 
 
+def on_found():
+    print("target found: ask / auto decode / auto DF")
+    import dashboard.api.auto as AU
+    import dashboard.api.base as B
+    rows = [{"key": "LTE:6300:1", "tech": "LTE", "chan": 6300, "id": 1, "rsrp": -80, "target_ids": ["a"]},
+            {"key": "LTE:1300:2", "tech": "LTE", "chan": 1300, "id": 2, "rsrp": -90, "target_ids": ["b"]}]
+    AU.cells_rows = lambda sup, light=False: rows
+    AU.read_targets = lambda: [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]
+    AU.read_watch = lambda: {"entries": []}
+    done = []
+    AU.decode_action = lambda sup, b: done.append(("decode", b["chan"])) or "added"
+    AU.df_cell = lambda sup, r: done.append(("df", r["chan"])) or "DF on"
+    AU._spec_expect = lambda t: None
+
+    class Sup(object):
+        busy = set()
+
+        def running(self, n):
+            return n in self.busy
+    sup = Sup()
+    for mode, busy, want in (("ask", set(), []), ("decode", set(), [("decode", 6300), ("decode", 1300)]),
+                             ("df", set(), [("df", 6300)]), ("df", {"df"}, []), ("df", {"decode"}, []),
+                             ("decode", {"df"}, [])):
+        B.save_settings({"auto": {"on_found": mode, "enabled": True}})
+        del done[:]
+        sup.busy = busy
+        AU.auto_tick(sup)
+        check("%s (blade busy with %s): %s" % (mode, ", ".join(busy) or "nothing", want or "nothing done"), done == want,
+              done)
+    B.save_settings({"auto": {"on_found": "ask"}})
+
+
 def main():
     plan_rules()
     calyx()
     quectel()
     band_picker()
     dashboard()
+    on_found()
     ok = all(RESULTS)
     print("%d/%d passed" % (sum(RESULTS), len(RESULTS)))
     return 0 if ok else 1

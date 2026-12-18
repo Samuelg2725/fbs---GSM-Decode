@@ -163,7 +163,7 @@ P.targets = {
   },
   settings(j) {
     $("#tg-auto").classList.toggle("on", !!j.auto_enabled);
-    $("#tg-autol").textContent = j.auto_enabled ? "automatic decode / DF on (per target ticks)" : "automatic decode / DF off";
+    $("#tg-autol").textContent = j.auto_enabled ? "automatic actions on - 'target found' in the top bar sets it for every target; a target's own auto ticks always count" : "automatic decode / DF off (pop-up only)";
     $("#tg-auto").onclick = () => v2("settings", {auto: {enabled: !j.auto_enabled}});
     const pl = j.plan || {};
     $("#tg-follow").classList.toggle("on", !!pl.follow);

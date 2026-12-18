@@ -283,3 +283,7 @@ tr.sel td { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .cores i.warm { background: #e0a030; }
 .cores i.hot { background: #e0483c; }
 .pill [data-bstop] { padding: 0 5px; margin-left: 2px; line-height: 1.2; }
+.onfound { align-self: center; }
+.onfound button { padding: 2px 8px; font-size: 12px; }
+.hp-auto { margin-top: 6px; font-size: 12px; }
+.hp-auto.warn { color: var(--warn); }

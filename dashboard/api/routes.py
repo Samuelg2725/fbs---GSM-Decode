@@ -5,7 +5,7 @@ import time
 import core.common as C
 import core.gain_learn as G
 from dashboard.api.array import array_action, array_state
-from dashboard.api.base import AUTO, DEFAULTS, HITS, _CELL_CACHE, field, save_settings, settings
+from dashboard.api.base import AUTO, DEFAULTS, HITS, _CELL_CACHE, field, on_found, save_settings, settings
 from dashboard.api.cells import cells_rows, df_cell_key
 from dashboard.api.decode import decode_action, decode_state
 from dashboard.api.files import delete_file, files_state, log_lines
@@ -53,7 +53,7 @@ def live(sup):
             "sys": {"cpu": (snap.get("total") or {}).get("total"), "temp": snap.get("cpu_temp"),
                     "power": snap.get("power_w"), "mem": snap.get("mem"), "ncpu": snap.get("ncpu"),
                     "load": snap.get("load"), "per": [c.get("total") for c in snap.get("per_cpu") or []]},
-            "blade": RC.blade_users(sup),
+            "blade": RC.blade_users(sup), "on_found": on_found(),
             "df": {"mode": sup.df_mode, "key": tgt_df, "running": sup.running("df"), "bearing": bearing,
                    "true": true_of((bearing or {}).get("bearing"), gbrief),
                    "target": (df or {}).get("target"), "gain": getattr(sup, "df_gain_note", "")},

@@ -5,7 +5,7 @@ import time
 import modems.plan as MP
 
 from dashboard.api.array import array_tick
-from dashboard.api.base import AUTO, _auto_note, fpath, save_settings, settings
+from dashboard.api.base import AUTO, _auto_note, fpath, save_settings, settings, target_auto
 from dashboard.api.cells import cells_rows
 from dashboard.api.decode import decode_action
 from dashboard.api.lists import _wkey, read_targets, read_watch
@@ -14,11 +14,12 @@ from dashboard.api.targets import _spec_expect, df_cell
 
 
 def auto_tick(sup):
-    """Targets with auto-decode go on the decode watch list; the first matched auto-DF target gets DF when DF is
-    idle (never takes DF away from a cell you chose)."""
+    """Targets with auto-decode (its tick, or "when a target is found: auto decode") go on the decode watch list;
+    with auto-DF the first matched target gets DF when DF is idle - it never takes DF away from a cell already being
+    DF'd (the pop-up offers the switch) and never takes the blade from the decode service you started."""
     if not settings()["auto"].get("enabled", True):
         return
-    ts = [t for t in read_targets() if t.get("auto_decode") or t.get("auto_df")]
+    ts = [t for t in read_targets() if any(target_auto(t))]
     if not ts:
         return
     rows = cells_rows(sup, light=True)
@@ -27,7 +28,8 @@ def auto_tick(sup):
         hits = [r for r in rows if t["id"] in r.get("target_ids", [])]
         if not hits:
             continue
-        if t.get("auto_decode"):
+        adec, adf = target_auto(t)
+        if adec and not sup.running("df"):
             for r in hits:
                 if r["key"] not in watch:
                     m = decode_action(sup, {"action": "add", "tech": r["tech"], "chan": r["chan"], "id": r["id"],
@@ -35,7 +37,7 @@ def auto_tick(sup):
                                             "expect": _spec_expect(t), "source": "target %s" % t["id"]})
                     _auto_note("auto-decode %s (%s): %s" % (r["key"], t.get("label") or t["id"], m))
                     watch.add(r["key"])
-        if t.get("auto_df") and not sup.running("df"):
+        if adf and not sup.running("df") and not sup.running("decode"):
             r = max(hits, key=lambda r: r.get("rsrp") or -999)
             msg = df_cell(sup, r)
             AUTO["df_key"] = r["key"]

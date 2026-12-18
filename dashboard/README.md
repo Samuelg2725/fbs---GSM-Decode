@@ -19,7 +19,8 @@ It runs as the service `fbs-dashboard` and starts at power-on. It does no radio 
 Seven pages; the top bar on every page shows the targets heard, the modems, **what the blade is doing** (idle /
 decoding / DF / Wi-Fi - with a stop button; it does one thing at a time, so pressing DF while it decodes asks
 "stop decoding and DF this?"), the **mini PC** (CPU %, a bar per CPU thread, temperature, power) and the **Pi** (CPU
-%, temperature). Old addresses (`#modems`, `#system`, `#files`, ...) still open the right tab.
+%, temperature), and **target found: Ask / Auto decode / Auto DF** (ask = pop-up; auto decode = every match goes on
+the decode list; auto DF = DF the first one found, later ones wait - their pop-up offers the switch). Old addresses (`#modems`, `#system`, `#files`, ...) still open the right tab.
 
 | Page | What it is for |
 |---|---|

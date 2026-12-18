@@ -22,7 +22,7 @@ DEFAULTS = {
     "limes": {},                        # LimeSDR serial -> "decode" | "df" | "spare" (sdr/lime.py)
     "decode": {"dual": False, "gain": 30, "full_every_s": 10, "lost_after": 3, "gsm_full_secs": 2.3},
     "df": {"use_learned_gain": True},
-    "auto": {"enabled": True, "modems_follow": True},   # modems_follow: the modems scan what the targets need
+    "auto": {"enabled": True, "modems_follow": True, "on_found": "ask"},   # on_found: ask / decode / df (top bar)   # modems_follow: the modems scan what the targets need
     "heal": {"enabled": True},
     "gps": {"df_offset": 0.0, "array_offset": 0.0, "manual_heading": None, "auto": True},   # gps/reader.py          # self-healing (dashboard/api/heal.py)
     "region": {"uk": True},
@@ -96,6 +96,19 @@ HIT_GAP_S = 300
 
 AUTO = {"df_key": None, "log": []}
 
+
+
+def on_found():
+    """What the blade does when a target is heard: "ask" (pop-up), "decode" (every match goes on the decode list)
+    or "df" (DF the first one; later ones wait - the pop-up offers to switch). A target's own ticks still count."""
+    m = (settings().get("auto") or {}).get("on_found") or "ask"
+    return m if m in ("ask", "decode", "df") else "ask"
+
+
+def target_auto(t):
+    """(auto_decode, auto_df) for this target: its own ticks, or the mode for every target."""
+    m = on_found()
+    return bool(t.get("auto_decode")) or m == "decode", bool(t.get("auto_df")) or m == "df"
 
 
 def _auto_note(text):

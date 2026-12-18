@@ -3,7 +3,7 @@ import time
 
 import core.gain_learn as G
 import dashboard.terminal as DB
-from dashboard.api.base import HIT_GAP_S, HITS, TSEEN, _CELL_CACHE, fpath
+from dashboard.api.base import HIT_GAP_S, HITS, TSEEN, _CELL_CACHE, fpath, target_auto
 from dashboard.api.channels import _ident_text, _mhz, umts_band
 from dashboard.api.lists import _wkey, decode_status, match_targets, read_targets, read_watch
 
@@ -162,8 +162,8 @@ def note_hit(t, r, first):
     HITS.append({"id": "%s@%d" % (t["id"], int(r["t"])), "t": r["t"], "target_id": t["id"],
                  "label": t.get("label") or "", "key": r["key"], "tech": r["tech"], "chan": r["chan"], "cid": r["id"],
                  "cell_id": r.get("cell_id"), "operator": r.get("operator") or "", "rsrp": r.get("rsrp"),
-                 "by": r.get("source") or "", "again": not first, "auto_df": bool(t.get("auto_df")),
-                 "auto_decode": bool(t.get("auto_decode"))})
+                 "by": r.get("source") or "", "again": not first, "auto_df": target_auto(t)[1],
+                 "auto_decode": target_auto(t)[0]})
     del HITS[:-50]
 
 
