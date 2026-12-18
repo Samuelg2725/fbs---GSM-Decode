@@ -638,6 +638,16 @@ def run_sdr(todo, extra):
         pass
 
 
+def usual_jobs(rats, args):
+    """This modem's own scans each pass: every network of its role, 4G per band when --lte-bands is given."""
+    if args.lte_bands and not args.band:
+        out = []
+        for rat in (["gsm", "umts", "lte"] if rats == ["all"] else rats):
+            out += [(rat, b) for b in args.lte_bands] if rat == "lte" else [(rat, None)]
+        return out
+    return [(rat, band) for rat in rats for band in (args.band or [None])]
+
+
 def main():
     ap = argparse.ArgumentParser(description="Reference cell scan with the CALYX / ALA440 modem (AT^NETSCAN).",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -654,6 +664,8 @@ def main():
     ap.add_argument("--earfcn", type=int, nargs="+",
                     help="only these LTE carriers (the modem scans their band; other carriers are left out)")
     ap.add_argument("--band", type=int, nargs="+", help="only these bands (LTE e.g. 20 3 1 8 7; GSM 1=900 2=1800)")
+    ap.add_argument("--lte-bands", dest="lte_bands", type=int, nargs="+", metavar="BAND",
+                    help="limit only the 4G scans to these bands (2G / 3G still scanned whole), e.g. 3 20")
     ap.add_argument("--timeout", type=float, default=180,
                     help="seconds to wait per scan before the modem counts as stuck and its radio is restarted "
                          "(default 180)")
@@ -726,7 +738,7 @@ def main():
     try:
         while True:
             n += 1
-            jobs = [(rat, band) for rat in rats for band in (args.band or [None])]
+            jobs = usual_jobs(rats, args)
             pj = MP.calyx_jobs(MP.read(args.plan), n) if args.plan else None
             if pj:
                 jobs = pj

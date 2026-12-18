@@ -94,9 +94,9 @@ def cells_rows(sup, light=False):
             r["operator"] = x.get("operator") or ""
     df_key = df_cell_key(sup)
     targets = read_targets()
-    model = None
+    model = model_rs = None
     if not light:
-        model = G.model()
+        model, model_rs = G.model(), G.model(kind="rsrp")
     for r in rows.values():
         tech, chan, cid = r["tech"], r["chan"], r["id"]
         r["band"] = r.get("band") or (("3G B%s" % (umts_band(chan)[0] or "?")) if tech == "UMTS"
@@ -118,13 +118,24 @@ def cells_rows(sup, light=False):
             r["cell_id"] = r["cell_id"] or x.get("cell_id") or x.get("cid") or x.get("nci")
             r["tac"] = r["tac"] or x.get("tac") or x.get("lac") or ""
         r["alerts"] = len([a for a in dec.get("alerts", []) if a.get("key") == dk])
-        if model is not None and d and d.get("level") is not None and d.get("gain") is not None:
-            b = G.modem_scale(tech, chan, d["gain"], d["level"], _model=model)    # the power baseline
+        # the power baseline: the blade's reading on the modem's dBm scale. Best: the cell's own RSRP from the blade
+        # (like for like with the modem's RSRP); else the whole channel's level. Either needs a learned band offset.
+        b = None
+        if model_rs is not None and d and d.get("rsrp_dbfs") is not None and d.get("rsrp_gain") is not None \
+                and d.get("rsrp_ok") and time.time() - (d.get("rsrp_t") or 0) < 120:
+            b = G.modem_scale(tech, chan, d["rsrp_gain"], d["rsrp_dbfs"], _model=model_rs, kind="rsrp")
             if b:
-                r["sdr_rel"], r["sdr_dbm"], r["sdr_pairs"] = b["rel"], b["dbm"], b["n"]
-                r["sdr_gain"], r["sdr_level"] = d["gain"], d["level"]
-                if b["dbm"] is not None and r["rsrp"] is not None:
-                    r["sdr_vs_modem"] = round(b["dbm"] - r["rsrp"], 1)
+                b.update(kind="RSRP", gain=d["rsrp_gain"], level=d["rsrp_dbfs"], sinr=d.get("rsrp_sinr"))
+        if (b is None or b["dbm"] is None) and model is not None and d and d.get("level") is not None \
+                and d.get("gain") is not None:
+            b2 = G.modem_scale(tech, chan, d["gain"], d["level"], _model=model)
+            if b2 and (b is None or b2["dbm"] is not None):
+                b = dict(b2, kind="channel level", gain=d["gain"], level=d["level"])
+        if b:
+            r["sdr_rel"], r["sdr_dbm"], r["sdr_pairs"], r["sdr_kind"] = b["rel"], b["dbm"], b["n"], b["kind"]
+            r["sdr_gain"], r["sdr_level"], r["sdr_sinr"] = b["gain"], b["level"], b.get("sinr")
+            if b["dbm"] is not None and r["rsrp"] is not None:
+                r["sdr_vs_modem"] = round(b["dbm"] - r["rsrp"], 1)
         r["df"] = dk == df_key
         m = match_targets(r, targets)
         for t in m:

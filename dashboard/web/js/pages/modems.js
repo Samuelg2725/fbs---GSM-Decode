@@ -2,6 +2,13 @@
 "use strict";
 
 // ---- Modems
+function paintBands(c) {
+  $$("[data-bk]", c).forEach(seg => {
+    const on = (c._bands || {})[seg.dataset.bk] || [];
+    $$("[data-band]", seg).forEach(b => b.classList.toggle("on", b.dataset.band === "all" ? !on.length : on.includes(+b.dataset.band)));
+  });
+}
+
 P.modems = {
   parts: ["modems"], every: 3000,
   mount(el) {
@@ -21,16 +28,19 @@ P.modems = {
   logs() { return [this.log]; },
   card(s, j) {
     let c = this.cards[s.slot];
-    if (c && c._nroles !== (s.roles || []).length) { c.remove(); c = null; }
+    if (c && (c._nroles !== (s.roles || []).length || c._nbk !== Object.keys(s.band_choices || {}).length)) { c.remove(); c = null; }
     if (!c) {
       c = this.cards[s.slot] = document.createElement("div");
       c.className = "card slot";
       c.innerHTML = `<div class="head"><span class="dot" data-run></span><b>${esc(s.label)}</b><span class="muted" data-usb></span><span class="spacer"></span><button class="toggle" data-onoff title="On / off"></button></div>
         <div class="row"><span class="muted">Scans</span><div class="seg multi" data-roles>${slotTechs(s.slot).map(t => `<button data-tech="${t}" title="click to turn ${t.toUpperCase()} on / off">${t.toUpperCase()}</button>`).join("")}</div>
         ${s.slot === "quectel" ? `<label class="chk"><input type="checkbox" data-uk> UK bands only</label>` : `<span class="muted">USB</span><select data-bind></select>`}</div>
+        ${Object.entries(s.band_choices || {}).map(([k, list]) => `<div class="row bandrow"><span class="muted" style="min-width:58px">${k === "nr" ? "5G" : "4G"} bands</span><div class="seg multi" data-bk="${k}"><button data-band="all" title="every band">all</button>${list.map(b => `<button data-band="${b}" title="light the bands to scan; none lit = all bands">${k === "nr" ? "n" : ""}${b}</button>`).join("")}</div></div>`).join("")}
+        ${s.slot !== "quectel" ? `<div class="hint" style="margin:0 0 6px">2G and 3G are scanned whole: this Calyx refused a 2G band (error 50). <code>modems/band_probe.py</code> on the Pi tries other ways.</div>` : ""}
         <div class="kv"><span>Status</span><span data-st></span><span>CPU</span><span data-cpu class="mono"></span><span>Command</span><span data-cmd class="mono muted" style="word-break:break-all"></span></div>
         <div class="last" data-last></div><div class="row"><button class="sm ghost" data-showlog>show output &#8600;</button></div>`;
       c._nroles = (s.roles || []).length;
+      c._nbk = Object.keys(s.band_choices || {}).length;
       c._roleKeys = (s.roles || []).map(r => r[0]);
       $("#m-slots").appendChild(c);
       $("[data-onoff]", c).onclick = () => v2("modem", {slot: s.slot, action: c._run ? "stop" : "start"});
@@ -43,6 +53,17 @@ P.modems = {
         c._role = role; paintTechs(c);
         return v2("modem", {slot: s.slot, role});
       });
+      $$("[data-bk]", c).forEach(seg => seg.onclick = e => {
+        const btn = e.target.closest("[data-band]");
+        if (!btn) return;
+        const k = seg.dataset.bk;
+        let on = new Set((c._bands || {})[k] || []);
+        if (btn.dataset.band === "all") on = new Set();
+        else { const n = +btn.dataset.band; if (on.has(n)) on.delete(n); else on.add(n); }
+        c._bands = Object.assign({}, c._bands, {[k]: Array.from(on).sort((a, b) => a - b)});
+        paintBands(c);
+        v2("modem", {slot: s.slot, bands: {[k]: c._bands[k]}});
+      });
       if ($("[data-uk]", c)) $("[data-uk]", c).onchange = e => v2("modem", {slot: s.slot, uk: e.target.checked});
       if ($("[data-bind]", c)) $("[data-bind]", c).onchange = e => v2("modem", {slot: s.slot, usb: e.target.value});
       $("[data-showlog]", c).onclick = () => { this.logSlot = "m_" + s.slot; store.set("modem-log", this.logSlot); this.log.setJob(this.logSlot, s.label + " output"); };
@@ -52,6 +73,7 @@ P.modems = {
     $("[data-onoff]", c).classList.toggle("on", s.running);
     $("[data-usb]", c).textContent = (s.usb ? "USB " + s.usb : "") + (s.where ? " · on " + s.where : "");
     c._role = s.role; paintTechs(c);
+    c._bands = s.bands || {}; paintBands(c);
     if ($("[data-uk]", c)) $("[data-uk]", c).checked = !!s.uk;
     const sel = $("[data-bind]", c);
     if (sel && document.activeElement !== sel) {
@@ -75,7 +97,7 @@ P.modems = {
       (!pl.follow ? `<div class="faint">off - the modems do their usual scans (switch it on on the Targets page)</div>` :
        `<div class="kv"><span>Calyx</span><span>${pl.calyx ? esc(pl.calyx) : `<span class="faint">usual scan (no 2G / 3G / 4G target)</span>`}</span><span>Quectel</span><span>${pl.quectel ? esc(pl.quectel) : `<span class="faint">usual scan (no 4G / 5G target)</span>`}</span></div>` +
        (pl.err ? `<div class="st bad">${esc(pl.err)}</div>` : "") +
-       `<div class="hint">A running modem picks a new plan up at its next pass. Every ${pl.full_every || 6}th pass is its usual scan, so other cells are still found. The Calyx can limit 4G to one band (quicker); 2G and 3G are always scanned whole (this firmware refuses a 2G band). The Quectel's 5G can be limited to the targets' bands; its 4G sweep is always all bands.</div>`);
+       `<div class="hint">A running modem picks a new plan up at its next pass. Every ${pl.full_every || 6}th pass is its usual scan, so other cells are still found. The Calyx can limit 4G to one band (quicker); 2G and 3G are always scanned whole (this firmware refuses a 2G band). The Quectel limits both 5G and 4G to the targets' bands. Your own band picks below are used on the usual passes.</div>`);
     for (const s of j.slots || []) this.card(s, j);
     for (const k in this.res) this.res[k].feed((j.results || {})[k]);
     this.dev.set((j.calyx || []).map(d => Object.assign({kind: "Calyx ALA440"}, d)).concat((j.quectel || []).map(d => Object.assign({kind: "Quectel"}, d))));

@@ -13,6 +13,10 @@ Two things are kept in ~/field:
                    blade's bandwidth add power, so the offset is learned per band from real pairs (median, so a
                    few odd readings do not matter), not assumed.
 
+gain_pairs_rsrp.csv  the same with the cell's OWN RSRP measured by the blade (lte/rsrp.py) instead of the whole
+                   channel's level - like for like with the modem's RSRP, so the offset is only antennas,
+                   cables and the radio's calibration, and other cells on the channel do not move it.
+
 modem_scale() is the same model turned round: the blade's level and gain -> the modem's dBm scale (the power
 baseline shown next to the modem's power on the Cells and Targets pages).
 
@@ -48,8 +52,9 @@ def book_path():
     return os.path.join(field(), "gain_book.json")
 
 
-def pairs_path():
-    return os.path.join(field(), "gain_pairs.csv")
+def pairs_path(kind="level"):
+    """level: the blade's whole-channel level; rsrp: the cell's own RSRP from the blade (lte/rsrp.py)."""
+    return os.path.join(field(), "gain_pairs.csv" if kind == "level" else "gain_pairs_%s.csv" % kind)
 
 
 def band_of(tech, chan):
@@ -125,15 +130,20 @@ def remember(tech, chan, cid, gain, level, peak, gain2=None):
     return True
 
 
-def record_pair(tech, chan, cid, modem_dbm, gain, level, peak):
-    """One (modem power, blade gain, blade level) pair for the band model."""
-    if modem_dbm in (None, "") or gain is None or not good(peak, level):
+def record_pair(tech, chan, cid, modem_dbm, gain, level, peak, kind="level"):
+    """One (modem power, blade gain, blade level) pair for the band model. kind="rsrp": level is the cell's own
+    RSRP in dBFS per resource element (lower than a whole-channel level, so the -60 floor does not apply)."""
+    if modem_dbm in (None, "") or gain is None or level is None:
+        return False
+    if kind == "level" and not good(peak, level):
+        return False
+    if kind != "level" and not (peak is None or 0.02 <= peak < 0.95):
         return False
     try:
         modem_dbm = float(modem_dbm)
     except (TypeError, ValueError):
         return False
-    p = pairs_path()
+    p = pairs_path(kind)
     with _LOCK:
         try:
             os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -149,10 +159,10 @@ def record_pair(tech, chan, cid, modem_dbm, gain, level, peak):
     return True
 
 
-def model(max_rows=4000):
+def model(max_rows=4000, kind="level"):
     """Per band: {"offset": median(level - gain - modem_dbm), "n": pairs, "spread": IQR/2, "last": utc}."""
     rows = {}
-    p = pairs_path()
+    p = pairs_path(kind)
     try:
         with open(p) as fh:
             all_rows = list(csv.DictReader(fh))[-max_rows:]
@@ -198,7 +208,7 @@ def suggest(tech, chan, cid=None, modem_dbm=None, target_level=TARGET_LEVEL, _mo
     return None, None
 
 
-def modem_scale(tech, chan, gain, level, _model=None):
+def modem_scale(tech, chan, gain, level, _model=None, kind="level"):
     """The power baseline: the blade's level put on the modem's dBm scale, so SDR and modem readings can be compared
     however the blade's gain moves. level - gain removes the gain (the blade's gain is in dB), and the band's
     learned offset (blade level - gain - modem power, from real pairs) lines it up with the modem.
@@ -208,7 +218,7 @@ def modem_scale(tech, chan, gain, level, _model=None):
         rel = float(level) - float(gain)
     except (TypeError, ValueError):
         return None
-    m = (_model if _model is not None else model()).get(band_of(tech, chan))
+    m = (_model if _model is not None else model(kind=kind)).get(band_of(tech, chan))
     if not m or m["n"] < MIN_PAIRS:
         return {"rel": round(rel, 1), "dbm": None, "spread": None, "n": (m or {}).get("n", 0)}
     return {"rel": round(rel, 1), "dbm": round(rel - m["offset"], 1), "spread": m["spread"], "n": m["n"]}
@@ -217,12 +227,12 @@ def modem_scale(tech, chan, gain, level, _model=None):
 def summary():
     """For the dashboard's Settings page: the band model and how many cells are remembered."""
     b = _load_book()
-    return {"bands": model(), "cells": sum(1 for k in b if k.count(":") >= 2), "carriers": sum(1 for k in b if k.count(":") == 1),
+    return {"bands": model(), "bands_rsrp": model(kind="rsrp"), "cells": sum(1 for k in b if k.count(":") >= 2), "carriers": sum(1 for k in b if k.count(":") == 1),
             "target_level": TARGET_LEVEL, "min_pairs": MIN_PAIRS}
 
 
 def clear():
-    for p in (book_path(), pairs_path()):
+    for p in (book_path(), pairs_path(), pairs_path("rsrp")):
         try:
             os.remove(p)
         except OSError:

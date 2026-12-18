@@ -42,6 +42,8 @@ SCS_KHZ = {"0": 15, "1": 30, "2": 60, "3": 120, "4": 240}
 UK_NR_BANDS = "1:3:7:8:20:28:38:40:78"
 BANDS_ORIG = os.path.join(FIELD, "quectel_nr5g_band_orig.txt")
 BAND_RE = re.compile(r'"nr5g_band",\s*([\d:]+)')
+LTE_ORIG = os.path.join(FIELD, "quectel_lte_band_orig.txt")
+LTE_BAND_RE = re.compile(r'"lte_band",\s*([\d:]+)')
 
 
 def nr_arfcn_to_mhz(n):
@@ -365,7 +367,54 @@ def set_bands(port, want, quiet=False):
         os.close(fd)
 
 
+def lte_bands(fd):
+    m = LTE_BAND_RE.search(command(fd, 'AT+QNWPREFCFG="lte_band"', 5))
+    return m.group(1) if m else None
+
+
+def set_lte_bands(port, want, quiet=False):
+    """The same for 4G (AT+QNWPREFCFG="lte_band"): stored in the modem, original saved to quectel_lte_band_orig.txt
+    the first time, put back by --restore-bands."""
+    global LTE_BASE
+    fd = open_port(port)
+    try:
+        cur = lte_bands(fd)
+        if cur is None:
+            C.warn("  could not read the modem's 4G band list - sweeping all 4G bands")
+            return False
+        if LTE_BASE is None:
+            LTE_BASE = cur
+        if cur == want:
+            return True
+        if not os.path.exists(LTE_ORIG):
+            os.makedirs(FIELD, exist_ok=True)
+            with open(LTE_ORIG, "w") as fh:
+                fh.write(cur + "\n")
+        r = command(fd, 'AT+QNWPREFCFG="lte_band",%s' % want, 10)
+        if "OK" not in r:
+            C.warn("  the modem refused the 4G band list (%s) - sweeping all 4G bands" % r.strip())
+            return False
+        if not quiet:
+            C.info("  4G bands set to %s (was %s; saved in %s)" % (want, cur, LTE_ORIG))
+        return True
+    finally:
+        os.close(fd)
+
+
+LTE_BASE = None                                      # the modem's own 4G list, read the first time it is changed
+
+
 def restore_bands(port):
+    if os.path.exists(LTE_ORIG):
+        orig = open(LTE_ORIG).read().strip()
+        fd = open_port(port)
+        try:
+            r = command(fd, 'AT+QNWPREFCFG="lte_band",%s' % orig, 10)
+        finally:
+            os.close(fd)
+        if "OK" in r:
+            os.remove(LTE_ORIG)
+            C.info("4G band list restored to %s" % orig)
     if not os.path.exists(BANDS_ORIG):
         C.info("nothing to restore - the 5G band list was never changed by this tool")
         return 0
@@ -427,6 +476,8 @@ def main():
                     help="search only UK 5G bands (%s) - much shorter sweeps. Stored in the modem; the original "
                          "list is saved first" % UK_NR_BANDS)
     ap.add_argument("--bands", help="search only these 5G bands, e.g. 8:28:78 (stored in the modem, like --uk)")
+    ap.add_argument("--lte-bands", dest="lte_bands",
+                    help="search only these 4G bands, e.g. 3:20 (stored in the modem; the original is saved first)")
     ap.add_argument("--restore-bands", action="store_true",
                     help="put the modem's 5G band list back to what it was before --uk / --bands, then exit")
     ap.add_argument("--focus", action="store_true",
@@ -454,6 +505,8 @@ def main():
                  "running, stop it: sudo systemctl stop ModemManager")
     if args.restore_bands:
         return restore_bands(port)
+    if args.lte_bands:
+        set_lte_bands(port, args.lte_bands)
     full = args.bands or (UK_NR_BANDS if args.uk else None)
     if full:
         set_bands(port, full)
@@ -478,6 +531,7 @@ def main():
         except OSError:
             base = None
     applied = base
+    lte_applied = [args.lte_bands]
     C.info("Quectel on %s - %s sweeps with %s. Ctrl-C to stop." % (port, {"nr": "5G", "lte": "4G",
                                                                           "both": "5G + 4G"}[args.rat], cmd))
     npass = 0
@@ -496,13 +550,20 @@ def main():
             if pq:
                 cmd = "AT+QSCAN=%d,1" % {"lte": 1, "nr": 2, "both": 3}[pq[0]]
                 C.info("  pass %d: following the targets - %s" % (npass, {"lte": "4G", "nr": "5G", "both": "5G + 4G"}[
-                    pq[0]] + (" (5G band n%s)" % ", n".join(pq[1].split(":")) if pq[1] and pq[0] != "lte" else "")))
+                    pq[0]] + (" (5G band n%s)" % ", n".join(pq[1].split(":")) if pq[1] and pq[0] != "lte" else "")
+                    + (" (4G band %s)" % ", ".join(pq[2].split(":")) if pq[2] and pq[0] != "nr" else "")))
             if args.plan and not focus_on:
+                changed = False
                 want = (pq[1] if pq and pq[1] and pq[0] != "lte" else None) or base
                 if want and want != applied:
                     if set_bands(port, want, quiet=True):
-                        applied = want
-                        time.sleep(5)                # a sweep straight after a band change has come back empty
+                        applied, changed = want, True
+                lwant = (pq[2] if pq and pq[2] and pq[0] != "nr" else None) or args.lte_bands or LTE_BASE
+                if lwant and lwant != lte_applied[0]:
+                    if set_lte_bands(port, lwant, quiet=True):
+                        lte_applied[0], changed = lwant, True
+                if changed:
+                    time.sleep(5)                    # a sweep straight after a band change has come back empty
             text, secs = "", 0.0
             try:
                 fd = open_port(port)
@@ -575,6 +636,12 @@ def main():
     if args.plan and base and applied != base:
         try:
             set_bands(port, base, quiet=True)        # leave the modem on its usual list
+        except Exception:                            # noqa: BLE001
+            pass
+    lback = args.lte_bands or LTE_BASE
+    if args.plan and lback and lte_applied[0] != lback:
+        try:
+            set_lte_bands(port, lback, quiet=True)
         except Exception:                            # noqa: BLE001
             pass
     if focus_on:

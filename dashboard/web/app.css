@@ -114,6 +114,8 @@ label.chk { display: inline-flex; gap: 5px; align-items: center; color: var(--mu
 .seg button { border: 0; border-radius: 0; border-right: 1px solid var(--line2); background: transparent; color: var(--muted); }
 .seg button:last-child { border-right: 0; }
 .seg button.on { background: var(--accent2); color: #fff; }
+.bandrow .seg { flex-wrap: wrap; }
+.bandrow .seg button { padding: 3px 7px; font-size: 12px; }
 .toggle { position: relative; width: 34px; height: 19px; border-radius: 10px; background: var(--line2); border: 0; padding: 0; cursor: pointer; flex: none; }
 .toggle::after { content: ""; position: absolute; left: 2px; top: 2px; width: 15px; height: 15px; border-radius: 50%; background: #fff; transition: left .12s; }
 .toggle.on { background: var(--ok); }

@@ -47,6 +47,7 @@ if __name__ == "__main__":       # run as a file (python3 lte/track.py): import 
 import core.common as C                                   # noqa: E402
 import lte.decode as L                               # noqa: E402
 import lte.fastsync as lte_fastsync                                  # noqa: E402
+import lte.rsrp as RS                                                # noqa: E402
 import core.pcap as pcap_out                                      # noqa: E402
 
 
@@ -73,6 +74,7 @@ class Cell(object):
         self.confirmed = 0
         self.missing = 0             # consecutive cycles not heard
         self.offset = 0.0            # frequency offset from the last search that found it
+        self.rsrp = None             # {"rsrp_dbfs", "sinr_db", "reliable", "gain", "t"} - lte/rsrp.py, RX1
         self.lost_reported = False
         self.files = 0               # IQ recordings it appears in
 
@@ -421,6 +423,21 @@ def apply_result(cell, r):
     cell.status = r["status"]
 
 
+def measure_rsrp(args, cell, r, x1, rate):
+    """The cell's own RSRP (lte/rsrp.py) from antenna 1's recording (the two-antenna mix changes the level), at
+    the frame timing the decode found. Kept with the gain it was recorded at."""
+    if r.get("start") is None or x1 is None:
+        return
+    try:
+        m = RS.crs_rsrp(x1, rate, int(r["start"]), cell.pci, n_rb=cell.width or 6,
+                        cfo_hz=float(r.get("offset") or cell.offset or 0.0))
+    except Exception:                                    # noqa: BLE001 - a power reading must never stop a decode
+        m = None
+    if m:
+        m.update(gain=getattr(args, "gain_now", None), t=time.time())
+        cell.rsrp = m
+
+
 def _carrier_state(args, earfcn, mhz):
     """Everything that belongs to one carrier while the radio hops between several."""
     return {"earfcn": earfcn, "mhz": mhz, "cells": {}, "cycles": 0, "rate": 15.36e6, "regain": False,
@@ -553,6 +570,7 @@ def visit(args, st, ctx):
             t_d = time.time() - t_d
             t_dec += t_d
             apply_result(cell, r)
+            measure_rsrp(args, cell, r, x1, rate)
             decodes.append({"pci": pci, "secs": t_d, "ok": bool(cell.ident), "status": cell.status})
             if r.get("aligned") is not None:
                 aligned[pci] = r["aligned"]

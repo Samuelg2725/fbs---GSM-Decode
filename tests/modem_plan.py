@@ -113,11 +113,12 @@ def quectel():
     Q.OUT_CSV = os.path.join(FIELD, "modem5g_cells.csv")
     Q.RAW = os.path.join(FIELD, "modem5g_raw.txt")
     Q.BANDS_ORIG = os.path.join(FIELD, "quectel_nr5g_band_orig.txt")
+    Q.LTE_ORIG = os.path.join(FIELD, "quectel_lte_band_orig.txt")
     Q.modemmanager_running = lambda: False
     Q.find_port = lambda given, *a, **k: "/dev/fake"
     Q.open_port = lambda port: 98
     Q.os.close = lambda fd: None
-    state = {"bands": "1:3:7:8:20:28:38:40:78", "cmds": [], "sweeps": 0}
+    state = {"bands": "1:3:7:8:20:28:38:40:78", "lte": "1:3:7:8:20:28:32:38:40", "cmds": [], "sweeps": 0}
 
     def command(fd, cmd, t=3):
         state["cmds"].append(cmd)
@@ -125,6 +126,11 @@ def quectel():
             return '+QNWPREFCFG: "nr5g_band",%s\r\nOK' % state["bands"]
         if cmd.startswith('AT+QNWPREFCFG="nr5g_band",'):
             state["bands"] = cmd.split(",", 1)[1]
+            return "OK"
+        if cmd == 'AT+QNWPREFCFG="lte_band"':
+            return '+QNWPREFCFG: "lte_band",%s\r\nOK' % state["lte"]
+        if cmd.startswith('AT+QNWPREFCFG="lte_band",'):
+            state["lte"] = cmd.split(",", 1)[1]
             return "OK"
         if cmd.startswith("AT+QSCAN"):
             state["sweeps"] += 1
@@ -151,6 +157,20 @@ def quectel():
     check("pass 6 is its usual scan (5G)", sw[5:6] == ["AT+QSCAN=2,1"], sw)
     sets = [c.split(",", 1)[1] for c in state["cmds"] if c.startswith('AT+QNWPREFCFG="nr5g_band",')]
     check("5G band list set to the target's band, then back", "78" in sets and sets[-1] == Q.UK_NR_BANDS, sets)
+    lte = [c.split(",", 1)[1] for c in state["cmds"] if c.startswith('AT+QNWPREFCFG="lte_band",')]
+    check("4G band list set to the target's band, then back", "20" in lte and state["lte"] == "1:3:7:8:20:28:32:38:40",
+          lte)
+
+
+def band_picker():
+    print("band picker: Calyx 4G bands, dashboard save")
+    import argparse
+    import modems.calyx_scan as CS
+    a = argparse.Namespace(lte_bands=[20, 3], band=None)
+    check("Calyx 'all' with 4G bands 20+3: 2G, 3G whole, 4G per band",
+          CS.usual_jobs(["all"], a) == [("gsm", None), ("umts", None), ("lte", 20), ("lte", 3)], CS.usual_jobs(["all"], a))
+    a = argparse.Namespace(lte_bands=None, band=None)
+    check("no bands picked: whole scan as before", CS.usual_jobs(["all"], a) == [("all", None)], CS.usual_jobs(["all"], a))
 
 
 def dashboard():
@@ -177,6 +197,18 @@ def dashboard():
     check("Calyx 2 is off by default", cmd is None and "not in use" in err, err)
     cmd, err = slot_cmd("quectel")
     check("Quectel defaults to 5G + 4G and reads the plan", cmd and "both" in cmd and "--plan" in cmd, cmd)
+    from dashboard.api.routes import post
+    post(sup, "modem", {"slot": "quectel", "bands": {"lte": ["20", 3], "nr": [78]}})
+    cmd, err = slot_cmd("quectel")
+    check("Modems page bands saved: Quectel told 4G 3:20, 5G n78",
+          cmd and cmd[cmd.index("--lte-bands") + 1] == "3:20" and "78" in cmd[cmd.index("--bands") + 1], cmd)
+    post(sup, "modem", {"slot": "calyx1", "bands": {"lte": [20]}})
+    cmd, err = slot_cmd("calyx1")
+    check("Calyx 4G band 20 picked", cmd and cmd[cmd.index("--lte-bands") + 1] == "20", cmd)
+    post(sup, "modem", {"slot": "quectel", "bands": {"lte": [], "nr": []}})
+    post(sup, "modem", {"slot": "calyx1", "bands": {"lte": []}})
+    cmd, err = slot_cmd("quectel")
+    check("bands cleared: back to every band (UK 5G list)", "--lte-bands" not in cmd and "--uk" in cmd, cmd)
     targets_action(sup, {"action": "add", "target": {"tech": "LTE", "chan": 6300, "cid": 268, "label": "mast A"}})
     plan_tick(sup)
     p = MP.read(os.path.join(FIELD, "modem_plan.json"))
@@ -211,6 +243,23 @@ def dashboard():
     check("no second pop-up while it stays heard", len(B.HITS) == 1)
     check("SDR level on the modem's scale: -25 - 30 - 35 = -90 dBm", r.get("sdr_dbm") == -90.0, r.get("sdr_dbm"))
     check("SDR vs modem difference", r.get("sdr_vs_modem") == -2.0, r.get("sdr_vs_modem"))
+    # once the cell's own RSRP is learned (3 pairs: RSRP -55 dBFS at gain 30, modem -88 -> offset 3 dB) it is used
+    with open(os.path.join(FIELD, "gain_pairs_rsrp.csv"), "w") as fh:
+        fh.write("utc,tech,band,chan,id,modem_dbm,gain,level_dbfs,peak\n")
+        for _ in range(3):
+            fh.write("x,LTE,LTE B20,6300,268,-88,30,-55,0.5\n")
+    st0 = json.load(open(os.path.join(FIELD, "decode_status.json")))
+    st0["rows"][0].update(rsrp_dbfs=-58.0, rsrp_gain=20, rsrp_sinr=12.0, rsrp_ok=True, rsrp_t=time.time())
+    json.dump(st0, open(os.path.join(FIELD, "decode_status.json"), "w"))
+    B._CELL_CACHE["t"] = 0
+    r = next((x for x in cells_rows(sup) if x["key"] == "LTE:6300:268"), {})
+    check("SDR RSRP preferred, gain taken off: -58 - 20 - 3 = -81 dBm", r.get("sdr_dbm") == -81.0
+          and r.get("sdr_kind") == "RSRP", (r.get("sdr_dbm"), r.get("sdr_kind")))
+    st0["rows"][0]["rsrp_ok"] = False
+    json.dump(st0, open(os.path.join(FIELD, "decode_status.json"), "w"))
+    B._CELL_CACHE["t"] = 0
+    r = next((x for x in cells_rows(sup) if x["key"] == "LTE:6300:268"), {})
+    check("unreliable RSRP: back to the channel level", r.get("sdr_kind") == "channel level", r.get("sdr_kind"))
     st = targets_state(sup)
     t = st["targets"][0]
     check("Targets page: searched by, SDR dBm, plan", "band 20" in t["search"] and t["sdr_dbm"] == -90.0
@@ -222,6 +271,7 @@ def main():
     plan_rules()
     calyx()
     quectel()
+    band_picker()
     dashboard()
     ok = all(RESULTS)
     print("%d/%d passed" % (sum(RESULTS), len(RESULTS)))

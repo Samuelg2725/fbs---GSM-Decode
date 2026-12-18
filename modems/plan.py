@@ -10,13 +10,13 @@ without restarting them.
                       "full_every": N, "n_targets": n}
   read(path)      -> the plan, or None (no file / unreadable / switched off)
   calyx_jobs(plan, npass)   -> [(rat, band)] for this pass, or None = use the modem's own role
-  quectel_pass(plan, npass) -> (rat, nr_bands) for this pass, or None = use the modem's own role
+  quectel_pass(plan, npass) -> (rat, nr_bands, lte_bands) for this pass, or None = use the modem's own role
 
 What each modem can do:
   Calyx ALA440   2G / 3G / 4G. 4G can be limited to one band (AT^NETSCAN=2,<band>), which is much quicker.
                  2G cannot: this firmware refuses a band for 2G (error 50), so a 2G target scans all of 2G.
                  3G is always scanned whole.
-  Quectel RG255C 4G / 5G. The 5G band list can be set (stored in the modem), the 4G sweep is always all bands.
+  Quectel RG255C 4G / 5G. Both its 5G and its 4G band lists can be set (stored in the modem, put back after).
 
 A 4G target puts BOTH modems on 4G (the Calyx on the target's band). A target with no channel scans that whole
 technology. A target with no technology does not change the plan. Every `full_every`-th pass each modem does
@@ -93,12 +93,13 @@ def build(targets, full_every=FULL_EVERY):
     if lte or nr:
         rat = "both" if (lte and nr) else ("lte" if lte else "nr")
         bands = None if (not nr or None in nr) else ":".join(str(b) for b in sorted(nr))
+        lbands = None if (not lte or None in lte) else ":".join(str(b) for b in sorted(lte))
         q_what = []
         if nr:
             q_what.append("5G " + ("band n" + ", n".join(bands.split(":")) if bands else "all bands"))
         if lte:
-            q_what.append("4G all bands (this modem cannot limit 4G to a band)")
-        plan["quectel"] = {"rat": rat, "nr_bands": bands, "what": q_what}
+            q_what.append("4G " + ("band " + ", ".join(lbands.split(":")) if lbands else "all bands"))
+        plan["quectel"] = {"rat": rat, "nr_bands": bands, "lte_bands": lbands, "what": q_what}
     return plan
 
 
@@ -142,7 +143,7 @@ def quectel_pass(plan, npass):
     q = (plan or {}).get("quectel")
     if not q or _full_pass(plan, npass):
         return None
-    return q.get("rat") or "both", q.get("nr_bands")
+    return q.get("rat") or "both", q.get("nr_bands"), q.get("lte_bands")
 
 
 def covers(t):
@@ -155,7 +156,7 @@ def covers(t):
         return "Calyx: all of 3G"
     if tech == "LTE":
         b = lte_band(ch) if ch is not None else None
-        return ("Calyx: 4G band %s" % b if b else "Calyx: all of 4G") + " + Quectel: 4G"
+        return ("Calyx: 4G band %s + Quectel: 4G band %s" % (b, b)) if b else "Calyx: all of 4G + Quectel: all of 4G"
     if tech == "NR":
         b = nr_band(ch) if ch is not None else None
         return "Quectel: 5G " + ("band n%s" % b if b else "all bands")

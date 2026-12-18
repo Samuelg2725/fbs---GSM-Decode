@@ -17,6 +17,21 @@ CALYX_ROLES = {"2g": ("2G", ["--rat", "gsm"]), "3g": ("3G", ["--rat", "umts"]),
                "3g4g": ("3G + 4G", ["--rat", "umts", "lte", "--pick"]),
                "all": ("2G + 3G + 4G (all)", ["--rat", "all", "--pick"])}
 
+# bands you can pick on each modem (Modems page). Nothing picked = every band. 2G on the Calyx: no band can be
+# picked until modems/band_probe.py finds a way this firmware accepts (AT^NETSCAN=0,<band> gives error 50)
+LTE_BAND_CHOICES = [1, 3, 7, 8, 20, 28, 32, 38, 40]
+NR_BAND_CHOICES = [1, 3, 7, 8, 20, 28, 38, 40, 78]
+
+
+def picked_bands(slot, kind):
+    """The bands picked on the Modems page for this modem and network (sorted ints), [] = all."""
+    b = ((settings()["modems"].get(slot) or {}).get("bands") or {}).get(kind) or []
+    try:
+        return sorted({int(x) for x in b})
+    except (TypeError, ValueError):
+        return []
+
+
 QUECTEL_ROLES = {"5g": ("5G", ["--rat", "nr"]), "4g": ("4G", ["--rat", "lte"]), "5g4g": ("5G + 4G", ["--rat", "both"])}
 
 
@@ -51,8 +66,10 @@ def slot_cmd(slot):
         if role not in QUECTEL_ROLES:
             return None, "the Quectel has no role set"
         uk = s.get("uk", True) and settings()["region"].get("uk", True)
-        return ([sys.executable, "modems/quectel_scan.py", "--loop"] + QUECTEL_ROLES[role][1] + (["--uk"] if uk else [])
-                + plan), None
+        lte, nr = picked_bands(slot, "lte"), picked_bands(slot, "nr")
+        bands = (["--bands", ":".join(map(str, nr))] if nr else (["--uk"] if uk else []))
+        bands += ["--lte-bands", ":".join(map(str, lte))] if lte else []
+        return [sys.executable, "modems/quectel_scan.py", "--loop"] + QUECTEL_ROLES[role][1] + bands + plan, None
     if role not in CALYX_ROLES:
         return None, "%s has no role set" % slot
     usb = slot_device(slot)
@@ -60,8 +77,9 @@ def slot_cmd(slot):
         other = "Calyx 2" if slot == "calyx1" else "Calyx 1"
         return None, "no free Calyx on the USB - the one plugged in is used by %s" % other
     auto = [] if s.get("usb") else ["--usb-auto"]          # not bound by you: the scan may move to another Calyx
+    lte = picked_bands(slot, "lte")
     return ([sys.executable, "modems/calyx_scan.py", "--loop"] + CALYX_ROLES[role][1] + (["--usb", usb] + auto if usb else [])
-            + plan), None
+            + (["--lte-bands"] + [str(b) for b in lte] if lte else []) + plan), None
 
 
 
@@ -106,6 +124,9 @@ def modems_state(sup):
                 break
         out.append({"slot": slot, "label": {"calyx1": "Calyx 1", "calyx2": "Calyx 2", "quectel": "Quectel RG255C"}[slot],
                     "role": cfg.get("role") or "", "roles": [[k, v[0]] for k, v in roles.items()],
+                    "bands": {k: picked_bands(slot, k) for k in ("lte", "nr")},
+                    "band_choices": {"lte": LTE_BAND_CHOICES, "nr": NR_BAND_CHOICES} if slot == "quectel"
+                    else {"lte": LTE_BAND_CHOICES},
                     "usb": dev, "bound": cfg.get("usb") or "", "uk": cfg.get("uk", True),
                     "present": bool(dev) if slot != "quectel" else bool(quectel_devices()),
                     "running": bool(j.get("running")), "uptime": j.get("uptime"), "cpu": j.get("cpu"),

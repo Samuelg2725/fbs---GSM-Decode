@@ -188,15 +188,20 @@ def post(sup, path, b):
         slot = b.get("slot")
         if slot not in SLOTS:
             return {"msg": "unknown modem"}
-        if b.get("role") is not None or b.get("usb") is not None or b.get("uk") is not None:
+        if b.get("role") is not None or b.get("usb") is not None or b.get("uk") is not None \
+                or isinstance(b.get("bands"), dict):
             patch = {}
             for k in ("role", "usb", "uk"):
                 if b.get(k) is not None:
                     patch[k] = b[k]
+            if isinstance(b.get("bands"), dict):         # {"lte": [3, 20], "nr": [78]} - [] = every band
+                patch["bands"] = {k: sorted({int(x) for x in v or []}) for k, v in b["bands"].items()
+                                  if k in ("lte", "nr")}
             save_settings({"modems": {slot: patch}})
         name = "m_" + slot
         act = b.get("action")
-        if act == "start" or (act is None and b.get("role") and sup.running(name)):
+        if act == "start" or (act is None and (b.get("role") or isinstance(b.get("bands"), dict))
+                              and sup.running(name)):
             if sup.running(name):
                 sup.stop(name)
             return {"msg": sup.start(name)}

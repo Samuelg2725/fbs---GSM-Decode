@@ -11,6 +11,7 @@ dashboard's **Modems** page sets their roles and starts / stops them. These comm
 | `lock.py` | Lock a CALYX onto exact cells / carriers and read the Cell ID it camps on |
 | `timing.py` | How long a full modem scan takes per technology and band, and what it finds |
 | `plan.py` | Modems follow the targets: works out what each modem scans from the target list (below) |
+| `band_probe.py` | Tries the ways a 2G band might be written for `AT^NETSCAN` and reports which the Calyx accepts - run it on the Pi |
 | `probe.py` | Find a modem's serial port and send it any AT command |
 | `doctor.py` | Finds out why modems drop or hang (power, USB, ModemManager, ports) - run it on the Pi |
 | `api.py` | The plain calls other programs should use (see `docs/LIBRARIES.md`) |
@@ -68,7 +69,7 @@ target changes what they scan without a restart:
 
 | Target | Calyx (2G / 3G / 4G) | Quectel (4G / 5G) |
 |---|---|---|
-| 4G with a channel | only that channel's band (`AT^NETSCAN=2,<band>`) - quicker | 4G sweep (always all 4G bands) |
+| 4G with a channel | only that channel's band (`AT^NETSCAN=2,<band>`) - quicker | 4G sweep, 4G band list set to the targets' bands |
 | 4G, no channel | all of 4G | 4G sweep |
 | 2G | all of 2G - this firmware refuses a band for 2G (error 50) | its usual sweep |
 | 3G | all of 3G | its usual sweep |
@@ -77,7 +78,19 @@ target changes what they scan without a restart:
 
 Every 6th pass is the modem's usual scan, so other cells are still found. A target with no technology does not
 change the plan. The Quectel's 5G band list is changed only when the plan changes (then a 5 s pause - a sweep
-straight after a band change has come back empty) and is put back to its usual list afterwards.
+straight after a band change has come back empty) and is put back to its usual list afterwards. The same goes
+for its 4G list (`AT+QNWPREFCFG="lte_band"`, saved in `~/field/quectel_lte_band_orig.txt` until put back).
+
+#### Picking bands by hand (Modems page)
+
+Each modem card has **4G bands** (Calyx and Quectel) and **5G bands** (Quectel) buttons; none lit = every band.
+They are used on the modem's own passes (the usual scan, every 6th pass when following targets):
+`calyx_scan.py --lte-bands 20 3` scans 2G and 3G whole and 4G band by band; `quectel_scan.py --lte-bands 3:20
+--bands 78` sets the Quectel's 4G and 5G lists. Changing them restarts a running modem.
+
+2G cannot be limited to a band yet: the Calyx answered `AT^NETSCAN=0,<band>` with error 50 for the numbers tried.
+`sudo python3 modems/band_probe.py` (stop the Calyx scan first) tries other forms (band numbers, MHz, bit masks)
+and says which, if any, gives only one band's cells; the answers are kept in `~/field/band_probe.txt`.
 
 #### Full modem scan of 2G and 4G with timings: `modems/timing.py`
 

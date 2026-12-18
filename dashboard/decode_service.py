@@ -153,6 +153,11 @@ class Row(object):
         self.gain_how = ""
         self.level = None
         self.strength = None
+        self.rsrp_dbfs = None            # the cell's own RSRP from the SDR (lte/rsrp.py), with its gain and time
+        self.rsrp_gain = None
+        self.rsrp_sinr = None
+        self.rsrp_ok = None
+        self.rsrp_t = None
         self.extra = ""
         self.recheck = ""
         self.modem_dbm = None
@@ -265,6 +270,7 @@ class LteUnit(Unit):
                     cell.ident, cell.tries, cell.last_try = None, 0, -999
         elif not full:
             self.st["_last_full_search"] = max(self.st["_last_full_search"], self.st["cycles"])
+        t_visit = time.time()
         r = T.visit(a, self.st, self.ctx)
         self.rate = self.st["rate"]                                   # this carrier's recording rate (cell width)
         if r is None or r.get("failed"):
@@ -283,8 +289,9 @@ class LteUnit(Unit):
             heard = pci in r["heard"]
             info = r["heard"].get(pci) or {}
             per_dec = [d["secs"] for d in r["decodes"] if d["pci"] == pci]
+            rs = cell.rsrp if cell.rsrp and cell.rsrp.get("t", 0) >= t_visit else None   # measured this visit
             out["cells"][pci] = {
-                "heard": heard, "strength": info.get("strength"),
+                "heard": heard, "strength": info.get("strength"), "rsrp": rs,
                 "ident": cell.ident, "status": "decoded" if cell.ident else cell.status,
                 "decode_s": per_dec[-1] if per_dec else None,
                 "redecoded": pci in decoded_now and pci in redo, "recheck_failed": pci in redo and pci not in decoded_now,
@@ -846,6 +853,10 @@ class Service(object):
             r.last_seen = now
             r.first_seen = r.first_seen or now
             r.strength = c.get("strength")
+            rs = c.get("rsrp")
+            if rs and rs.get("gain") is not None:
+                r.rsrp_dbfs, r.rsrp_gain, r.rsrp_sinr = rs["rsrp_dbfs"], rs["gain"], rs.get("sinr_db")
+                r.rsrp_ok, r.rsrp_t = bool(rs.get("reliable")), rs.get("t")
         else:
             r.missing += 1
             if r.missing == lost_after and r.seen:
@@ -883,6 +894,12 @@ class Service(object):
             if G.remember(r.tech, r.chan, r.id, res.get("gain"), res.get("level"), pk):
                 r._taught = time.time()
                 G.record_pair(r.tech, r.chan, r.id, dbm, res.get("gain"), res.get("level"), pk)
+        rs = c.get("rsrp")
+        if rs and rs.get("reliable") and time.time() - getattr(r, "_taught_rsrp", 0) > 30:
+            dbm = self.modem_power.get(r.key, r.modem_dbm)       # the modem's RSRP of this same cell
+            if dbm is not None and G.record_pair(r.tech, r.chan, r.id, dbm, rs["gain"], rs["rsrp_dbfs"], pk,
+                                                 kind="rsrp"):
+                r._taught_rsrp = time.time()
 
     # ---- output
     def _log(self, d):

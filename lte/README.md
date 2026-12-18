@@ -10,6 +10,7 @@ built with our patch (`native/srsran/`, built by `setup/ubuntu.sh`).
 | `mib_stream.py` | Every MIB of every cell on one carrier, each with its exact time |
 | `neighbours.py` | Neighbour lists from the system information (SIB4 / 5 / 6 / 7 / 24) |
 | `cancel.py` | Interference cancellation: remove a decoded cell to find the weaker ones under it |
+| `rsrp.py` | One cell's own power (RSRP) from its reference signals, even under a stronger cell - the SDR side of the modem power match (`python3 lte/rsrp.py` self-test) |
 | `fastsync.py` | Faster drop-in cell search (`python3 lte/fastsync.py` checks it matches the original, ends with OK) |
 | `iq_export.py` | Turn the tracker's IQ recordings into decoder-ready files, one per cell |
 | `sync.py`, `cellid.py`, `coding.py`, `pci_search.py`, `sib1.py` | The LTE signal-processing library (cell search, PBCH, coding, SIB1) |
