@@ -123,7 +123,7 @@ def cells_rows(sup, light=False):
         b = None
         if model_rs is not None and d and d.get("rsrp_dbfs") is not None and d.get("rsrp_gain") is not None \
                 and d.get("rsrp_ok") and time.time() - (d.get("rsrp_t") or 0) < 120:
-            b = G.modem_scale(tech, chan, d["rsrp_gain"], d["rsrp_dbfs"], _model=model_rs, kind="rsrp")
+            b = G.modem_scale(tech, chan, d["rsrp_gain"], d["rsrp_dbfs"], _model=model_rs, kind="rsrp", cid=cid)
             if b:
                 b.update(kind="RSRP", gain=d["rsrp_gain"], level=d["rsrp_dbfs"], sinr=d.get("rsrp_sinr"))
         if (b is None or b["dbm"] is None) and model is not None and d and d.get("level") is not None \
@@ -134,6 +134,7 @@ def cells_rows(sup, light=False):
         if b:
             r["sdr_rel"], r["sdr_dbm"], r["sdr_pairs"], r["sdr_kind"] = b["rel"], b["dbm"], b["n"], b["kind"]
             r["sdr_gain"], r["sdr_level"], r["sdr_sinr"] = b["gain"], b["level"], b.get("sinr")
+            r["sdr_own"] = bool(b.get("own"))
             if b["dbm"] is not None and r["rsrp"] is not None:
                 r["sdr_vs_modem"] = round(b["dbm"] - r["rsrp"], 1)
         r["df"] = dk == df_key

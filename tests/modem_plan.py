@@ -369,6 +369,17 @@ def decode_save():
     check("no 'restart the service' note when the gain did not change", out and "restart" not in out[0], out)
 
 
+def cell_offsets():
+    """A cell with 10+ pairs uses its own offset; a new cell of the same band uses the band's."""
+    import core.gain_learn as G
+    m = {"offset": -8.0, "n": 40, "spread": 3.0, "by_gain": {}, "cells": {"6300:21": {"offset": -4.7, "n": 12},
+                                                                            "6225:83": {"offset": -11.3, "n": 4}}}
+    check("cell with 10+ pairs: its own offset", G.offset_for(m, 24, "6300", "21") == -4.7)
+    check("cell with few pairs: the band's offset", G.offset_for(m, 24, "6225", "83") == -8.0)
+    b = G.modem_scale("LTE", 6300, 24, -60, _model={"LTE B20": m}, kind="rsrp", cid=21)
+    check("SDR dBm uses the cell's offset and says so", b["dbm"] == -79.3 and b["own"] and b["n"] == 12, b)
+
+
 def main():
     plan_rules()
     calyx()
@@ -378,6 +389,7 @@ def main():
     on_found()
     power_test()
     decode_save()
+    cell_offsets()
     ok = all(RESULTS)
     print("%d/%d passed" % (sum(RESULTS), len(RESULTS)))
     return 0 if ok else 1

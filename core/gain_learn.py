@@ -39,6 +39,7 @@ import core.common as C                                   # noqa: E402
 
 TARGET_LEVEL = -22.0          # dBFS mean level the decoders like (OFDM peaks ~11 dB above: about half full scale)
 MIN_PAIRS = 3
+CELL_MIN_PAIRS = 10            # a cell uses its own offset once it has this many pairs
 BOOK_MAX_AGE_S = 7 * 86400
 GAIN_MIN, GAIN_MAX = 0.0, 60.0
 _LOCK = threading.Lock()
@@ -177,17 +178,21 @@ def model(max_rows=4000, kind="level"):
             g = float(r["gain"])
         except (KeyError, TypeError, ValueError):
             g = 0.0
-        rows.setdefault(r.get("band") or "?", []).append((off, g, r.get("utc", "")))
+        rows.setdefault(r.get("band") or "?", []).append((off, g, r.get("utc", ""), "%s:%s" % (r.get("chan"), r.get("id"))))
     out = {}
     for band, v in rows.items():
-        offs = sorted(o for o, _g, _ in v[-200:])
+        offs = sorted(x[0] for x in v[-200:])
         q = statistics.quantiles(offs, n=4) if len(offs) >= 4 else [offs[0], offs[len(offs) // 2], offs[-1]]
         by = {}
-        for o, g, _ in v[-400:]:
+        cells = {}
+        for o, g, _t, ck in v[-400:]:
             by.setdefault(gain_step(g), []).append(o)
+        for o, _g, _t, ck in v:
+            cells.setdefault(ck, []).append(o)
         out[band] = {"offset": round(statistics.median(offs), 1), "n": len(v), "spread": round((q[-1] - q[0]) / 2, 1),
                      "last": v[-1][2],
-                     "by_gain": {k: {"offset": round(statistics.median(x), 1), "n": len(x)} for k, x in sorted(by.items())}}
+                     "by_gain": {k: {"offset": round(statistics.median(x), 1), "n": len(x)} for k, x in sorted(by.items())},
+                     "cells": {k: {"offset": round(statistics.median(x[-200:]), 1), "n": len(x)} for k, x in cells.items()}}
     return out
 
 
@@ -196,9 +201,14 @@ def gain_step(gain):
     return int(max(0.0, float(gain)) // 10 * 10)
 
 
-def offset_for(m, gain=None):
-    """The band's offset at this gain: the gain step's own when it has MIN_PAIRS pairs (the blade's gain steps are not
-    exactly 1 dB everywhere), else the band's median."""
+def offset_for(m, gain=None, chan=None, cid=None):
+    """The offset to use: this cell's own when it has CELL_MIN_PAIRS pairs (two antennas can see each mast a few dB
+    differently, so cells of one band differ), else the band's at this gain step when that step has MIN_PAIRS pairs
+    (the blade's gain steps are not exactly 1 dB everywhere), else the band's median."""
+    if chan is not None and cid not in (None, ""):
+        c = (m.get("cells") or {}).get("%s:%s" % (chan, cid))
+        if c and c["n"] >= CELL_MIN_PAIRS:
+            return c["offset"]
     if gain is not None:
         s = (m.get("by_gain") or {}).get(gain_step(gain))
         if s and s["n"] >= MIN_PAIRS:
@@ -232,7 +242,7 @@ def suggest(tech, chan, cid=None, modem_dbm=None, target_level=TARGET_LEVEL, _mo
     return None, None
 
 
-def modem_scale(tech, chan, gain, level, _model=None, kind="level"):
+def modem_scale(tech, chan, gain, level, _model=None, kind="level", cid=None):
     """The power baseline: the blade's level put on the modem's dBm scale, so SDR and modem readings can be compared
     however the blade's gain moves. level - gain removes the gain (the blade's gain is in dB), and the band's
     learned offset (blade level - gain - modem power, from real pairs) lines it up with the modem.
@@ -245,7 +255,10 @@ def modem_scale(tech, chan, gain, level, _model=None, kind="level"):
     m = (_model if _model is not None else model(kind=kind)).get(band_of(tech, chan))
     if not m or m["n"] < MIN_PAIRS:
         return {"rel": round(rel, 1), "dbm": None, "spread": None, "n": (m or {}).get("n", 0)}
-    return {"rel": round(rel, 1), "dbm": round(rel - offset_for(m, gain), 1), "spread": m["spread"], "n": m["n"]}
+    c = (m.get("cells") or {}).get("%s:%s" % (chan, cid)) if cid not in (None, "") else None
+    own = bool(c and c["n"] >= CELL_MIN_PAIRS)
+    return {"rel": round(rel, 1), "dbm": round(rel - offset_for(m, gain, chan, cid), 1), "spread": m["spread"],
+            "n": c["n"] if own else m["n"], "own": own}
 
 
 def summary():
