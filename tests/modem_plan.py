@@ -339,6 +339,36 @@ def power_test():
           and G.offset_for(m, None) == 14.0)
 
 
+def decode_save():
+    """Saving decode settings must not hang (it saves while holding the dashboard lock) and must stick."""
+    import threading
+    import dashboard.state as S
+    S.FIELD_DIR = FIELD
+    from dashboard.api.decode import decode_action
+    from dashboard.api.lists import read_watch
+    from dashboard.api.base import settings
+
+    class Sup(object):
+        def running(self, n):
+            return True
+
+        def start(self, n):
+            return ""
+
+        def stop(self, n):
+            return ""
+    out = []
+    t = threading.Thread(target=lambda: out.append(decode_action(Sup(), {
+        "action": "settings", "full_every_s": "10", "lost_after": "3", "gsm_full_secs": "2.3", "gain": "30",
+        "power_test": True})), daemon=True)
+    t.start()
+    t.join(10)
+    check("decode settings save returns (no lock hang)", bool(out), out)
+    check("power test ticked stays ticked", settings()["decode"].get("power_test") is True
+          and read_watch()["settings"].get("power_test") is True)
+    check("no 'restart the service' note when the gain did not change", out and "restart" not in out[0], out)
+
+
 def main():
     plan_rules()
     calyx()
@@ -347,6 +377,7 @@ def main():
     dashboard()
     on_found()
     power_test()
+    decode_save()
     ok = all(RESULTS)
     print("%d/%d passed" % (sum(RESULTS), len(RESULTS)))
     return 0 if ok else 1

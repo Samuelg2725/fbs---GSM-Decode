@@ -12,7 +12,7 @@ import dashboard.state as S
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()        # re-entrant: decode/target actions save settings while holding it
 
 DEFAULTS = {
     # one Calyx (2G + 3G + 4G) and the Quectel (5G + 4G); Calyx 2 is not used for now ("off")
