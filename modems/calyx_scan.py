@@ -765,7 +765,11 @@ def main():
         while True:
             n += 1
             jobs = usual_jobs(rats, args)
-            pj = MP.calyx_jobs(MP.read(args.plan), n, args.plan_slot) if args.plan else None
+            plan = MP.read(args.plan) if args.plan else None
+            pj = MP.calyx_jobs(plan, n, args.plan_slot)
+            if not pj and (plan or {}).get("calyx") and MP._full_pass(plan, n):
+                C.info("pass %d: the usual full scan - every %dth pass, so cells that are not targets are found too"
+                       % (n, plan.get("full_every") or MP.FULL_EVERY))
             if pj:
                 jobs = pj
                 C.info("pass %d: following the targets - %s" % (n, ", ".join(job_name(r, b) for r, b in pj)))

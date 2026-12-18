@@ -7,7 +7,7 @@ P.targets = {
   query() { return "?sel=" + encodeURIComponent(this.sel || ""); },
   mount(el) {
     this.sel = store.get("tg-sel", "");
-    el.innerHTML = `<div class="row section"><button class="primary" id="ov-split" title="Calyx 1 = 2G + 3G + 4G, Quectel = 5G + 4G">Start the modems</button><button id="ov-mstop">Stop the modems</button><span class="spacer"></span><button class="danger" id="ov-all">Stop everything</button></div>
+    el.innerHTML = `<div class="row section"><button class="primary" id="ov-split" title="Calyx 1 = 2G + 3G + 4G, Quectel = 5G + 4G">Start the modems</button><button id="ov-mstop">Stop the modems</button><button id="ov-add" title="open the form to add one or more targets">&#43; Add targets</button><span class="spacer"></span><button class="danger" id="ov-all">Stop everything</button></div>
       <div class="section" id="tg-head"></div>
       <div class="grid g3 section" id="tg-focus">
         <div class="card"><h3><span class="dot" id="tf-mdot"></span>Modems<span class="spacer"></span><a href="#modems" class="muted" style="font-weight:400">Modems page</a></h3><div id="tf-mod"></div></div>
@@ -16,7 +16,7 @@ P.targets = {
           <div class="row" style="align-items:flex-start;gap:14px"><svg class="compass" id="tf-compass" viewBox="-100 -100 200 200" style="width:150px;height:150px"></svg><div style="flex:1;min-width:150px" id="tf-df"></div></div></div>
       </div>
       <div id="tg-list"></div><div id="tg-cells"></div>
-      <details class="card section" id="tg-add"><summary><b>Add targets</b> <span class="muted">- form, many at once, import a list, and the automatic settings</span></summary>
+      <details class="card section" id="tg-add"><summary><b>Add targets</b> <span class="muted">- one or several (+ add another), import a list, and the automatic settings</span></summary>
         <div class="grid g2" style="margin-top:10px">
         <div><div id="tg-form">${cellForm("target")}</div>
           <div class="hint">A target matches every cell that fits all the fields you fill in (blank = any). Give the network (2G / 3G / 4G / 5G) and channel so the modems search only there. Auto-decode puts matched cells on the decode list; auto-DF points DF at the strongest match when DF is idle.</div>
@@ -30,6 +30,7 @@ P.targets = {
       <div id="tg-log"></div>`;
     $("#ov-split").onclick = () => v2("modems", {action: "start", default: true});
     $("#ov-mstop").onclick = () => v2("modems", {action: "stop"});
+    $("#ov-add").onclick = () => { const d = $("#tg-add"); d.open = true; d.scrollIntoView({block: "start", behavior: "smooth"}); const c = $('[data-f="chan"]', d); if (c) setTimeout(() => c.focus(), 300); };
     $("#ov-all").onclick = () => { if (confirm("Stop every tool, modem and the decode service?")) post("/api/control", {action: "stop_all"}); };
     const form = $("#tg-form");
     bindCellForm(form, "target");

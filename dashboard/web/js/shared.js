@@ -2,52 +2,65 @@
 "use strict";
 
 // ------------------------------------------------------------------------------------------------ shared bits
-// one form for Decode, DF and Targets: Kind, Channel, PCI/BSIC/PSC, Cell ID, TAC/LAC, Operator, Label. "Add many"
-// repeats the same row of boxes, as many rows as you like, and sends them all at once.
+// one form for Decode, DF and Targets: Kind, Channel, PCI/BSIC/PSC, Cell ID, TAC/LAC, Operator, Label. "+ add
+// another" puts one more row under it (as many as you like); the button then sends them all at once.
 const CELL_KINDS = [["", "any"], ["LTE", "4G"], ["NR", "5G"], ["UMTS", "3G"], ["GSM", "2G"]];
-function cellRow(to, attr, many) {
+const FORM_GO = {decode: ["Decode it", "Decode all"], df: ["DF it", "DF the first heard"], target: ["Add target", "Add all targets"]};
+function cellRow(to, attr, many, tech) {
   const inp = (f, l, w, ph) => `<label class="field"><span>${l}</span><input class="${w}" ${attr}="${f}" placeholder="${ph || ""}"></label>`;
-  const dflt = to === "target" ? "" : "LTE";
+  const dflt = tech !== undefined ? tech : (to === "target" ? "" : "LTE");
   return `<div class="row end" ${many ? `data-mrow style="border-top:1px solid var(--line);padding-top:6px;margin-top:6px"` : ""}><label class="field"><span>Kind</span><select ${attr}="tech">${CELL_KINDS.map(k => `<option value="${k[0]}" ${k[0] === dflt ? "selected" : ""}>${k[1]}</option>`).join("")}</select></label>
     ${inp("chan", "Channel", "w90", "6400")}${inp("cid", "PCI / BSIC / PSC", "w70", "blank = all")}${inp("cell_id", "Cell ID", "w90")}${inp("tac", "TAC / LAC", "w70")}${inp("operator", "Operator", "w90", "O2")}${inp("label", "Label", "w120")}
     ${to === "target" ? `<label class="chk"><input type="checkbox" ${attr}="auto_decode"> auto-decode</label><label class="chk"><input type="checkbox" ${attr}="auto_df"> auto-DF</label>` : ""}
-    ${many ? `<button class="sm ghost" data-mdel title="Remove this row">&#10005;</button>` : `<button class="primary" data-go>${{decode: "Decode it", df: "DF it", target: "Add target"}[to]}</button>`}</div>`;
+    ${many ? `<button class="sm ghost" data-mdel title="Remove this row">&#10005;</button>` : ""}</div>`;
 }
 function cellForm(to) {
-  return cellRow(to, "data-f", false) +
-    `<details style="margin-top:8px"><summary class="muted" style="cursor:pointer">add many at once</summary>
-    <div data-mrows>${cellRow(to, "data-m", true).repeat(3)}</div>
-    <div class="row" style="margin-top:6px"><button data-madd>+ add row</button><button class="primary" data-many>${{decode: "Decode all", df: "DF the first heard", target: "Add all targets"}[to]}</button><span class="hint" style="margin:0">Empty rows are skipped.</span></div></details>`;
+  return `<div data-mrows>${cellRow(to, "data-f", false)}</div>
+    <div class="row" style="margin-top:6px"><button class="ghost" data-madd title="one more row - add several at once">+ add another</button><button class="primary" data-go>${FORM_GO[to][0]}</button></div>`;
 }
 function bindCellForm(box, to) {
   const get = (e) => !e ? undefined : e.type === "checkbox" ? e.checked : e.value.trim();
   const val = f => get($(`[data-f="${f}"]`, box));
   const flags = () => to === "target" ? {auto_decode: val("auto_decode"), auto_df: val("auto_df")} : {};
   const one = () => ({tech: val("tech"), chan: val("chan"), cid: val("cid"), cell_id: val("cell_id"), tac: val("tac"), operator: val("operator"), label: val("label")});
-  $("[data-go]", box).onclick = () => {
-    if (box.dataset.edit) { const id = box.dataset.edit, fields = Object.assign(one(), flags()); editCellForm(box, null); return v2("targets", {action: "set", id, fields}); }
-    return v2("spec", Object.assign({to, specs: [one()]}, flags()));
+  const rows = $("[data-mrows]", box), go = $("[data-go]", box);
+  const extra = () => $$("[data-mrow]", rows);
+  const relabel = () => { if (!box.dataset.edit) go.textContent = FORM_GO[to][extra().length ? 1 : 0]; };
+  const drop = el => el.parentNode && el.parentNode.removeChild(el);
+  const wire = () => { for (const b of $$("[data-mdel]", rows)) b.onclick = () => { drop(b.closest("[data-mrow]")); relabel(); }; };
+  const reset = () => {                                       // after a successful add: one empty row again
+    extra().forEach(drop);
+    for (const e of $$("[data-f]", box)) { if (e.dataset.f === "tech") continue; if (e.type === "checkbox") e.checked = false; else e.value = ""; }
+    relabel();
   };
-  const rows = $("[data-mrows]", box);
-  const wire = () => { for (const b of $$("[data-mdel]", rows)) b.onclick = () => { b.closest("[data-mrow]").remove(); if (!$("[data-mrow]", rows)) rows.insertAdjacentHTML("beforeend", cellRow(to, "data-m", true)); wire(); }; };
-  wire();
+  box._relabel = relabel;
   $("[data-madd]", box).onclick = () => {
-    const last = $$("[data-mrow]", rows).pop();
-    rows.insertAdjacentHTML("beforeend", cellRow(to, "data-m", true));
-    if (last) $(`[data-m="tech"]`, $$("[data-mrow]", rows).pop()).value = $(`[data-m="tech"]`, last).value;   // same kind as the row above
-    wire();
+    const last = extra().pop();
+    const tech = last ? $(`[data-m="tech"]`, last).value : val("tech");                         // same kind as the row above
+    rows.insertAdjacentHTML("beforeend", cellRow(to, "data-m", true, tech));
+    wire(); relabel();
+    const n = extra().pop(); if (n) $(`[data-m="chan"]`, n).focus();
   };
-  $("[data-many]", box).onclick = () => {
-    const specs = [];
-    $$("[data-mrow]", rows).forEach((r, n) => {
-      const g = f => get($(`[data-m="${f}"]`, r));
-      const sp = {tech: g("tech"), chan: g("chan"), cid: g("cid"), cell_id: g("cell_id"), tac: g("tac"), operator: g("operator"), label: g("label"), _line: n + 1};
-      if (!["chan", "cid", "cell_id", "tac", "operator", "label"].some(k => sp[k])) return;    // empty row
-      if (to === "target") { sp.auto_decode = g("auto_decode"); sp.auto_df = g("auto_df"); }
-      specs.push(sp);
-    });
-    if (!specs.length) return toast("fill in at least one row", true);
-    return v2("spec", {to, specs});
+  const filled = sp => ["chan", "cid", "cell_id", "tac", "operator", "label"].some(k => sp[k]);
+  go.onclick = async () => {
+    if (box.dataset.edit) { const id = box.dataset.edit, fields = Object.assign(one(), flags()); editCellForm(box, null); return v2("targets", {action: "set", id, fields}); }
+    let j;
+    if (!extra().length) j = await v2("spec", Object.assign({to, specs: [one()]}, flags()));
+    else {
+      const specs = [];
+      const first = Object.assign(one(), flags(), {_line: 1});
+      if (filled(first)) specs.push(first);
+      extra().forEach((r, n) => {
+        const g = f => get($(`[data-m="${f}"]`, r));
+        const sp = {tech: g("tech"), chan: g("chan"), cid: g("cid"), cell_id: g("cell_id"), tac: g("tac"), operator: g("operator"), label: g("label"), _line: n + 2};
+        if (!filled(sp)) return;                                                                // empty row: skipped
+        if (to === "target") { sp.auto_decode = g("auto_decode"); sp.auto_df = g("auto_df"); }
+        specs.push(sp);
+      });
+      if (!specs.length) return toast("fill in at least one row", true);
+      j = await v2("spec", {to, specs});
+    }
+    if (j && j.ok) reset();
   };
 }
 function editCellForm(box, t) {
@@ -59,7 +72,7 @@ function editCellForm(box, t) {
     if (e.type === "checkbox") e.checked = !!v; else e.value = v === null || v === undefined ? "" : v;
   }
   if (t) { box.dataset.edit = t.id; btn.textContent = "Save changes"; box.scrollIntoView({block: "center"}); }
-  else { delete box.dataset.edit; btn.textContent = btn.dataset.l; }
+  else { delete box.dataset.edit; btn.textContent = btn.dataset.l; if (box._relabel) box._relabel(); }
 }
 function cellActions(r) {
   return `<button class="sm ${r.df ? "on" : ""}" data-a="df" title="Direction-find this cell (one at a time)">DF</button>` +

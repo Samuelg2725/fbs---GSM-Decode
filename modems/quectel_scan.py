@@ -546,7 +546,11 @@ def main():
                         else "full sweep %s" % full)
                 C.info("  pass %d: %s" % (npass, what))
             cmd = "AT+QSCAN=%d,1" % mode
-            pq = MP.quectel_pass(MP.read(args.plan), npass) if args.plan else None
+            plan = MP.read(args.plan) if args.plan else None
+            pq = MP.quectel_pass(plan, npass)
+            if not pq and (plan or {}).get("quectel"):
+                C.info("  pass %d: the usual full scan - every %dth pass, so cells that are not targets are found too"
+                       % (npass, plan.get("full_every") or MP.FULL_EVERY))
             if pq:
                 cmd = "AT+QSCAN=%d,1" % {"lte": 1, "nr": 2, "both": 3}[pq[0]]
                 C.info("  pass %d: following the targets - %s" % (npass, {"lte": "4G", "nr": "5G", "both": "5G + 4G"}[

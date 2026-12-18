@@ -704,3 +704,12 @@ targets the Calyx and the Quectel duplicated 4G. `modems/plan.py build(targets, 
 (`plan["calyx"]["slots"]`, `calyx_jobs(plan, npass, slot)`, `calyx_scan.py --plan-slot`); a spare Calyx takes 4G.
 `dashboard/api/auto.py modems_in_use()` reads the roles (here or on the Pi). `covers(t, plan)` names the modem(s)
 on the Targets page. Tests: `tests/modem_plan.py` (61 checks). The Pi needs updating (calyx_scan, plan).
+
+**Add form: "+ add another" (18 Dec).** The shared cell form (`dashboard/web/js/shared.js cellForm / bindCellForm`;
+Targets, Decode, DF) no longer has a hidden "add many at once" block with three empty rows. It shows one row,
+then "+ add another" adds one row at a time (each with x). The button says "Add target" / "Decode it" / "DF it"
+with one row, and "Add all targets" / "Decode all" / "DF the first heard" with more. After a successful add
+(`spec` returns `ok`) the form clears back to one empty row, ready for the next. The Targets page has
+"+ Add targets" at the top (opens the form). The JSON import stays. The modem output now says when a pass is the
+usual full scan ("every 6th pass, so cells that are not targets are found too"), so a full scan while following
+targets is not a surprise.
