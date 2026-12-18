@@ -84,7 +84,7 @@ class Agent(object):
         jobs = self.sup.status()
         return {"agent": VERSION, "host": socket.gethostname(), "time": time.time(), "uptime": time.time() - T_START,
                 "modems": st, "jobs": {k: v for k, v in jobs.items() if k.startswith("m_")},
-                "load": os.getloadavg(), "temp": _cpu_temp(), "watch": sorted(W.WATCH["want"]),
+                "load": os.getloadavg(), "temp": _cpu_temp(), "cpu": _cpu_pct(), "watch": sorted(W.WATCH["want"]),
                 "auto": W.AUTO["log"][-10:], "heal": W.heal_state(), "throttled": _throttled(),
                 "plan": MP.describe(MP.read(os.path.join(self.field, "modem_plan.json")))}
 
@@ -118,6 +118,22 @@ def _throttled():
     except Exception:                                    # noqa: BLE001 - not a Pi, or no vcgencmd
         _THR[1] = None
     return _THR[1]
+
+
+_CPU_PREV = [None]
+
+
+def _cpu_pct():
+    """Whole-Pi CPU % since the last status call (the mini PC asks every couple of seconds)."""
+    try:
+        v = [int(x) for x in open("/proc/stat").readline().split()[1:8]]
+    except (OSError, ValueError):
+        return None
+    busy, total = sum(v) - v[3] - v[4], sum(v)
+    prev, _CPU_PREV[0] = _CPU_PREV[0], (busy, total)
+    if not prev or total <= prev[1]:
+        return None
+    return round(100.0 * (busy - prev[0]) / (total - prev[1]), 1)
 
 
 def _cpu_temp():

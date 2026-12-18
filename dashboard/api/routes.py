@@ -52,7 +52,8 @@ def live(sup):
     return {"time": time.strftime("%H:%M:%S"), "now": time.time(), "jobs": jobs, "host": os.uname().nodename,
             "sys": {"cpu": (snap.get("total") or {}).get("total"), "temp": snap.get("cpu_temp"),
                     "power": snap.get("power_w"), "mem": snap.get("mem"), "ncpu": snap.get("ncpu"),
-                    "load": snap.get("load")},
+                    "load": snap.get("load"), "per": [c.get("total") for c in snap.get("per_cpu") or []]},
+            "blade": RC.blade_users(sup),
             "df": {"mode": sup.df_mode, "key": tgt_df, "running": sup.running("df"), "bearing": bearing,
                    "true": true_of((bearing or {}).get("bearing"), gbrief),
                    "target": (df or {}).get("target"), "gain": getattr(sup, "df_gain_note", "")},
@@ -66,7 +67,13 @@ def live(sup):
             "rig": RC.summary(sup), "gps": gbrief, "array_page": bool(settings()["array"].get("show")),
             "hits": HITS[-10:], "modems_used": sum(1 for s in SLOTS if (settings()["modems"].get(s) or {}).get("role")
                                                    not in ("off", "")),
-            "pi": {"enabled": pi_on(), "ok": pi_state()["ok"]} if pi_on() else None}
+            "pi": _pi_brief() if pi_on() else None}
+
+
+def _pi_brief():
+    p, st = pi_state(), REMOTE.get("status") or {}
+    return {"enabled": True, "ok": p["ok"], "cpu": st.get("cpu"), "temp": st.get("temp"),
+            "load": (st.get("load") or [None])[0]}
 
 
 

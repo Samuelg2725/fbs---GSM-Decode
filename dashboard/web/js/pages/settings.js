@@ -7,9 +7,10 @@ P.targets = {
   query() { return "?sel=" + encodeURIComponent(this.sel || ""); },
   mount(el) {
     this.sel = store.get("tg-sel", "");
-    el.innerHTML = `<div class="section" id="tg-head"></div>
+    el.innerHTML = `<div class="row section"><button class="primary" id="ov-split" title="Calyx 1 = 2G + 3G + 4G, Quectel = 5G + 4G">Start the modems</button><button id="ov-mstop">Stop the modems</button><span class="spacer"></span><button class="danger" id="ov-all">Stop everything</button></div>
+      <div class="section" id="tg-head"></div>
       <div class="grid g3 section" id="tg-focus">
-        <div class="card"><h3><span class="dot" id="tf-mdot"></span>Modems<span class="spacer"></span><a href="#modems" class="muted" style="font-weight:400">Modems page</a></h3><div id="tf-mod"></div></div>
+        <div class="card"><h3><span class="dot" id="tf-mdot"></span>Modems<span class="spacer"></span><a href="#rig/modems" class="muted" style="font-weight:400">Modems page</a></h3><div id="tf-mod"></div></div>
         <div class="card"><h3><span class="dot" id="tf-ddot"></span>Decode (SDR)<span class="spacer"></span><a href="#decode" class="muted" style="font-weight:400">Decode page</a></h3><div id="tf-dec"></div></div>
         <div class="card"><h3><span class="dot" id="tf-fdot"></span>DF<span class="spacer"></span><a href="#df" class="muted" style="font-weight:400">DF page</a></h3>
           <div class="row" style="align-items:flex-start;gap:14px"><svg class="compass" id="tf-compass" viewBox="-100 -100 200 200" style="width:150px;height:150px"></svg><div style="flex:1;min-width:150px" id="tf-df"></div></div></div>
@@ -27,6 +28,9 @@ P.targets = {
           <div class="kv" id="tg-kv" style="margin-top:10px"></div><div id="tg-feeds" style="margin-top:10px"></div>
           <div class="hint">A server (Kestral) can push its list: <code>POST /api/v2/targets {"action":"replace","source":"kestral","targets":[...]}</code> - it replaces only that source's targets; your own stay.</div></div></div></details>
       <div id="tg-log"></div>`;
+    $("#ov-split").onclick = () => v2("modems", {action: "start", default: true});
+    $("#ov-mstop").onclick = () => v2("modems", {action: "stop"});
+    $("#ov-all").onclick = () => { if (confirm("Stop every tool, modem and the decode service?")) post("/api/control", {action: "stop_all"}); };
     const form = $("#tg-form");
     bindCellForm(form, "target");
     this.form = form;
@@ -100,7 +104,7 @@ P.targets = {
         <label class="chk"><input type="checkbox" data-f="adec" ${t.auto_decode ? "checked" : ""}> auto-decode</label><label class="chk"><input type="checkbox" data-f="adf" ${t.auto_df ? "checked" : ""}> auto-DF</label></div></div></div>`;
     $$("#tg-head [data-f]").forEach(b => {
       const a = b.dataset.f;
-      if (a === "df" || a === "dec") b.onclick = () => v2("target_now", {id: t.id, what: a === "df" ? "df" : "decode"});
+      if (a === "df" || a === "dec") b.onclick = () => bladeFor(a === "df" ? "df" : "decode") && v2("target_now", {id: t.id, what: a === "df" ? "df" : "decode"});
       else b.onchange = () => v2("targets", {action: "set", id: t.id, fields: a === "adec" ? {auto_decode: b.checked} : {auto_df: b.checked}});
     });
     function ts_count(j) { return (j.total || 0) > 1 ? ` <span class="faint">&middot; ${j.heard || 0} of ${j.total} targets heard</span>` : ""; }

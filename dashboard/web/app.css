@@ -272,3 +272,14 @@ tr.sel td { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .tf-dec { padding: 6px 0; border-bottom: 1px solid var(--line); }
 .tf-dec .kv { margin-top: 4px; }
 .tf-mod .dot { margin-right: 6px; }
+/* tabs inside a combined page (Rig, Settings) */
+.subtabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line2); margin: -4px 0 14px; flex-wrap: wrap; }
+.subtabs a { padding: 7px 14px; color: var(--muted); text-decoration: none; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.subtabs a.on { color: var(--text, #fff); border-bottom-color: var(--accent); }
+.subtabs a:hover { color: var(--text, #fff); }
+/* every CPU thread as a tiny bar in the top bar */
+.cores { display: inline-flex; align-items: flex-end; gap: 1px; height: 14px; vertical-align: -2px; margin: 0 2px; }
+.cores i { display: block; width: 3px; background: var(--accent2); border-radius: 1px; opacity: .85; }
+.cores i.warm { background: #e0a030; }
+.cores i.hot { background: #e0483c; }
+.pill [data-bstop] { padding: 0 5px; margin-left: 2px; line-height: 1.2; }

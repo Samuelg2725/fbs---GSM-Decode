@@ -75,6 +75,7 @@ function techsRole(slot, on) {
 }
 function paintTechs(c) { const on = roleTechs(c._role || ""); $$("[data-tech]", c).forEach(b => b.classList.toggle("on", on.includes(b.dataset.tech))); }
 function cellAction(a, r) {
+  if ((a === "df" || a === "decode") && !bladeFor(a)) return;
   if (a === "df") return v2("df_cell", {tech: r.tech, chan: r.chan, id: r.id, operator: r.operator, cell_id: r.cell_id});
   if (a === "decode") return v2("decode", {action: "add", tech: r.tech, chan: r.chan, id: r.id, modem_dbm: r.rsrp, label: r.operator || ""});
   if (a === "unwatch") return v2("decode", {action: "remove", keys: [r.key, r.tech + ":" + r.chan]});

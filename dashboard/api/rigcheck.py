@@ -112,6 +112,11 @@ def mini_pc(sup):
 
 
 # --------------------------------------------------------------------------------------------- blades
+def blade_users(sup):
+    """The running tools that hold the blade (the top bar's Blade: ...)."""
+    return _blade_users(sup)
+
+
 def _blade_users(sup):
     return [n for n in list(sup.procs) if sup.running(n) and (uses_blade(n) or n in ("array", "array_check"))]
 

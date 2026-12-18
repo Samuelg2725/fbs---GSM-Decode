@@ -4,11 +4,12 @@
 // ------------------------------------------------------------------------------------------------ app shell
 const LIVE = {d: null};
 const NAV = [
-  ["overview", "&#9673;", "Overview"], ["rigcheck", "&#10003;", "Rig check"], ["cells", "&#9638;", "Cells"], ["modems", "&#128225;", "Modems"],
-  ["targets", "&#9873;", "Targets"], ["decode", "&#9851;", "Decode"], ["df", "&#10148;", "DF"], ["array", "&#10070;", "Array (3 blades)"], ["tools", "&#9881;", "Tools / scans"],
-  ["wifi", "&#8776;", "Wi-Fi"], ["system", "&#9636;", "System"], ["files", "&#128193;", "Files / logs"],
-  ["settings", "&#9776;", "Settings"],
+  ["targets", "&#9873;", "Targets"], ["cells", "&#9638;", "Cells"], ["df", "&#10148;", "DF"], ["decode", "&#9851;", "Decode"],
+  ["wifi", "&#8776;", "Wi-Fi"], ["rig", "&#128225;", "Rig"], ["array", "&#10070;", "Array (3 blades)"], ["settings", "&#9881;", "Settings"],
 ];
+// old addresses -> where that page lives now (page, tab)
+const MOVED = {overview: ["targets"], rigcheck: ["rig", "rigcheck"], modems: ["rig", "modems"], system: ["rig", "system"],
+               tools: ["settings", "tools"], files: ["settings", "files"]};
 const P = {};
 let CUR = null, TIMER = null, LIVE_TIMER = null;
 
@@ -25,8 +26,10 @@ function buildNav() {
   document.documentElement.dataset.theme = store.get("theme", "dark");
 }
 function go() {
-  const name = (location.hash || "#overview").slice(1).split("?")[0];
-  const page = P[name] && (name !== "array" || SHOW_ARRAY) ? name : "overview";
+  let [name, sub] = (location.hash || "#targets").slice(1).split("?")[0].split("/");
+  if (MOVED[name]) { [name, sub] = MOVED[name]; history.replaceState(null, "", "#" + name + (sub ? "/" + sub : "")); }
+  const page = P[name] && (name !== "array" || SHOW_ARRAY) && NAV.some(n => n[0] === name) ? name : "targets";
+  if (sub && SUBPAGES[page]) P[page].sub = sub;
   document.body.classList.remove("side-open");
   if (CUR && P[CUR].unmount) P[CUR].unmount();
   clearInterval(TIMER);
@@ -64,7 +67,7 @@ async function pollLive() {
     LIVE.d = d;
     if (!!d.array_page !== SHOW_ARRAY) {
       SHOW_ARRAY = !!d.array_page; drawNav();
-      if (CUR === "array" && !SHOW_ARRAY) location.hash = "#overview";
+      if (CUR === "array" && !SHOW_ARRAY) location.hash = "#targets";
     }
     $("#conn").className = "dot on";
     $("#clock").textContent = d.time;
@@ -102,8 +105,8 @@ function hitPopup(h) {
     const b = e.target.closest("button");
     if (!b) return;
     if (b.dataset.a === "go") { store.set("tg-sel", h.target_id); if (P.targets) P.targets.sel = h.target_id; if (location.hash === "#targets") kick(); location.hash = "targets"; el.remove(); }
-    else if (b.dataset.a === "dec") { v2("decode", {action: "add", tech: h.tech, chan: h.chan, id: h.cid, modem_dbm: h.rsrp, label: h.label || "target"}); b.textContent = "decoding - see Decode"; b.disabled = true; }
-    else if (b.dataset.a === "df") { v2("df_cell", {tech: h.tech, chan: h.chan, id: h.cid, operator: h.operator, cell_id: h.cell_id}); b.textContent = "DF on it - see DF"; b.disabled = true; }
+    else if (b.dataset.a === "dec") { if (!bladeFor("decode")) return; v2("decode", {action: "add", tech: h.tech, chan: h.chan, id: h.cid, modem_dbm: h.rsrp, label: h.label || "target"}); b.textContent = "decoding - see Decode"; b.disabled = true; }
+    else if (b.dataset.a === "df") { if (!bladeFor("df")) return; v2("df_cell", {tech: h.tech, chan: h.chan, id: h.cid, operator: h.operator, cell_id: h.cell_id}); b.textContent = "DF on it - see DF"; b.disabled = true; }
     else if (b.dataset.a === "all") box.innerHTML = "";
     else if (b.dataset.x !== undefined) el.remove();
   };
@@ -125,24 +128,44 @@ function beep() {
     });
   } catch (e) { /* no sound: the pop-up is still there */ }
 }
+// ---- the one blade: what is using it, and asking before swapping (it never decodes and DFs at once)
+const BLADE_JOB = {df: "DF'ing", decode: "decoding", wifi: "Wi-Fi scan", wifi_watch: "Wi-Fi DF", array: "array", array_check: "array check"};
+function bladeName(n) { return BLADE_JOB[n] || n.replace(/_/g, " "); }
+function bladeFor(kind) {
+  const users = ((LIVE.d || {}).blade || []).filter(n => n !== kind);
+  if (!users.length || (LIVE.d || {}).blades > 1) return true;
+  const what = users.map(bladeName).join(" + ");
+  if (!confirm(`The blade is ${what} now - it can only do one thing at a time.\n\nStop ${what} and ${kind === "df" ? "DF" : "decode"} this instead?`)) return false;
+  for (const n of users) post("/api/control", {action: "stop", job: n}, true);
+  return true;
+}
+function coreBars(per) {
+  return `<span class="cores" title="every CPU thread, busiest is the tall one">${(per || []).map(v => `<i style="height:${Math.max(2, Math.min(100, v || 0))}%" class="${v >= 90 ? "hot" : v >= 60 ? "warm" : ""}"></i>`).join("")}</span>`;
+}
 function renderPills(d) {
   const j = d.jobs || {};
   const mods = ["m_calyx1", "m_calyx2", "m_quectel"].filter(k => j[k] && j[k].running).length;
   const c = d.cells || {};
   const s = d.sys || {};
   const pills = [];
-  pills.push(`<span class="pill link ${mods ? "ok" : ""}" data-go="modems"><span class="dot ${mods ? "on" : ""}"></span>Modems <b>${mods}/${d.modems_used || 3}</b> &middot; 2G <b>${c.GSM || 0}</b> 3G <b>${c.UMTS || 0}</b> 4G <b>${c.LTE || 0}</b> 5G <b>${c.NR || 0}</b></span>`);
-  const dc = d.decode || {};
-  pills.push(`<span class="pill link ${dc.running ? "ok" : ""} ${dc.stale ? "warn" : ""}" data-go="decode"><span class="dot ${dc.running ? "on" : ""}"></span>Decode <b>${dc.rows || 0}</b>${dc.alerts ? ` <span class="badge bad">${dc.alerts}</span>` : ""}${dc.round_s ? ` <span class="faint">${fx(dc.round_s, 1)}s/round</span>` : ""}</span>`);
-  const df = d.df || {};
+  if (d.targets) pills.push(`<span class="pill link ${d.targets_hit ? "bad" : ""}" data-go="targets">&#9873; Targets <b>${d.targets_hit}/${d.targets}</b> heard</span>`);
+  pills.push(`<span class="pill link ${mods ? "ok" : ""}" data-go="rig/modems"><span class="dot ${mods ? "on" : ""}"></span>Modems <b>${mods}/${d.modems_used || 3}</b> &middot; 2G <b>${c.GSM || 0}</b> 3G <b>${c.UMTS || 0}</b> 4G <b>${c.LTE || 0}</b> 5G <b>${c.NR || 0}</b></span>`);
+  const dc = d.decode || {}, df = d.df || {}, users = d.blade || [];
   const b = df.bearing;
-  pills.push(`<span class="pill link ${df.running ? "ok" : ""}" data-go="df"><span class="dot ${df.running ? "on" : ""}"></span>DF ${df.running ? `<b>${esc(df.key || df.mode)}</b>${b && isNum(b.bearing) ? ` <b>${fx(b.bearing, 0)}&deg;</b>` : ""}` : `<span class="faint">${esc(df.mode)}</span>`}</span>`);
-  if (d.targets) pills.push(`<span class="pill link ${d.targets_hit ? "bad" : ""}" data-go="targets">Targets <b>${d.targets_hit}/${d.targets}</b> heard</span>`);
-  const hot = s.temp >= 85 ? "bad" : s.temp >= 75 ? "warn" : "";
-  pills.push(`<span class="pill link" data-go="system">CPU <b>${fx(s.cpu, 0)}%</b>${isNum(s.temp) ? ` <span class="${hot}">&middot; <b>${fx(s.temp, 0)}&deg;C</b></span>` : ""}${isNum(s.power) ? ` &middot; <b>${fx(s.power, 1)} W</b>` : ""}</span>`);
-  if (d.rec && d.rec.on) pills.push(`<span class="pill bad link" data-go="files"><span class="dot bad"></span>REC ${esc(d.rec.label)} <b>${d.rec.rows}</b></span>`);
+  let blade = `<span class="faint">idle</span>`, go = "targets", cls = "";
+  if (users.includes("df")) { blade = `<b>DF</b> ${esc(df.key || df.mode)}${b && isNum(b.bearing) ? ` <b>${fx(b.bearing, 0)}&deg;</b>` : ""}`; go = "df"; cls = "ok"; }
+  else if (users.includes("decode")) { blade = `<b>decoding</b> ${dc.rows || 0} cell${dc.rows === 1 ? "" : "s"}${dc.round_s ? ` <span class="faint">${fx(dc.round_s, 1)}s/round</span>` : ""}`; go = "decode"; cls = dc.stale ? "warn" : "ok"; }
+  else if (users.length) { blade = `<b>${esc(users.map(bladeName).join(" + "))}</b>`; go = users.some(n => n.startsWith("wifi")) ? "wifi" : "rig/system"; cls = "ok"; }
+  pills.push(`<span class="pill link ${cls}" data-go="${go}" title="what the blade is doing - it does one thing at a time"><span class="dot ${users.length ? "on" : ""}"></span>Blade ${blade}${dc.alerts ? ` <span class="badge bad">${dc.alerts}</span>` : ""}${users.length ? ` <button class="sm ghost" data-bstop title="stop it">&#9632;</button>` : ""}</span>`);
+  const hot = t => t >= 85 ? "bad" : t >= 75 ? "warn" : "";
+  pills.push(`<span class="pill link" data-go="rig/system" title="mini PC: overall CPU, every thread, temperature, power">PC <b>${fx(s.cpu, 0)}%</b> ${coreBars(s.per)}${isNum(s.temp) ? ` <span class="${hot(s.temp)}"><b>${fx(s.temp, 0)}&deg;C</b></span>` : ""}${isNum(s.power) ? ` <span class="faint">${fx(s.power, 1)} W</span>` : ""}</span>`);
+  const pi = d.pi;
+  if (pi) pills.push(`<span class="pill link ${pi.ok ? "" : "bad"}" data-go="rig/modems" title="the Pi that runs the modems">Pi ${pi.ok ? `<b>${isNum(pi.cpu) ? fx(pi.cpu, 0) + "%" : "-"}</b>${isNum(pi.temp) ? ` <span class="${hot(pi.temp)}"><b>${fx(pi.temp, 0)}&deg;C</b></span>` : ""}` : "<b>not answering</b>"}</span>`);
+  if (d.rec && d.rec.on) pills.push(`<span class="pill bad link" data-go="settings/files"><span class="dot bad"></span>REC ${esc(d.rec.label)} <b>${d.rec.rows}</b></span>`);
   $("#pills").innerHTML = pills.join("");
-  $$("#pills [data-go]").forEach(p => p.onclick = () => { location.hash = p.dataset.go; });
+  $$("#pills [data-go]").forEach(p => p.onclick = e => { if (e.target.closest("[data-bstop]")) return; location.hash = p.dataset.go; });
+  const bs = $("#pills [data-bstop]");
+  if (bs) bs.onclick = () => { if (confirm("Stop " + users.map(bladeName).join(" + ") + "?")) users.forEach(n => post("/api/control", {action: "stop", job: n}, true)); };
   const nb = (k, v, cls) => { const e = $("#nb-" + k); if (!e) return; e.style.display = v ? "" : "none"; e.textContent = v || ""; e.className = "badge " + (cls || ""); };
   nb("decode", dc.alerts, "bad");
   nb("cells", (c.GSM || 0) + (c.UMTS || 0) + (c.LTE || 0) + (c.NR || 0));
