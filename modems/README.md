@@ -76,6 +76,20 @@ target changes what they scan without a restart:
 | 5G with a channel | its usual scan | 5G, band list set to the targets' bands |
 | several | each of the above in turn, every pass | 4G + 5G together when both are needed |
 
+**Sharing the work, so the modems do not scan the same thing.** 2G and 3G only a Calyx can do, 5G only the
+Quectel. 4G (both can) goes to whichever has less else to do:
+
+| Targets | Calyx | Quectel |
+|---|---|---|
+| only 4G | 4G bands | 4G bands (both look: quicker to spot) |
+| 4G + 5G | 4G bands | 5G only |
+| 2G / 3G + 4G | 2G / 3G only | 4G bands |
+| 2G / 3G + 4G + 5G | 2G / 3G only (a second Calyx with nothing to do takes 4G) | 4G + 5G in one sweep |
+
+With two Calyx in use (Calyx 1 and 2) the plan shares their jobs out, longest first, to the one with less to do;
+each scan reads its own share (`--plan-slot calyx1` / `calyx2`, added by the dashboard). The dashboard tells the
+plan which modems are in use (a role other than off), and the Targets page says which modem looks for each target.
+
 Every 6th pass is the modem's usual scan, so other cells are still found. A target with no technology does not
 change the plan. The Quectel's 5G band list is changed only when the plan changes (then a 5 s pause - a sweep
 straight after a band change has come back empty) and is put back to its usual list afterwards. The same goes

@@ -49,13 +49,27 @@ def auto_tick(sup):
 PLAN = {"plan": None, "pushed": None, "t_push": 0.0, "err": ""}   # the modems' target plan (modems/plan.py)
 
 
+def modems_in_use(sup):
+    """(Calyx slots in use, Quectel in use) from the modem roles - here or on the Pi. Unknown: 1 Calyx + Quectel."""
+    try:
+        from dashboard.api.modems import modems_state
+        slots = [s for s in modems_state(sup).get("slots") or [] if (s.get("role") or "") not in ("", "off")]
+    except Exception:                                    # noqa: BLE001
+        slots = []
+    if not slots:
+        return ["calyx1"], True
+    cal = [s["slot"] for s in slots if s["slot"].startswith("calyx")]
+    return cal, any(s["slot"] == "quectel" for s in slots)
+
+
 def plan_tick(sup, now=None):
     """Work out what the modems should scan from the targets; write ~/field/modem_plan.json (the scans read it
     every pass) and send it to the Pi when the modems run there. Sent again every minute in case the Pi restarted."""
     now = now or time.time()
     follow = settings()["auto"].get("modems_follow", True)
     ts = [t for t in read_targets() if t.get("tech")]
-    plan = MP.build(ts) if follow else {"off": True, "t": now}
+    cal, q = modems_in_use(sup)
+    plan = MP.build(ts, calyxes=cal, quectel=q) if follow else {"off": True, "t": now}
     changed = not MP.same(plan, PLAN["plan"])
     if changed:
         PLAN["plan"] = plan

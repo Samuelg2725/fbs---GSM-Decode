@@ -51,7 +51,25 @@ def plan_rules():
     p = MP.build([{"tech": "GSM"}])
     check("2G target, no channel: 900 and 1800", p["calyx"]["jobs"] == [["gsm", None], ["gsm", 2]], p["calyx"])
     p = MP.build([{"tech": "NR", "chan": 636666}, {"tech": "LTE", "chan": 6300}])
-    check("4G + 5G targets: Quectel both", p["quectel"]["rat"] == "both")
+    check("4G + 5G targets: Quectel 5G only, the Calyx takes 4G",
+          p["quectel"]["rat"] == "nr" and p["calyx"]["jobs"] == [["lte", 20]] and p["lte_on"] == "calyx", p)
+    p = MP.build([{"tech": "GSM", "chan": 649}, {"tech": "LTE", "chan": 6300}])
+    check("2G + 4G targets: Calyx 2G only, the Quectel takes 4G",
+          p["calyx"]["jobs"] == [["gsm", 2]] and p["quectel"]["rat"] == "lte" and p["quectel"]["lte_bands"] == "20", p)
+    tg = [{"tech": "GSM", "chan": 649}, {"tech": "LTE", "chan": 6300}, {"tech": "NR", "chan": 152690}]
+    p = MP.build(tg)
+    check("2G + 4G + 5G, one Calyx: Calyx 2G, Quectel 4G + 5G",
+          p["calyx"]["jobs"] == [["gsm", 2]] and p["quectel"]["rat"] == "both", p)
+    p = MP.build(tg, calyxes=["calyx1", "calyx2"])
+    check("... two Calyx: the spare Calyx takes 4G", p["calyx"]["slots"] == {"calyx1": [["gsm", 2]],
+                                                                             "calyx2": [["lte", 20]]}, p["calyx"])
+    check("... each Calyx reads its own share", MP.calyx_jobs(p, 1, "calyx2") == [("lte", 20)]
+          and MP.calyx_jobs(p, 1, "calyx1") == [("gsm", 2)])
+    check("... Targets page says who", MP.covers(tg[1], p) == "Calyx 2: 4G band 20 + Quectel: 4G band 20"
+          and MP.covers(tg[0], p) == "Calyx 1: 2G 1800", (MP.covers(tg[1], p), MP.covers(tg[0], p)))
+    p = MP.build([{"tech": "GSM"}, {"tech": "UMTS"}], calyxes=["calyx1", "calyx2"])
+    check("2G 900 + 1800 + 3G on two Calyx: shared out", sorted(len(v) for v in p["calyx"]["slots"].values()) == [1, 2],
+          p["calyx"]["slots"])
     p = MP.build([{"tech": "UMTS", "chan": 10612}])
     check("3G target: Calyx 3G, Quectel left alone", p["calyx"]["jobs"] == [["umts", None]] and p["quectel"] is None)
     p = MP.build([{"operator": "O2"}])
@@ -102,7 +120,7 @@ def run_calyx(plan, passes):
 
 def calyx():
     print("Calyx scan (pretend modem)")
-    p = MP.build([{"tech": "LTE", "chan": 6300}, {"tech": "GSM", "chan": 60}])
+    p = MP.build([{"tech": "LTE", "chan": 6300}, {"tech": "GSM", "chan": 60}], quectel=False)   # Calyx alone: all
     s = run_calyx(p, 6)
     check("passes 1-5 scan 2G whole and 4G band 20", s[:10] == [(0, None), (2, 20)] * 5, s[:10])
     check("pass 6 is its usual scan (all networks, then 2G 1800)", s[10:12] == [(3, None), (0, 2)], s[10:])
@@ -146,7 +164,7 @@ def quectel():
     sleep0 = time.sleep
     Q.time.sleep = lambda s: None
     path = os.path.join(FIELD, "plan_q.json")
-    MP.write(path, MP.build([{"tech": "NR", "chan": 636666}, {"tech": "LTE", "chan": 6300}]))
+    MP.write(path, MP.build([{"tech": "NR", "chan": 636666}, {"tech": "LTE", "chan": 6300}], calyxes=[]))  # no Calyx
     sys.argv = ["quectel_scan.py", "--rat", "nr", "--loop", "--uk", "--plan", path, "--no-color"]
     import io
     import contextlib

@@ -117,7 +117,8 @@ def target_focus(sup, t, rows, dec):
         mst = modems_state(sup)
     except Exception:                                    # noqa: BLE001
         mst = {"slots": []}
-    want = MP.covers(t)
+    from dashboard.api.auto import PLAN
+    want = MP.covers(t, PLAN["plan"])
     mods = []
     for s in mst.get("slots") or []:
         if s.get("role") in ("off", ""):
@@ -159,6 +160,8 @@ def targets_state(sup, sel=""):
     drows = {d.get("key"): d for d in dec.get("rows") or []}
     out = []
     now = time.time()
+    from dashboard.api.auto import PLAN                  # (auto imports this file)
+    plan_now = PLAN["plan"]
     for t in read_targets():
         hits = [r for r in rows if t["id"] in r.get("target_ids", [])
                 and r.get("t") and now - r["t"] <= HEARD_NOW_S]         # heard NOW; older = "last heard ... ago"
@@ -177,7 +180,7 @@ def targets_state(sup, sel=""):
                  last_heard=seen, ago_s=round(now - seen) if seen else None,
                  decode=", ".join(dstat), df=any(r.get("df") for r in hits), n_alerts=len(al),
                  last_alert=("%s: %s" % (al[-1]["kind"], al[-1]["text"])) if al else "",
-                 mismatch="; ".join(mism), search=MP.covers(t),
+                 mismatch="; ".join(mism), search=MP.covers(t, plan_now),
                  sdr_dbm=sdr["sdr_dbm"] if sdr else None, sdr_vs_modem=sdr.get("sdr_vs_modem") if sdr else None)
         out.append(x)
     out.sort(key=lambda x: (not x["heard"], -(x.get("priority") or 0), x.get("label") or ""))

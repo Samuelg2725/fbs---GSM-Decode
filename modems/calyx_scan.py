@@ -698,6 +698,8 @@ def main():
                     help="follow the targets: read this plan (modem_plan.json, written by the dashboard) before "
                          "every pass and scan what it asks for (e.g. only 4G band 20); every few passes, and when "
                          "the plan is empty, the usual --rat scan")
+    ap.add_argument("--plan-slot", default=None, metavar="SLOT",
+                    help="this Calyx's name in the plan (calyx1 / calyx2): with two Calyx the plan shares the work out")
     ap.add_argument("--raw", action="store_true", help="also print the modem's raw answer")
     ap.add_argument("--sdr", action="store_true",
                     help="then decode the same cells with the SDR (lte/decode.py) and show the comparison again")
@@ -763,7 +765,7 @@ def main():
         while True:
             n += 1
             jobs = usual_jobs(rats, args)
-            pj = MP.calyx_jobs(MP.read(args.plan), n) if args.plan else None
+            pj = MP.calyx_jobs(MP.read(args.plan), n, args.plan_slot) if args.plan else None
             if pj:
                 jobs = pj
                 C.info("pass %d: following the targets - %s" % (n, ", ".join(job_name(r, b) for r, b in pj)))

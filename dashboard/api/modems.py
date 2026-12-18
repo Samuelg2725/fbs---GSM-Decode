@@ -82,7 +82,7 @@ def slot_cmd(slot):
     lte = picked_bands(slot, "lte")
     return ([sys.executable, "modems/calyx_scan.py", "--loop"] + CALYX_ROLES[role][1] + (["--usb", usb] + auto if usb else [])
             + (["--lte-bands"] + [str(b) for b in lte] if lte else [])
-            + (["--gsm-bands"] + [str(b) for b in gsm] if gsm else []) + plan), None
+            + (["--gsm-bands"] + [str(b) for b in gsm] if gsm else []) + plan + ["--plan-slot", slot]), None
 
 
 
