@@ -69,7 +69,7 @@ P.decode = {
       actions: r => (r.watched ? `<button class="sm danger" data-a="rm">Remove</button>` : `<span class="faint">found on channel</span>`) + (r.id !== null && r.id !== undefined ? `<button class="sm" data-a="df">DF</button>` : ""),
       onAction: (a, r) => a === "rm" ? v2("decode", {action: "remove", keys: [r.key]}) : bladeFor("df") && v2("df_cell", {tech: r.tech, chan: r.chan, id: r.id}),
       rowCls: r => r.status === "lost" ? "bad" : r.watched ? "watch" : ""});
-    this.units = new Table($("#d-units"), {id: "dec-units", title: "Channels the blade hops", collapsed: false, maxh: "30vh", key: r => r.key, sig: () => 1,
+    this.units = new Table($("#d-units"), {id: "dec-units", title: "Channels the blade hops", collapsed: false, maxh: "30vh", key: r => r.key, sig: r => r.visits,
       cols: [{k: "tech", l: "Tech", f: v => techTag(v)}, {k: "key", l: "Channel"}, {k: "visits", l: "Visits", num: 1, title: "visits to this channel so far"},
         {k: "how", l: "Last visit", v: r => (r.last || {}).how, title: "full decode (records more, decodes identities) or quick check (which cells are there)"},
         {k: "took", l: "Took", num: 1, v: r => (r.last || {}).took, f: (v, r) => fs((r.last || {}).took), title: "the whole last visit, start to finish = Record + Processing"},

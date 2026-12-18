@@ -49,7 +49,11 @@ function stClass(s) {
   if (/watch|heard|channel/.test(s)) return "info";
   return "";
 }
-const stTag = s => s ? `<span class="st ${stClass(s)}">${esc(s)}</span>` : "";
+// decode status words in plain English (the service's own word stays in the tooltip)
+const ST_WORDS = {synced: ["signal, no ID yet", "the SDR hears this cell's sync but has not read its cell ID yet - usually a weak cell; it keeps trying"],
+  missing: ["missed last visit", "not heard on the last visit to its channel - if it stays missing it turns to lost"],
+  lost: ["lost", "not heard for several visits in a row"]};
+const stTag = s => { if (!s) return ""; const w = ST_WORDS[s]; return `<span class="st ${stClass(s)}"${w ? ` title="${esc(w[1])}"` : ""}>${esc(w ? w[0] : s)}</span>`; };
 function download(name, text, type) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([text], {type: type || "text/csv"}));

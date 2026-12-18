@@ -10,8 +10,8 @@ P.targets = {
     el.innerHTML = `<div class="row section"><button class="primary" id="ov-split" title="Calyx 1 = 2G + 3G + 4G, Quectel = 5G + 4G">Start the modems</button><button id="ov-mstop">Stop the modems</button><button id="ov-add" title="open the form to add one or more targets">&#43; Add targets</button><span class="spacer"></span><button class="danger" id="ov-all">Stop everything</button></div>
       <div class="section" id="tg-head"></div>
       <div class="grid g3 section" id="tg-focus">
-        <div class="card"><h3><span class="dot" id="tf-mdot"></span>Modems<span class="spacer"></span><a href="#modems" class="muted" style="font-weight:400">Modems page</a></h3><div id="tf-mod"></div></div>
-        <div class="card"><h3><span class="dot" id="tf-ddot"></span>Decode (SDR)<span class="spacer"></span><a href="#decode" class="muted" style="font-weight:400">Decode page</a></h3><div id="tf-dec"></div></div>
+        <div class="card"><h3><span class="dot" id="tf-mdot"></span>Modems - this target<span class="spacer"></span><a href="#modems" class="muted" style="font-weight:400">Modems page</a></h3><div id="tf-mod"></div></div>
+        <div class="card"><h3><span class="dot" id="tf-ddot"></span>Decode (SDR) - this target<span class="spacer"></span><a href="#decode" class="muted" style="font-weight:400">Decode page</a></h3><div id="tf-dec"></div></div>
         <div class="card"><h3><span class="dot" id="tf-fdot"></span>DF<span class="spacer"></span><a href="#df" class="muted" style="font-weight:400">DF page</a></h3>
           <div class="row" style="align-items:flex-start;gap:14px"><svg class="compass" id="tf-compass" viewBox="-100 -100 200 200" style="width:150px;height:150px"></svg><div style="flex:1;min-width:150px" id="tf-df"></div></div></div>
       </div>
