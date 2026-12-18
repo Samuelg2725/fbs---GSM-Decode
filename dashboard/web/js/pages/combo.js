@@ -3,7 +3,7 @@
 "use strict";
 
 const SUBPAGES = {
-  rig: [["rigcheck", "Rig check"], ["modems", "Modems"], ["system", "System (CPU, cores, temperatures)"]],
+  rig: [["rigcheck", "Rig check"], ["system", "System (CPU, cores, temperatures)"]],
   settings: [["settings", "Settings"], ["files", "Files / logs"], ["tools", "Manual scans / tools"]],
 };
 const SUBP = {};                       // the original pages, kept here so the combined page can show them

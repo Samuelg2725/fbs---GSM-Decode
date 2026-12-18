@@ -84,12 +84,12 @@ P.decode = {
       actions: r => `<button class="sm" data-a="hist" title="every visit to this channel: full decodes and quick checks, with times">History</button>`,
       onAction: (a, r) => visitHistory(r.key, this.lastLog || [])});
     this.alerts = new Table($("#d-alerts"), {id: "dec-alerts", title: "Alerts", maxh: "40vh", empty: "no alerts", key: r => r.t + r.key + r.kind,
-      onClear: () => v2("decode", {action: "clear_alerts"}),
+      onClear: () => v2("decode", {action: "clear_alerts"}), bulkClear: () => v2("decode", {action: "clear_alerts"}, true),
       cols: [{k: "t", l: "Time", f: v => hms(v)}, {k: "key", l: "Cell"}, {k: "kind", l: "Kind", f: v => stTag(v)}, {k: "text", l: "What happened", wrap: 1}],
       rowCls: r => r.kind === "changed" || r.kind === "clone" ? "bad" : ""});
     this.log = new LogView($("#d-log"), "decode", "Decode service output");
     this.visits = new Table($("#d-visits"), {id: "dec-visits", title: "Every visit (cycle log)", maxh: "45vh", collapsed: false, key: r => r.utc + r.unit + r.visit + r.kind,
-      onClear: () => v2("decode", {action: "clear_log"}),
+      onClear: () => v2("decode", {action: "clear_log"}), bulkClear: () => v2("decode", {action: "clear_log"}, true),
       cols: [{k: "utc", l: "UTC"}, {k: "unit", l: "Channel"}, {k: "visit", l: "#", num: 1}, {k: "how", l: "Kind", f: (v, r) => r.kind === "alert" ? stTag("alert") : esc(v)},
         {k: "took_s", l: "Took s", num: 1, title: "the whole visit"}, {k: "air_s", l: "Air s", num: 1, title: "seconds of signal recorded"}, {k: "msps", l: "Msps", num: 1, title: "sample rate"},
         {k: "samples", l: "Samples", num: 1, title: "number of samples = Air s x Msps x 1,000,000"}, {k: "captures", l: "Recordings", num: 1, hide: 1, title: "how many separate recordings made up the air"}, {k: "radio_s", l: "Getting samples s", num: 1, title: "time spent getting the samples from the radio - short because the radio streams non-stop and the air is already waiting"},

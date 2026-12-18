@@ -5,10 +5,10 @@
 const LIVE = {d: null};
 const NAV = [
   ["targets", "&#9873;", "Targets"], ["cells", "&#9638;", "Cells"], ["df", "&#10148;", "DF"], ["decode", "&#9851;", "Decode"],
-  ["wifi", "&#8776;", "Wi-Fi"], ["rig", "&#128225;", "Rig"], ["array", "&#10070;", "Array (3 blades)"], ["settings", "&#9881;", "Settings"],
+  ["wifi", "&#8776;", "Wi-Fi"], ["modems", "&#128225;", "Modems"], ["rig", "&#9636;", "Rig"], ["array", "&#10070;", "Array (3 blades)"], ["settings", "&#9881;", "Settings"],
 ];
 // old addresses -> where that page lives now (page, tab)
-const MOVED = {overview: ["targets"], rigcheck: ["rig", "rigcheck"], modems: ["rig", "modems"], system: ["rig", "system"],
+const MOVED = {overview: ["targets"], rigcheck: ["rig", "rigcheck"], system: ["rig", "system"],
                tools: ["settings", "tools"], files: ["settings", "files"]};
 const P = {};
 let CUR = null, TIMER = null, LIVE_TIMER = null;
@@ -18,8 +18,22 @@ function drawNav() {
   $("#nav").innerHTML = NAV.filter(n => n[0] !== "array" || SHOW_ARRAY).map(([k, ico, l]) => `<a href="#${k}" data-p="${k}"><span class="ico">${ico}</span><span class="lbl">${l}</span><span class="badge" id="nb-${k}" style="display:none"></span></a>`).join("");
   $$("#nav a").forEach(a => a.classList.toggle("on", a.dataset.p === CUR));
 }
+function clearPage() {
+  if (!confirm("Clear every table on this page?\n\nTargets, learned gains and files are kept. Cells come back only when they are heard again.")) return;
+  for (const t of TABLES) if (document.body.contains(t.el)) t.clear(true);
+  toast("page cleared");
+}
+function clearAll() {
+  if (!confirm("Clear every table on every page?\n\nTargets, learned gains and files are kept. Cells come back only when they are heard again.")) return;
+  store.set("clear-all-at", Date.now());
+  for (const t of TABLES) if (document.body.contains(t.el)) { t.s.clearedAt = clearAllAt(); t.clear(true); }
+  v2("decode", {action: "clear_alerts"}, true); v2("decode", {action: "clear_log"}, true);
+  toast("every table cleared");
+}
 function buildNav() {
   drawNav();
+  $("#clr-page").onclick = clearPage;
+  $("#clr-all").onclick = clearAll;
   $("#side-toggle").onclick = () => { document.body.classList.toggle("side-small"); store.set("side-small", document.body.classList.contains("side-small")); };
   $("#menu-btn").onclick = () => document.body.classList.toggle("side-open");
   if (store.get("side-small", false)) document.body.classList.add("side-small");
@@ -147,7 +161,7 @@ function bladeFor(kind) {
   return true;
 }
 function coreBars(per) {
-  return `<span class="cores" title="every CPU thread, busiest is the tall one">${(per || []).map(v => `<i style="height:${Math.max(2, Math.min(100, v || 0))}%" class="${v >= 90 ? "hot" : v >= 60 ? "warm" : ""}"></i>`).join("")}</span>`;
+  return `<span class="tcores" title="every CPU thread, busiest is the tall one">${(per || []).map(v => `<i style="height:${Math.max(2, Math.min(100, v || 0))}%" class="${v >= 90 ? "hot" : v >= 60 ? "warm" : ""}"></i>`).join("")}</span>`;
 }
 function renderPills(d) {
   const j = d.jobs || {};
@@ -156,7 +170,7 @@ function renderPills(d) {
   const s = d.sys || {};
   const pills = [];
   if (d.targets) pills.push(`<span class="pill link ${d.targets_hit ? "bad" : ""}" data-go="targets">&#9873; Targets <b>${d.targets_hit}/${d.targets}</b> heard</span>`);
-  pills.push(`<span class="pill link ${mods ? "ok" : ""}" data-go="rig/modems"><span class="dot ${mods ? "on" : ""}"></span>Modems <b>${mods}/${d.modems_used || 3}</b> &middot; 2G <b>${c.GSM || 0}</b> 3G <b>${c.UMTS || 0}</b> 4G <b>${c.LTE || 0}</b> 5G <b>${c.NR || 0}</b></span>`);
+  pills.push(`<span class="pill link ${mods ? "ok" : ""}" data-go="modems"><span class="dot ${mods ? "on" : ""}"></span>Modems <b>${mods}/${d.modems_used || 3}</b> &middot; 2G <b>${c.GSM || 0}</b> 3G <b>${c.UMTS || 0}</b> 4G <b>${c.LTE || 0}</b> 5G <b>${c.NR || 0}</b></span>`);
   const dc = d.decode || {}, df = d.df || {}, users = d.blade || [];
   const b = df.bearing;
   let blade = `<span class="faint">idle</span>`, go = "targets", cls = "";
@@ -169,7 +183,7 @@ function renderPills(d) {
   const hot = t => t >= 85 ? "bad" : t >= 75 ? "warn" : "";
   pills.push(`<span class="pill link" data-go="rig/system" title="mini PC: overall CPU, every thread, temperature, power">PC <b>${fx(s.cpu, 0)}%</b> ${coreBars(s.per)}${isNum(s.temp) ? ` <span class="${hot(s.temp)}"><b>${fx(s.temp, 0)}&deg;C</b></span>` : ""}${isNum(s.power) ? ` <span class="faint">${fx(s.power, 1)} W</span>` : ""}</span>`);
   const pi = d.pi;
-  if (pi) pills.push(`<span class="pill link ${pi.ok ? "" : "bad"}" data-go="rig/modems" title="the Pi that runs the modems">Pi ${pi.ok ? `<b>${isNum(pi.cpu) ? fx(pi.cpu, 0) + "%" : "-"}</b>${isNum(pi.temp) ? ` <span class="${hot(pi.temp)}"><b>${fx(pi.temp, 0)}&deg;C</b></span>` : ""}` : "<b>not answering</b>"}</span>`);
+  if (pi) pills.push(`<span class="pill link ${pi.ok ? "" : "bad"}" data-go="modems" title="the Pi that runs the modems">Pi ${pi.ok ? `<b>${isNum(pi.cpu) ? fx(pi.cpu, 0) + "%" : "-"}</b>${isNum(pi.temp) ? ` <span class="${hot(pi.temp)}"><b>${fx(pi.temp, 0)}&deg;C</b></span>` : ""}` : "<b>not answering</b>"}</span>`);
   if (d.rec && d.rec.on) pills.push(`<span class="pill bad link" data-go="settings/files"><span class="dot bad"></span>REC ${esc(d.rec.label)} <b>${d.rec.rows}</b></span>`);
   $("#pills").innerHTML = pills.join("");
   $$("#pills [data-go]").forEach(p => p.onclick = e => { if (e.target.closest("[data-bstop]")) return; location.hash = p.dataset.go; });

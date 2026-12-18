@@ -2,6 +2,8 @@
 "use strict";
 
 // ------------------------------------------------------------------------------------------------ Table
+const TABLES = new Set();                     // every table made, so "Clear page" / "Clear all" can reach them
+const clearAllAt = () => store.get("clear-all-at", 0);
 class Table {
   /* o: {id, title, cols:[{k, l, f(v,r), v(r), num, hide, title, wrap}], key(r), rowCls(r), actions(r),
    *     onAction(a, r, btn), onRow(r), onClear(), sig(r), group, maxh, empty, extra, csv, note} */
@@ -20,8 +22,7 @@ class Table {
       <select class="grp" title="Group rows by a column"><option value="">no grouping</option>${o.cols.map(c => `<option value="${esc(c.k)}">by ${esc(c.l)}</option>`).join("")}</select>
       <button class="ghost cols" title="Show / hide columns">&#9783; columns</button>
       <button class="ghost csv" title="Download the rows shown as CSV">&#8681; CSV</button>
-      <button class="ghost clr" title="${o.onClear ? "Clear this table" : "Hide the rows shown now - rows that change or are new still appear"}">&#10007; clear</button>
-      <button class="ghost unclr" title="Show the cleared rows again" style="display:none">&#8634; show cleared</button></span></div>
+      <button class="ghost clr" title="${o.onClear ? "Clear this table" : "Clear this table - only cells heard again (or new ones) come back"}">&#10007; clear</button></span></div>
       ${o.extra ? `<div class="tbl-extra">${o.extra}</div>` : ""}
       <div class="tbl-body"><table><thead></thead><tbody></tbody></table></div>`;
     parent.appendChild(el);
@@ -31,11 +32,9 @@ class Table {
     $(".grp", el).onchange = e => { this.s.group = e.target.value; this.s.gclosed = {}; this.save(); this.render(); };
     $(".csv", el).onclick = () => this.csv();
     $(".cols", el).onclick = e => this.colMenu(e.target);
-    $(".clr", el).onclick = () => {
-      if (this.o.onClear) { this.o.onClear(); }
-      else { for (const r of this.view) this.s.cleared[this.o.key(r)] = this.sig(r); this.trimCleared(); this.save(); this.render(); }
-    };
-    $(".unclr", el).onclick = () => { this.s.cleared = {}; this.save(); this.render(); };
+    $(".clr", el).onclick = () => this.clear(false);
+    for (const t of TABLES) if (!document.body.contains(t.el)) TABLES.delete(t);   // tables of pages left
+    TABLES.add(this);
     $("thead", el).onclick = e => {
       const th = e.target.closest("th[data-k]"); if (!th) return;
       const k = th.dataset.k; const i = this.s.sort.findIndex(x => x[0] === k);
@@ -58,11 +57,21 @@ class Table {
     };
   }
   sig(r) { return this.o.sig ? this.o.sig(r) : JSON.stringify(r); }
+  /* Clear: a table whose rows live on the rig (alerts, logs, targets...) asks the rig to delete them; any other
+     table forgets the rows it has now for good - a row only comes back when it changes (a cell heard again).
+     bulk = from "Clear page" / "Clear all": tables with o.bulk === false (targets, learned gains, files) are left. */
+  clear(bulk) {
+    if (bulk && this.o.bulk === false) return;
+    if (this.o.onClear) { if (bulk && this.o.bulkClear) this.o.bulkClear(); else if (!bulk) this.o.onClear(); return; }
+    for (const r of this.rows) this.s.cleared[this.o.key(r)] = this.sig(r);
+    this.trimCleared(); this.save(); this.render();
+  }
   trimCleared() { const k = Object.keys(this.s.cleared); if (k.length > 3000) for (const x of k.slice(0, k.length - 3000)) delete this.s.cleared[x]; }
   save() { store.set("tbl:" + this.o.id, this.s); }
   val(c, r) { return c.v ? c.v(r) : r[c.k]; }
   set(rows, note) {
     this.rows = rows || [];
+    if ((this.s.clearedAt || 0) < clearAllAt()) { this.s.clearedAt = clearAllAt(); this.clear(true); }
     if (note !== undefined) $(".note", this.el).textContent = note || "";
     this.render();
   }
@@ -101,7 +110,6 @@ class Table {
     const rows = this.sorted(this.filtered());
     const nclr = this.rows.length - this.filtered().length;
     $(".cnt", el).textContent = rows.length === this.rows.length ? `(${rows.length})` : `(${rows.length} of ${this.rows.length})`;
-    $(".unclr", el).style.display = Object.keys(this.s.cleared).length ? "" : "none";
     const si = k => { const i = this.s.sort.findIndex(s => s[0] === k); return i < 0 ? "" : `<span class="si">${this.s.sort[i][1] > 0 ? "&#9650;" : "&#9660;"}${this.s.sort.length > 1 ? i + 1 : ""}</span>`; };
     $("thead", el).innerHTML = "<tr>" + cols.map(c => `<th data-k="${esc(c.k)}" title="${esc(c.title || "")}" class="${c.num ? "right" : ""}">${esc(c.l)}${si(c.k)}</th>`).join("") + (this.o.actions ? `<th class="act"></th>` : "") + "</tr>";
     this.view = [];
@@ -128,7 +136,7 @@ class Table {
     } else {
       for (const r of rows) out.push(rowHtml(r));
     }
-    $("tbody", el).innerHTML = out.length ? out.join("") : `<tr><td colspan="${ncol}" class="empty">${esc(nclr && this.rows.length ? "all rows cleared - press ↺ show cleared" : this.o.empty)}</td></tr>`;
+    $("tbody", el).innerHTML = out.length ? out.join("") : `<tr><td colspan="${ncol}" class="empty">${esc(nclr && this.rows.length ? "cleared - new rows appear here" : this.o.empty)}</td></tr>`;
   }
   colMenu(btn) {
     $$(".menu").forEach(m => m.remove());
@@ -141,7 +149,7 @@ class Table {
     m.onchange = e => { const k = e.target.dataset.k; this.s.hidden = this.s.hidden.filter(x => x !== k); if (!e.target.checked) this.s.hidden.push(k); this.save(); this.render(); };
     m.onclick = e => {
       const x = e.target.dataset.x; if (!x) return;
-      if (x === "all") this.s.hidden = []; else { this.s = {sort: [], group: this.o.group || "", hidden: this.o.cols.filter(c => c.hide).map(c => c.k), collapsed: false, filter: "", gclosed: {}, cleared: {}}; $(".filter", this.el).value = ""; $(".grp", this.el).value = this.s.group; this.el.classList.remove("collapsed"); }
+      if (x === "all") this.s.hidden = []; else { this.s = {sort: [], group: this.o.group || "", hidden: this.o.cols.filter(c => c.hide).map(c => c.k), collapsed: false, filter: "", gclosed: {}, cleared: this.s.cleared, clearedAt: this.s.clearedAt}; $(".filter", this.el).value = ""; $(".grp", this.el).value = this.s.group; this.el.classList.remove("collapsed"); }
       this.save(); this.render(); m.remove();
     };
     setTimeout(() => document.addEventListener("click", function off(e) { if (!m.contains(e.target)) { m.remove(); document.removeEventListener("click", off); } }), 0);

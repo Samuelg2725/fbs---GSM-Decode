@@ -278,12 +278,13 @@ tr.sel td { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .subtabs a.on { color: var(--text, #fff); border-bottom-color: var(--accent); }
 .subtabs a:hover { color: var(--text, #fff); }
 /* every CPU thread as a tiny bar in the top bar */
-.cores { display: inline-flex; align-items: flex-end; gap: 1px; height: 14px; vertical-align: -2px; margin: 0 2px; }
-.cores i { display: block; width: 3px; background: var(--accent2); border-radius: 1px; opacity: .85; }
-.cores i.warm { background: #e0a030; }
-.cores i.hot { background: #e0483c; }
+.tcores { display: inline-flex; align-items: flex-end; gap: 1px; height: 14px; vertical-align: -2px; margin: 0 2px; }
+.tcores i { display: block; width: 3px; background: var(--accent2); border-radius: 1px; opacity: .85; }
+.tcores i.warm { background: #e0a030; }
+.tcores i.hot { background: #e0483c; }
 .pill [data-bstop] { padding: 0 5px; margin-left: 2px; line-height: 1.2; }
 .onfound { align-self: center; }
 .onfound button { padding: 2px 8px; font-size: 12px; }
 .hp-auto { margin-top: 6px; font-size: 12px; }
 .hp-auto.warn { color: var(--warn); }
+.top-right .ghost.sm { padding: 2px 8px; font-size: 12px; }

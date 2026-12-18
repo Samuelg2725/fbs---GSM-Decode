@@ -10,7 +10,7 @@ P.targets = {
     el.innerHTML = `<div class="row section"><button class="primary" id="ov-split" title="Calyx 1 = 2G + 3G + 4G, Quectel = 5G + 4G">Start the modems</button><button id="ov-mstop">Stop the modems</button><span class="spacer"></span><button class="danger" id="ov-all">Stop everything</button></div>
       <div class="section" id="tg-head"></div>
       <div class="grid g3 section" id="tg-focus">
-        <div class="card"><h3><span class="dot" id="tf-mdot"></span>Modems<span class="spacer"></span><a href="#rig/modems" class="muted" style="font-weight:400">Modems page</a></h3><div id="tf-mod"></div></div>
+        <div class="card"><h3><span class="dot" id="tf-mdot"></span>Modems<span class="spacer"></span><a href="#modems" class="muted" style="font-weight:400">Modems page</a></h3><div id="tf-mod"></div></div>
         <div class="card"><h3><span class="dot" id="tf-ddot"></span>Decode (SDR)<span class="spacer"></span><a href="#decode" class="muted" style="font-weight:400">Decode page</a></h3><div id="tf-dec"></div></div>
         <div class="card"><h3><span class="dot" id="tf-fdot"></span>DF<span class="spacer"></span><a href="#df" class="muted" style="font-weight:400">DF page</a></h3>
           <div class="row" style="align-items:flex-start;gap:14px"><svg class="compass" id="tf-compass" viewBox="-100 -100 200 200" style="width:150px;height:150px"></svg><div style="flex:1;min-width:150px" id="tf-df"></div></div></div>
@@ -66,7 +66,7 @@ P.targets = {
         return v2("targets", {action: "set", id: r.id, fields: a === "adec" ? {auto_decode: b.checked} : {auto_df: b.checked}});
       },
       rowCls: r => (r.heard ? "target" : "") + (r.id === this.sel ? " sel" : ""),
-      onClear: () => confirm("Remove every target (all sources)?") && v2("targets", {action: "clear"})});
+      bulk: false, onClear: () => confirm("Remove every target (all sources)?") && v2("targets", {action: "clear"})});
     this.cells = new Table($("#tg-cells"), {id: "tg-cells", title: "Cells matching any target now", maxh: "40vh", collapsed: true, cols: CELL_COLS, actions: cellActions, onAction: cellAction, rowCls: cellRowCls, empty: "no target is heard right now", sig: r => r.seen + r.decode + r.sdr_dbm});
     this.log = new Table($("#tg-log"), {id: "tg-log", title: "Automatic actions", maxh: "30vh", collapsed: true, key: r => r.t + r.text, sig: () => 1, empty: "nothing done automatically yet",
       cols: [{k: "t", l: "Time"}, {k: "text", l: "What"}]});
@@ -209,7 +209,7 @@ P.settings = {
     $("#st-limes").addEventListener("change", e => { const s = e.target.dataset.lime; if (s !== undefined) v2("settings", {limes: {[s]: e.target.value}}); });
     this.gain = new Table($("#st-gain"), {id: "set-gain", title: "Learned gain (modem power -> blade gain, per band)", key: r => r.band, sig: () => 1, empty: "nothing learned yet - it learns while the decode service runs next to the modems",
       cols: [{k: "band", l: "Band"}, {k: "offset", l: "Offset dB", num: 1, title: "blade level - gain - modem power"}, {k: "n", l: "Pairs", num: 1}, {k: "spread", l: "Spread dB", num: 1}, {k: "last", l: "Last"}],
-      onClear: () => confirm("Forget every learned gain?") && v2("gain_clear", {})});
+      bulk: false, onClear: () => confirm("Forget every learned gain?") && v2("gain_clear", {})});
   },
   update(j) {
     const s = j.settings || {};

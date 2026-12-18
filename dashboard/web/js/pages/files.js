@@ -22,7 +22,7 @@ P.files = {
         else if (a === "del") { if (confirm((kind === "log" ? "Empty " : "Delete ") + r.name + "?")) kind === "pcap" ? post("/api/pcap_delete", {name: r.name}) : v2("file_delete", {kind, name: r.name}); }
         else if (a === "view") getJ("/api/v2/part/log?n=1500&job=" + encodeURIComponent(r.name.replace(/\.log$/, ""))).then(x => modal(r.name, `<pre class="term" style="max-height:72vh">${esc((x.lines || []).join("\n"))}</pre>`));
       },
-      onClear: kind === "pcap" ? () => confirm("Delete EVERY pcap?") && post("/api/pcap_clear", {}) : undefined});
+      bulk: kind === "pcap" ? false : undefined, onClear: kind === "pcap" ? () => confirm("Delete EVERY pcap?") && post("/api/pcap_clear", {}) : undefined});
     this.pcap = fileTable("files-pcap", "#f-pcap", "pcap files (open in Wireshark)", "pcap", true);
     this.iq = fileTable("files-iq", "#f-iq", "Raw IQ (SigMF)", "iq", true);
     this.logsT = fileTable("files-logs", "#f-logs", "Tool logs (terminal output)", "log", true);
