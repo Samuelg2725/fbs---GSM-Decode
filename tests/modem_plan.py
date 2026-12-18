@@ -406,6 +406,42 @@ def decode_save():
     check("no 'restart the service' note when the gain did not change", out and "restart" not in out[0], out)
 
 
+def target_flags():
+    print("targets: no copies, the cell flag toggles, no pop-up for a cell you just flagged")
+    import json
+    import dashboard.state as S
+    S.FIELD_DIR = FIELD
+    import dashboard.api.base as B
+    from dashboard.api.targets import targets_action
+    from dashboard.api.lists import read_targets
+    targets_action(None, {"action": "clear"})
+    cell = {"tech": "LTE", "chan": 6300, "cid": 21, "operator": "Vodafone", "label": "Vodafone 4G 6300/21"}
+    for _ in range(3):
+        targets_action(None, {"action": "add", "target": dict(cell)})
+    check("adding the same cell 3 times keeps one target", len(read_targets()) == 1, read_targets())
+    r = targets_action(None, {"action": "add", "target": dict(cell)})
+    check("says it is already a target", "already" in r["msg"], r["msg"])
+    with open(B.fpath("targets.json")) as fh:                  # an older list holding copies
+        doc = json.load(fh)
+    doc["targets"] = [dict(doc["targets"][0], id="x%d" % i) for i in range(4)]
+    with open(B.fpath("targets.json"), "w") as fh:
+        json.dump(doc, fh)
+    check("copies already in the file show as one", len(read_targets()) == 1, read_targets())
+    targets_action(None, {"action": "clear"})
+    r = targets_action(None, {"action": "flag", "target": dict(cell)})
+    ts = read_targets()
+    check("flag on a cell: one target", len(ts) == 1 and r["msg"] == "target added", r["msg"])
+    check("just flagged: counted as heard now (no 'target found' pop-up)", B.TSEEN.get(ts[0]["id"], 0) > 0)
+    r = targets_action(None, {"action": "flag", "target": dict(cell)})
+    check("flag again: target removed", read_targets() == [] and "no longer" in r["msg"], r["msg"])
+    targets_action(None, {"action": "add", "target": {"tech": "LTE", "chan": 6300}})
+    targets_action(None, {"action": "flag", "target": dict(cell)})
+    targets_action(None, {"action": "flag", "target": dict(cell)})
+    check("flag off leaves a wider target (whole channel) alone", len(read_targets()) == 1
+          and read_targets()[0].get("cid") is None, read_targets())
+    targets_action(None, {"action": "clear"})
+
+
 def cell_offsets():
     """A cell with 10+ pairs uses its own offset; a new cell of the same band uses the band's."""
     import core.gain_learn as G
@@ -427,6 +463,7 @@ def main():
     on_found()
     power_test()
     decode_save()
+    target_flags()
     cell_offsets()
     ok = all(RESULTS)
     print("%d/%d passed" % (sum(RESULTS), len(RESULTS)))

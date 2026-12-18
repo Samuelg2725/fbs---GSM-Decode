@@ -104,6 +104,9 @@ function showHits(d) {
     if (HIT_SEEN.has(h.id)) continue;
     HIT_SEEN.add(h.id);
     if (HIT_FIRST && isNum(d.now) && d.now - h.t > 180) continue;   // old news when the page opened
+    const box = $("#hitpops");
+    if (box && Array.from(box.querySelectorAll(".hitpop")).some(c => c._hit && c._hit.key === h.key)) continue;
+    if (HIT_MORE.some(x => x.key === h.key)) continue;
     hitPopup(h);
     n++;
   }

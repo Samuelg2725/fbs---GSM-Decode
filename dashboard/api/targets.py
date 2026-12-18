@@ -8,7 +8,7 @@ from dashboard.api.base import AUTO, HEARD_NOW_S, TSEEN, _CELL_CACHE, _LOCK, _re
 from dashboard.api.cells import cells_rows
 from dashboard.api.channels import _mhz
 from dashboard.api.decode import decode_action
-from dashboard.api.lists import decode_status, match_targets, read_targets
+from dashboard.api.lists import _same_key, decode_status, match_targets, read_targets
 
 
 _ID = [0]
@@ -38,22 +38,45 @@ def _norm_target(t, source):
     return out, None
 
 
+def _cell_targets(ts, c):
+    """Targets made for exactly this cell (tech + channel + PCI/BSIC/PSC)."""
+    return [x for x in ts if x.get("tech") == c.get("tech") and x.get("chan") == c.get("chan")
+            and x.get("cid") is not None and x.get("cid") == c.get("cid")]
+
+
 
 def targets_action(sup, b):
     """add / update / remove / clear / replace (the server API pushes its whole list with replace)."""
     act = b.get("action") or "add"
     with _LOCK:
         ts = read_targets()
-        if act in ("add", "update"):
+        if act == "flag":                                     # the cell flag button: target on / off
+            t, err = _norm_target(b.get("target") or {}, "cell")
+            if err:
+                return {"msg": err}
+            mine = _cell_targets(ts, t)
+            if mine:
+                gone = {x["id"] for x in mine}
+                ts = [x for x in ts if x["id"] not in gone]
+                msg = "no longer a target"
+            else:
+                ts.append(t)
+                TSEEN[t["id"]] = time.time()                  # you just picked it: no "target found" pop-up for it
+                msg = "target added"
+        elif act in ("add", "update"):
             items = b.get("targets") or [b.get("target") or b]
-            n = 0
+            n = same = 0
             for item in items:
                 t, err = _norm_target(item, b.get("source") or "manual")
                 if err:
                     return {"msg": err}
+                old = next((x for x in ts if x["id"] != t["id"] and _same_key(x) == _same_key(t)), None)
+                if old:                                       # already a target: keep the one there is
+                    same += 1
+                    continue
                 ts = [x for x in ts if x["id"] != t["id"]] + [t]
                 n += 1
-            msg = "%d target(s) saved" % n
+            msg = "%d target(s) saved" % n + (" (%d already a target)" % same if same else "")
         elif act == "set":                                    # change some fields of one target
             old = next((x for x in ts if x["id"] == b.get("id")), None)
             if not old:

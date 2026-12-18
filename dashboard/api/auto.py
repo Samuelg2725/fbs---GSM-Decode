@@ -79,12 +79,16 @@ def plan_tick(sup, now=None):
         PLAN["plan"] = plan
         MP.write(fpath("modem_plan.json"), plan)
         d = MP.describe(plan)
-        if follow and (d["calyx"] or d["quectel"]):
+        said = (d["calyx"], d["quectel"]) if follow else None
+        if said == PLAN.get("said_txt"):
+            pass                                              # same scans as before: nothing new to say
+        elif follow and (d["calyx"] or d["quectel"]):
             _auto_note("modems follow the targets - Calyx: %s | Quectel: %s" % (d["calyx"] or "usual scan",
                                                                                  d["quectel"] or "usual scan"))
         elif PLAN.get("said"):
             _auto_note("modems back on their usual scans")
         PLAN["said"] = True
+        PLAN["said_txt"] = said
     if pi_on() and (changed or PLAN["pushed"] is not PLAN["plan"] or now - PLAN["t_push"] > 60):
         try:
             r = _pi("plan", PLAN["plan"], timeout=5)

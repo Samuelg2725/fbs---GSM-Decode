@@ -34,8 +34,28 @@ def decode_status(raw=False):
 
 
 # ---------------------------------------------------------------------------------------------------- targets
+_SAME = ("tech", "chan", "cid", "cell_id", "tac")
+
+
+def _same_key(t):
+    """What a target matches on: two targets with the same key are the same target."""
+    return tuple(t.get(k) for k in _SAME) + ((t.get("operator") or "").lower(),)
+
+
+def _dedupe(ts):
+    """Keep the first of any targets that match the same cells (older lists may hold copies)."""
+    seen, out = set(), []
+    for t in ts:
+        k = _same_key(t)
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(t)
+    return out
+
+
 def read_targets():
-    return _read_json(fpath("targets.json"), {}).get("targets", [])
+    return _dedupe(_read_json(fpath("targets.json"), {}).get("targets", []))
 
 
 

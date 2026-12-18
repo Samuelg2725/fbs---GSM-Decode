@@ -730,3 +730,17 @@ passed to `MP.build(full_every=)` by `plan_tick`. With no targets, the modems do
   when there are no targets.
 - Top bar: `v <commit>` (`routes._version()`, git log once at start) shows which code is running. The user
   saw the old form after an update because the mini PC was a commit behind; this makes that visible.
+
+**No copy targets, flag toggle, quieter pop-ups and log (18 Dec).**
+- Each click of a cell's flag button used to add another copy of the same target (the user ended up with 4
+  "Vodafone 4G 6300/21"). Every copy had a new id, so each one fired its own "target found" pop-up and beep.
+- Targets that match on the same things (tech, channel, PCI/BSIC/PSC, Cell ID, TAC, operator) now count as one.
+  `lists.read_targets()` drops copies, including ones already in an older targets.json. Adding one that is
+  already there says "already a target".
+- The flag button is a toggle (`targets` action `flag`): it is lit when the cell has its own target
+  (`row.flagged`), and clicking it again removes that target. A wider target, such as a whole channel, is
+  left alone. A cell you just flagged gets no "target found" pop-up (`TSEEN` is set when you flag it).
+- Pop-ups: a second target on a cell that is already on screen adds no new card and no beep.
+- Automatic actions log: "modems follow the targets" is noted only when what the modems scan changes, not
+  each time the number of targets changes (`PLAN["said_txt"]`).
+- Tests: `tests/modem_plan.py target_flags`.

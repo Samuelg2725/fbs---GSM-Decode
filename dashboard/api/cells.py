@@ -147,6 +147,8 @@ def cells_rows(sup, light=False):
                     note_hit(t, r, first=not prev)
         r["target"] = ", ".join(t.get("label") or t["id"] for t in m)
         r["target_ids"] = [t["id"] for t in m]
+        r["flagged"] = any(t.get("tech") == tech and t.get("chan") == chan and t.get("cid") is not None
+                           and t.get("cid") == cid for t in m)
         if model is not None and tech != "UMTS":
             g, how = G.suggest(tech, chan, cid, r["rsrp"], _model=model)
             r["start_gain"] = g

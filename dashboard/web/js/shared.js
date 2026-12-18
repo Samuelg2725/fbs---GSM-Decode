@@ -96,7 +96,7 @@ function editCellForm(box, t) {
 function cellActions(r) {
   return `<button class="sm ${r.df ? "on" : ""}" data-a="df" title="Direction-find this cell (one at a time)">DF</button>` +
     (r.watched ? `<button class="sm okb" data-a="unwatch" title="Stop decoding / watching this cell">Watching</button>` : `<button class="sm" data-a="decode" title="Add to the decode service's list">Decode</button>`) +
-    `<button class="sm ghost" data-a="target" title="Make this cell a target">&#9873;</button>`;
+    (r.flagged ? `<button class="sm on" data-a="target" title="This cell is a target - click to stop targeting it">&#9873;</button>` : `<button class="sm ghost" data-a="target" title="Make this cell a target">&#9873;</button>`);
 }
 // modem roles as on/off networks: a role key is the networks it scans ("2g", "2g3g", "5g4g"; "all" = 2G+3G+4G)
 const slotTechs = slot => slot === "quectel" ? ["5g", "4g"] : ["2g", "3g", "4g"];
@@ -111,7 +111,7 @@ function cellAction(a, r) {
   if (a === "df") return v2("df_cell", {tech: r.tech, chan: r.chan, id: r.id, operator: r.operator, cell_id: r.cell_id});
   if (a === "decode") return v2("decode", {action: "add", tech: r.tech, chan: r.chan, id: r.id, modem_dbm: r.rsrp, label: r.operator || ""});
   if (a === "unwatch") return v2("decode", {action: "remove", keys: [r.key, r.tech + ":" + r.chan]});
-  if (a === "target") return v2("targets", {action: "add", target: {tech: r.tech, chan: r.chan, cid: r.id, cell_id: r.cell_id, operator: r.operator, label: (r.operator || "") + " " + (TECH[r.tech] || "") + " " + r.chan + "/" + r.id}});
+  if (a === "target") return v2("targets", {action: "flag", target: {tech: r.tech, chan: r.chan, cid: r.id, cell_id: r.cell_id, operator: r.operator, label: (r.operator || "") + " " + (TECH[r.tech] || "") + " " + r.chan + "/" + r.id}});
 }
 const CELL_COLS = [
   {k: "tech", l: "Tech", f: v => techTag(v), v: r => TECH[r.tech]},
