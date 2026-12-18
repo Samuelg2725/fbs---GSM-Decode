@@ -33,16 +33,43 @@ _VER = {}
 
 
 def _version():
-    """The code's git commit (short) and date, read once - shown in the top bar to see that an update took."""
-    if "v" not in _VER:
+    """The code's git commit (short) and date, read once - shown in the top bar to see that an update took.
+    The service runs as root on a checkout owned by the user, so git needs safe.directory or it says nothing;
+    if git still gives nothing, the commit is read straight from .git."""
+    if not _VER.get("v"):
         import subprocess
+        here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        v = ""
         try:
-            here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-            _VER["v"] = subprocess.run(["git", "-C", here, "log", "-1", "--format=%h %cd", "--date=format:%d %b %H:%M"],
-                                       capture_output=True, text=True, timeout=3).stdout.strip()
+            v = subprocess.run(["git", "-c", "safe.directory=*", "-C", here, "log", "-1", "--format=%h %cd",
+                                "--date=format:%d %b %H:%M"], capture_output=True, text=True, timeout=3).stdout.strip()
         except Exception:                                # noqa: BLE001
-            _VER["v"] = ""
+            pass
+        if not v:
+            v = _git_head(os.path.join(here, ".git"))
+        _VER["v"] = v
     return _VER["v"]
+
+
+def _git_head(g):
+    """The checked-out commit from the .git folder itself (no git needed)."""
+    try:
+        with open(os.path.join(g, "HEAD")) as fh:
+            head = fh.read().strip()
+        if not head.startswith("ref: "):
+            return head[:7]
+        ref = head[5:]
+        if os.path.exists(os.path.join(g, ref)):
+            with open(os.path.join(g, ref)) as fh:
+                return fh.read().strip()[:7]
+        with open(os.path.join(g, "packed-refs")) as fh:
+            for line in fh:
+                if line.strip().endswith(" " + ref):
+                    return line.split()[0][:7]
+    except OSError:
+        pass
+    return ""
+
 
 def live(sup):
     """The light poll every page makes (~1.5 s): jobs, system summary, DF, decode and recording headline."""
