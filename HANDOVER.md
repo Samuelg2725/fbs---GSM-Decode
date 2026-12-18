@@ -713,3 +713,8 @@ with one row, and "Add all targets" / "Decode all" / "DF the first heard" with m
 "+ Add targets" at the top (opens the form). The JSON import stays. The modem output now says when a pass is the
 usual full scan ("every 6th pass, so cells that are not targets are found too"), so a full scan while following
 targets is not a surprise.
+
+**Only the targets' bands (18 Dec).** The user wants a target to mean "scan only that cell's band", for speed.
+`modems/plan.py FULL_EVERY` is now 0: while following targets the modems never do their usual full scan. The
+Targets page has "Also a full scan: never / every 3rd / 6th / 10th pass" (`settings.auto.full_every`, default 0),
+passed to `MP.build(full_every=)` by `plan_tick`. With no targets, the modems do their usual scans as before.
