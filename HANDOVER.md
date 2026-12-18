@@ -696,3 +696,11 @@ popped up for cells heard minutes earlier. Now `HEARD_NOW_S` (180 s, `api/base.p
 Pop-ups show at most 3 cards; more fold into one "N more targets found" card (Open Targets / Dismiss these),
 with one beep per batch. SDR dBm from the channel level (the fallback) is shown only while the decode service has
 visited that cell in the last 2 minutes, so it is blank when the blade is idle.
+
+**Modems share the work (18 Dec).** Before, a 4G target put BOTH modems on its band, so with 2G + 4G + 5G
+targets the Calyx and the Quectel duplicated 4G. `modems/plan.py build(targets, calyxes=, quectel=)` now gives
+2G/3G to the Calyx and 5G to the Quectel, and gives 4G to the side with less else to do (table in
+`modems/README.md`). With only 4G targets both still look. With two Calyx their jobs are shared out
+(`plan["calyx"]["slots"]`, `calyx_jobs(plan, npass, slot)`, `calyx_scan.py --plan-slot`); a spare Calyx takes 4G.
+`dashboard/api/auto.py modems_in_use()` reads the roles (here or on the Pi). `covers(t, plan)` names the modem(s)
+on the Targets page. Tests: `tests/modem_plan.py` (61 checks). The Pi needs updating (calyx_scan, plan).
