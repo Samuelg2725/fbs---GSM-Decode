@@ -644,3 +644,8 @@ the service runs per 4G channel) and `dashboard/decode_service.py`:
   from a cell already being DF'd - later targets' pop-ups say "already DF'ing X - press DF it to switch". Neither
   takes the blade from the other job (auto DF waits while you decode, auto decode waits while you DF). A target's
   own auto ticks always count. Test: `tests/modem_plan.py` (44 checks).
+- Later the same day: **Modems** is its own page again (Rig = Rig check + System). The top bar's core bars use class
+  `tcores` (`.cores` is the System page's per-thread list - sharing it broke that list). **Clear** now clears for
+  good (no "show cleared"): a row only comes back when it changes (a cell heard again). **Clear page** / **Clear
+  all** in the top bar clear every table on the page / everywhere (+ decode alerts and visit log); targets, learned
+  gains and pcaps are never bulk-cleared (`bulk: false`). `TABLES` / `Table.clear()` in `table.js`.
