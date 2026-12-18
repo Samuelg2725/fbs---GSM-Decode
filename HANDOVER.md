@@ -638,4 +638,9 @@ the service runs per 4G channel) and `dashboard/decode_service.py`:
   update the Pi). `live` gives `sys.per`, `blade` and `pi.cpu / pi.temp`.
 - One blade = one job: DF it / Decode it (pop-up, Targets, Cells, Decode) ask "stop decoding and DF this?" when the
   blade is busy with the other (`bladeFor()` in `shell.js`); with 2+ blades it does not ask.
-- Still to settle: the default when a target is found (now: pop-up and beep; per-target auto-decode / auto-DF ticks).
+- **Target found: Ask / Auto decode / Auto DF** (top bar, `settings.auto.on_found`, `target_auto()` in
+  `api/base.py`). Ask = pop-up and beep with DF it / Decode it. Auto decode = every matched cell of every target goes
+  on the decode list (more are added as they are found). Auto DF = the first target found is DF'd; DF is never taken
+  from a cell already being DF'd - later targets' pop-ups say "already DF'ing X - press DF it to switch". Neither
+  takes the blade from the other job (auto DF waits while you decode, auto decode waits while you DF). A target's
+  own auto ticks always count. Test: `tests/modem_plan.py` (44 checks).
