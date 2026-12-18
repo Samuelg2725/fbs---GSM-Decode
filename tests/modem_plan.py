@@ -310,6 +310,35 @@ def on_found():
     B.save_settings({"auto": {"on_found": "ask"}})
 
 
+def power_test():
+    print("power test: gain stepped round the levelled gain, offset per gain step")
+    import dashboard.decode_service as DS
+    import core.gain_learn as G
+    u = DS.LteUnit.__new__(DS.LteUnit)
+
+    class Svc(object):
+        settings = {"power_test": True}
+
+        class lte_args(object):
+            hold_gain = False
+    u.svc = Svc()
+    u.st = {"cycles": 3, "gain_now": 30.0, "gain_now2": 31.0}
+    seen = []
+    u._visit = lambda full: seen.append((u.st["gain_now"], u.svc.lte_args.hold_gain, full))
+    for _ in range(5):
+        u.visit(False)
+    check("each visit one step: 30, 18, 24, 36, 42 dB, held, full decode",
+          seen == [(30.0, True, True), (18.0, True, True), (24.0, True, True), (36.0, True, True), (42.0, True, True)], seen)
+    check("levelled gain kept after the test visits", u.st["gain_now"] == 30.0 and not u.svc.lte_args.hold_gain)
+    u.svc.settings = {"power_test": False}
+    del seen[:]
+    u.visit(False)
+    check("power test off: normal visit", seen == [(30.0, False, False)], seen)
+    m = {"offset": 14.0, "by_gain": {50: {"offset": 12.0, "n": 5}, 20: {"offset": 15.0, "n": 1}}}
+    check("offset per gain step used when it has 3+ pairs", G.offset_for(m, 55) == 12.0 and G.offset_for(m, 25) == 14.0
+          and G.offset_for(m, None) == 14.0)
+
+
 def main():
     plan_rules()
     calyx()
@@ -317,6 +346,7 @@ def main():
     band_picker()
     dashboard()
     on_found()
+    power_test()
     ok = all(RESULTS)
     print("%d/%d passed" % (sum(RESULTS), len(RESULTS)))
     return 0 if ok else 1

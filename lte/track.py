@@ -478,7 +478,7 @@ def visit(args, st, ctx):
             L.SHOW_LEVELS[0] = True
             x1, x2 = L.auto_gain(args, args.freq_mhz_now, rate, x1, x2)
             L.SHOW_LEVELS[0] = False
-        elif full:
+        elif full and not getattr(args, "hold_gain", False):
             # a recording that will be decoded: bring it to the right level first (re-records only when the
             # level is off - clipping, or a peak under a quarter of full scale). Levels change fast when moving.
             x1, x2 = L.auto_gain(args, args.freq_mhz_now, rate, x1, x2)
@@ -506,7 +506,7 @@ def visit(args, st, ctx):
             C.status("  cycle %d: new PCI - recording %.1f s to decode it..." % (cycles, args.secs))
             t_capture = time.time()
             y1, y2 = recording(args, rate, args.secs)
-            if y1 is not None:
+            if y1 is not None and not getattr(args, "hold_gain", False):
                 y1, y2 = L.auto_gain(args, args.freq_mhz_now, rate, y1, y2)
             if y1 is not None:
                 x1, x2, full = y1, y2, True

@@ -6,6 +6,7 @@
 | `sync_check.py` | Modem and SDR on the same cell at the same time, both outputs live |
 | `spectrum_check.py` | Antenna check: signal power per band, no decoding |
 | `rig_watch.py` | Soak test on the mini PC: prints a line whenever the Pi link, a modem, a job or an address changes |
+| `power_match.py` | How well the SDR's power matches the modem's: offset per band and per gain step, and the error left (`--last 30` lists pairs). Fill it with the Decode page's power test |
 | `check_layers.py` | Checks that every library only imports from lower layers (`docs/LIBRARIES.md`); part of `python3 -m tests` |
 
 Run from the repository folder (`cd ~/fbs-upload`, and `export LD_LIBRARY_PATH=/usr/local/lib` for the blade). Add `--help` to any command for every option. Ctrl-C stops a tool cleanly and prints its summary.

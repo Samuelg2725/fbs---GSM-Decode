@@ -257,7 +257,26 @@ class LteUnit(Unit):
         self.st["gain_now"] = self.st["gain_now2"] = gain
         self.gain_how = how
 
+    POWER_STEPS = (0, -12, -6, 6, 12)      # power test: dB added to the levelled gain, one step per visit
+
     def visit(self, full):
+        """One visit; with the power test on (Decode page), the gain is stepped round the levelled one instead."""
+        if not self.svc.settings.get("power_test") or self.st["cycles"] < 1:
+            return self._visit(full)
+        a = self.svc.lte_args
+        self.pt_n = getattr(self, "pt_n", -1) + 1
+        step = self.POWER_STEPS[self.pt_n % len(self.POWER_STEPS)]
+        g1, g2 = self.st["gain_now"], self.st["gain_now2"]
+        self.st["gain_now"] = max(0.0, min(60.0, g1 + step))
+        self.st["gain_now2"] = max(0.0, min(60.0, g2 + step))
+        a.hold_gain = True
+        try:
+            return self._visit(True)
+        finally:
+            a.hold_gain = False
+            self.st["gain_now"], self.st["gain_now2"] = g1, g2
+
+    def _visit(self, full):
         T = self.T
         a = self.svc.lte_args
         cells = self.st["cells"]
@@ -623,6 +642,7 @@ class Service(object):
         self.watch_mtime = mt
         w = read_watch(self.watch_path)
         s = w.get("settings") or {}
+        self.settings["power_test"] = bool(s.get("power_test"))
         for k, cast in (("full_every_s", float), ("lost_after", int), ("gsm_full_secs", float)):
             if s.get(k) not in (None, ""):
                 try:
@@ -887,7 +907,8 @@ class Service(object):
             r.status = c.get("status") or "heard"
         # teach the gain memory / modem-power model from good visits
         pk = res.get("peak")
-        if c["heard"] and time.time() - r._taught > 30:
+        test = self.settings.get("power_test")          # gains stepped on purpose: not "good gains" to remember
+        if c["heard"] and not test and time.time() - r._taught > 30:
             dbm = self.modem_power.get(r.key, r.modem_dbm)
             if dbm is not None:
                 r.modem_dbm = dbm
@@ -895,7 +916,7 @@ class Service(object):
                 r._taught = time.time()
                 G.record_pair(r.tech, r.chan, r.id, dbm, res.get("gain"), res.get("level"), pk)
         rs = c.get("rsrp")
-        if rs and rs.get("reliable") and time.time() - getattr(r, "_taught_rsrp", 0) > 30:
+        if rs and rs.get("reliable") and time.time() - getattr(r, "_taught_rsrp", 0) > (0 if test else 30):
             dbm = self.modem_power.get(r.key, r.modem_dbm)       # the modem's RSRP of this same cell
             if dbm is not None and G.record_pair(r.tech, r.chan, r.id, dbm, rs["gain"], rs["rsrp_dbfs"], pk,
                                                  kind="rsrp"):

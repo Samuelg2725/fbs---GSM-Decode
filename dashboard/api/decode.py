@@ -114,8 +114,11 @@ def decode_action(sup, b):
                         return "%s must be a number" % k
             if "dual" in b:
                 st["dual"] = bool(b["dual"])
+            if "power_test" in b:
+                st["power_test"] = bool(b["power_test"])
             save_settings({"decode": st})
-            w["settings"].update({k: v for k, v in st.items() if k in ("full_every_s", "lost_after", "gsm_full_secs")})
+            w["settings"].update({k: v for k, v in st.items() if k in ("full_every_s", "lost_after", "gsm_full_secs",
+                                                                       "power_test")})
             msg = "decode settings saved" + (" - restart the service for gain / both-antennas" if
                                             ("gain" in st or "dual" in st) and sup.running("decode") else "")
         elif act in ("start", "stop", "restart"):

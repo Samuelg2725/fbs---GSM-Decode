@@ -653,3 +653,17 @@ the service runs per 4G channel) and `dashboard/decode_service.py`:
   after 15 s); the save goes out ~1 s after the last click, so a running modem restarts once, not per click (the
   page used to repaint the old bands from the Pi before it had saved - buttons flipped back). Same for 2G/3G/4G.
 - **2G bands on the Calyx:** 900 / 1800 buttons (`calyx_scan.py --gsm-bands 900 1800`; none = both).
+
+## 9t. Power match test: gain sweep and offsets per gain step (18 Dec)
+- **Power test** (Decode page tick, `power_test` in the decode watch settings): each 4G visit records at the
+  levelled gain, then -12, -6, +6, +12 dB from it (one step per visit, full decode each time, no re-levelling -
+  `args.hold_gain` in `lte/track.py`), and saves an SDR RSRP / modem RSRP pair every visit. Gains it uses are not
+  remembered as good gains. Untick after.
+- **Offsets per gain step** (`core/gain_learn.py`): the band model also keeps the offset per 10 dB gain step;
+  `offset_for(m, gain)` uses the step's own once it has 3 pairs, else the band median - so a blade gain that is not
+  exactly 1 dB per step is corrected. Used by SDR dBm and by the starting gain from modem power.
+- **Report:** `python3 tools/power_match.py [--last 30] [--level]`: per band offset, spread, offset per gain step
+  (flags "gain matters" above 2 dB), and how far SDR dBm lands from the modem's (median, 90%).
+- Starting gain from modem power: `G.suggest()` (decode service and DF) - the cell's last good gain, else the
+  carrier's, else from the modem's dBm via the channel-level model. Gain is levelled again before every decode,
+  so moving is fine.

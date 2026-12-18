@@ -173,14 +173,37 @@ def model(max_rows=4000, kind="level"):
             off = float(r["level_dbfs"]) - float(r["gain"]) - float(r["modem_dbm"])
         except (KeyError, TypeError, ValueError):
             continue
-        rows.setdefault(r.get("band") or "?", []).append((off, r.get("utc", "")))
+        try:
+            g = float(r["gain"])
+        except (KeyError, TypeError, ValueError):
+            g = 0.0
+        rows.setdefault(r.get("band") or "?", []).append((off, g, r.get("utc", "")))
     out = {}
     for band, v in rows.items():
-        offs = sorted(o for o, _ in v[-200:])
+        offs = sorted(o for o, _g, _ in v[-200:])
         q = statistics.quantiles(offs, n=4) if len(offs) >= 4 else [offs[0], offs[len(offs) // 2], offs[-1]]
+        by = {}
+        for o, g, _ in v[-400:]:
+            by.setdefault(gain_step(g), []).append(o)
         out[band] = {"offset": round(statistics.median(offs), 1), "n": len(v), "spread": round((q[-1] - q[0]) / 2, 1),
-                     "last": v[-1][1]}
+                     "last": v[-1][2],
+                     "by_gain": {k: {"offset": round(statistics.median(x), 1), "n": len(x)} for k, x in sorted(by.items())}}
     return out
+
+
+def gain_step(gain):
+    """The 10 dB gain step a gain falls in (0, 10, 20 ...) - the offset is kept per step too."""
+    return int(max(0.0, float(gain)) // 10 * 10)
+
+
+def offset_for(m, gain=None):
+    """The band's offset at this gain: the gain step's own when it has MIN_PAIRS pairs (the blade's gain steps are not
+    exactly 1 dB everywhere), else the band's median."""
+    if gain is not None:
+        s = (m.get("by_gain") or {}).get(gain_step(gain))
+        if s and s["n"] >= MIN_PAIRS:
+            return s["offset"]
+    return m["offset"]
 
 
 def suggest(tech, chan, cid=None, modem_dbm=None, target_level=TARGET_LEVEL, _model=None):
@@ -203,6 +226,7 @@ def suggest(tech, chan, cid=None, modem_dbm=None, target_level=TARGET_LEVEL, _mo
         m = (_model if _model is not None else model()).get(band_of(tech, chan))
         if m and m["n"] >= MIN_PAIRS:
             g = target_level - (modem_dbm + m["offset"])
+            g = target_level - (modem_dbm + offset_for(m, g))         # the offset at about that gain
             g = max(GAIN_MIN, min(GAIN_MAX, round(g)))
             return float(g), "modem power %.0f dBm (%s, %d pairs)" % (modem_dbm, band_of(tech, chan), m["n"])
     return None, None
@@ -221,7 +245,7 @@ def modem_scale(tech, chan, gain, level, _model=None, kind="level"):
     m = (_model if _model is not None else model(kind=kind)).get(band_of(tech, chan))
     if not m or m["n"] < MIN_PAIRS:
         return {"rel": round(rel, 1), "dbm": None, "spread": None, "n": (m or {}).get("n", 0)}
-    return {"rel": round(rel, 1), "dbm": round(rel - m["offset"], 1), "spread": m["spread"], "n": m["n"]}
+    return {"rel": round(rel, 1), "dbm": round(rel - offset_for(m, gain), 1), "spread": m["spread"], "n": m["n"]}
 
 
 def summary():
