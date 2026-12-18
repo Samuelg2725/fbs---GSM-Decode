@@ -75,7 +75,10 @@ def plan_rules():
     p = MP.build([{"operator": "O2"}])
     check("target with no technology: usual scans", p["calyx"] is None and p["quectel"] is None)
     p = MP.build([{"tech": "LTE", "chan": 6300}])
-    check("every 6th pass is the usual scan", MP.calyx_jobs(p, 5) and MP.calyx_jobs(p, 6) is None
+    check("default: only the targets' bands, never a full pass", all(MP.calyx_jobs(p, n) and MP.quectel_pass(p, n)
+                                                                   for n in range(1, 20)))
+    p = MP.build([{"tech": "LTE", "chan": 6300}], full_every=6)
+    check("full_every=6: every 6th pass is the usual scan", MP.calyx_jobs(p, 5) and MP.calyx_jobs(p, 6) is None
           and MP.quectel_pass(p, 6) is None)
 
 
@@ -120,7 +123,8 @@ def run_calyx(plan, passes):
 
 def calyx():
     print("Calyx scan (pretend modem)")
-    p = MP.build([{"tech": "LTE", "chan": 6300}, {"tech": "GSM", "chan": 60}], quectel=False)   # Calyx alone: all
+    p = MP.build([{"tech": "LTE", "chan": 6300}, {"tech": "GSM", "chan": 60}], quectel=False,
+                 full_every=6)   # Calyx alone: all
     s = run_calyx(p, 6)
     check("passes 1-5 scan 2G whole and 4G band 20", s[:10] == [(0, None), (2, 20)] * 5, s[:10])
     check("pass 6 is its usual scan (all networks, then 2G 1800)", s[10:12] == [(3, None), (0, 2)], s[10:])
@@ -164,7 +168,8 @@ def quectel():
     sleep0 = time.sleep
     Q.time.sleep = lambda s: None
     path = os.path.join(FIELD, "plan_q.json")
-    MP.write(path, MP.build([{"tech": "NR", "chan": 636666}, {"tech": "LTE", "chan": 6300}], calyxes=[]))  # no Calyx
+    MP.write(path, MP.build([{"tech": "NR", "chan": 636666}, {"tech": "LTE", "chan": 6300}], calyxes=[],
+                            full_every=6))  # no Calyx
     sys.argv = ["quectel_scan.py", "--rat", "nr", "--loop", "--uk", "--plan", path, "--no-color"]
     import io
     import contextlib

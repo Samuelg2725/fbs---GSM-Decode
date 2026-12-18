@@ -22,7 +22,7 @@ DEFAULTS = {
     "limes": {},                        # LimeSDR serial -> "decode" | "df" | "spare" (sdr/lime.py)
     "decode": {"dual": False, "gain": 30, "full_every_s": 10, "lost_after": 3, "gsm_full_secs": 2.3},
     "df": {"use_learned_gain": True},
-    "auto": {"enabled": True, "modems_follow": True, "on_found": "ask"},   # on_found: ask / decode / df (top bar)   # modems_follow: the modems scan what the targets need
+    "auto": {"enabled": True, "modems_follow": True, "on_found": "ask", "full_every": 0},   # on_found: ask / decode / df (top bar)   # modems_follow: the modems scan what the targets need
     "heal": {"enabled": True},
     "gps": {"df_offset": 0.0, "array_offset": 0.0, "manual_heading": None, "auto": True},   # gps/reader.py          # self-healing (dashboard/api/heal.py)
     "region": {"uk": True},

@@ -69,7 +69,11 @@ def plan_tick(sup, now=None):
     follow = settings()["auto"].get("modems_follow", True)
     ts = [t for t in read_targets() if t.get("tech")]
     cal, q = modems_in_use(sup)
-    plan = MP.build(ts, calyxes=cal, quectel=q) if follow else {"off": True, "t": now}
+    try:
+        fe = max(0, int(settings()["auto"].get("full_every") or 0))   # 0 = only the targets' bands, never a full scan
+    except (TypeError, ValueError):
+        fe = 0
+    plan = MP.build(ts, full_every=fe, calyxes=cal, quectel=q) if follow else {"off": True, "t": now}
     changed = not MP.same(plan, PLAN["plan"])
     if changed:
         PLAN["plan"] = plan

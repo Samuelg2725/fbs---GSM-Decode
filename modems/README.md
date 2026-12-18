@@ -90,7 +90,8 @@ With two Calyx in use (Calyx 1 and 2) the plan shares their jobs out, longest fi
 each scan reads its own share (`--plan-slot calyx1` / `calyx2`, added by the dashboard). The dashboard tells the
 plan which modems are in use (a role other than off), and the Targets page says which modem looks for each target.
 
-Every 6th pass is the modem's usual scan, so other cells are still found. A target with no technology does not
+With targets the modems scan ONLY what the targets need (no full scan; the Targets page can add one every 3rd / 6th /
+10th pass if you want other cells too). A target with no technology does not
 change the plan. The Quectel's 5G band list is changed only when the plan changes (then a 5 s pause - a sweep
 straight after a band change has come back empty) and is put back to its usual list afterwards. The same goes
 for its 4G list (`AT+QNWPREFCFG="lte_band"`, saved in `~/field/quectel_lte_band_orig.txt` until put back).

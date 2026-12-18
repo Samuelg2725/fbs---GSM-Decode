@@ -102,7 +102,7 @@ P.modems = {
       (!pl.follow ? `<div class="faint">off - the modems do their usual scans (switch it on on the Targets page)</div>` :
        `<div class="kv"><span>Calyx</span><span>${pl.calyx ? esc(pl.calyx) : `<span class="faint">usual scan (no 2G / 3G / 4G target)</span>`}</span><span>Quectel</span><span>${pl.quectel ? esc(pl.quectel) : `<span class="faint">usual scan (no 4G / 5G target)</span>`}</span></div>` +
        (pl.err ? `<div class="st bad">${esc(pl.err)}</div>` : "") +
-       `<div class="hint">A running modem picks a new plan up at its next pass. Every ${pl.full_every || 6}th pass is its usual scan, so other cells are still found. The Calyx can limit 4G to one band (quicker); 2G 900 and 1800 are scanned separately (the plain 2G scan only gives 900); 3G is scanned whole. The Quectel limits both 5G and 4G to the targets' bands. Your own band picks below are used on the usual passes.</div>`);
+       `<div class="hint">A running modem picks a new plan up at its next pass. ${pl.full_every ? `Every ${pl.full_every}th pass is its usual full scan, so other cells are still found.` : "It scans only the targets' bands (no full scan - change that on the Targets page)."} The Calyx can limit 4G to one band (quicker); 2G 900 and 1800 are scanned separately (the plain 2G scan only gives 900); 3G is scanned whole. The Quectel limits both 5G and 4G to the targets' bands. Your own band picks below are used on the usual passes.</div>`);
     for (const s of j.slots || []) this.card(s, j);
     for (const k in this.res) this.res[k].feed((j.results || {})[k]);
     this.dev.set((j.calyx || []).map(d => Object.assign({kind: "Calyx ALA440"}, d)).concat((j.quectel || []).map(d => Object.assign({kind: "Quectel"}, d))));

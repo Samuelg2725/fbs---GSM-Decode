@@ -25,6 +25,8 @@ P.targets = {
         <div><div class="row"><button class="toggle" id="tg-auto" title="automatic decode / DF on targets"></button><span id="tg-autol"></span></div>
           <div class="row" style="margin-top:8px"><button class="toggle" id="tg-follow" title="modems scan what the targets need"></button><b>Modems follow the targets</b></div>
           <div class="kv" id="tg-plan" style="margin-top:4px"></div>
+          <div class="row" style="margin-top:6px"><label class="field"><span>Also a full scan</span><select id="tg-fe" title="with targets the modems scan only the targets' bands (quickest); this adds a full scan every N passes to notice other cells">
+            <option value="0">never - only the targets' bands</option><option value="3">every 3rd pass</option><option value="6">every 6th pass</option><option value="10">every 10th pass</option></select></label></div>
           <div class="kv" id="tg-kv" style="margin-top:10px"></div><div id="tg-feeds" style="margin-top:10px"></div>
           <div class="hint">A server (Kestral) can push its list: <code>POST /api/v2/targets {"action":"replace","source":"kestral","targets":[...]}</code> - it replaces only that source's targets; your own stay.</div></div></div></details>
       <div id="tg-log"></div>`;
@@ -169,6 +171,9 @@ P.targets = {
     const pl = j.plan || {};
     $("#tg-follow").classList.toggle("on", !!pl.follow);
     $("#tg-follow").onclick = () => v2("settings", {auto: {modems_follow: !pl.follow}});
+    const fe = $("#tg-fe");
+    if (document.activeElement !== fe) fe.value = String(pl.full_every || 0);
+    fe.onchange = () => v2("settings", {auto: {full_every: parseInt(fe.value, 10) || 0}});
     const usual = `<span class="faint">its usual scan</span>`;
     $("#tg-plan").innerHTML = !pl.follow ? `<span>Modems</span><span class="faint">on their usual scans</span>` :
       `<span>Calyx</span><span>${pl.calyx ? esc(pl.calyx) : usual}</span><span>Quectel</span><span>${pl.quectel ? esc(pl.quectel) : usual}</span>` +

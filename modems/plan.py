@@ -27,8 +27,9 @@ Splitting the work (so the modems do not all scan the same thing):
     With only 4G targets both look (quicker to spot); with both sides busy, the Quectel takes 4G - plus a Calyx
     that has nothing else (a second Calyx).
   * With two Calyx in use their jobs are shared out (longest first, to the one with less to do).
-A target with no channel scans that whole technology. A target with no technology does not change the plan. Every `full_every`-th pass each modem does
-its usual scan instead, so cells that are not targets are still found.
+A target with no channel scans that whole technology. A target with no technology does not change the plan.
+With targets the modems scan ONLY what the targets need (quickest). `full_every` = N > 0 makes every N-th pass the
+modem's usual full scan as well (Targets page setting, default 0 = never).
 """
 import json
 import os
@@ -40,7 +41,7 @@ if __name__ == "__main__":       # run as a file: import from the repository fol
     sys.path[0] = HERE
 from core.cell_freq import nr_arfcn_to_mhz, nr_band_of_mhz   # noqa: E402
 
-FULL_EVERY = 6
+FULL_EVERY = 0     # 0 = never a usual full pass while following targets (Targets page can set N)
 # LTE bands by downlink EARFCN range (same table as calyx_scan.py)
 LTE_BANDS = [(1, 0, 599), (3, 1200, 1949), (7, 2750, 3449), (8, 3450, 3799), (20, 6150, 6449), (28, 9210, 9659),
              (32, 9920, 10359), (38, 37750, 38249), (40, 38650, 39649)]
