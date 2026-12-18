@@ -744,3 +744,12 @@ passed to `MP.build(full_every=)` by `plan_tick`. With no targets, the modems do
 - Automatic actions log: "modems follow the targets" is noted only when what the modems scan changes, not
   each time the number of targets changes (`PLAN["said_txt"]`).
 - Tests: `tests/modem_plan.py target_flags`.
+
+**Decode wording, blade-hops table (18 Dec).**
+- Decode status words shown in plain English (`ST_WORDS` in core.js, the service's word in the tooltip):
+  synced = "signal, no ID yet" (2G sync heard, cell ID not read - usually weak), missing = "missed last visit".
+- Decode page "Channels the blade hops" showed "1 of 5": its rows had a fixed clear-signature (`sig: () => 1`),
+  so after Clear page / Clear all they never came back. Now `sig: r => r.visits`, so a channel reappears on
+  its next visit.
+- The "Every visit" log is emptied by its clear (and by Clear page), so it holds only visits since then.
+- Targets page focus cards say "Modems - this target" / "Decode (SDR) - this target".
