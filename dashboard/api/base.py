@@ -93,6 +93,7 @@ _CELL_CACHE = {"t": 0.0, "rows": []}
 TSEEN = {}                                               # target id -> when a cell matching it was last heard
 HITS = []                 # target heard (first time, or again after HIT_GAP_S of silence): the pop-ups on every page
 HIT_GAP_S = 300
+HEARD_NOW_S = 180         # a target counts as heard NOW when a matching cell was heard this recently
 
 AUTO = {"df_key": None, "log": []}
 

@@ -5,7 +5,7 @@ import time
 import core.common as C
 import core.gain_learn as G
 from dashboard.api.array import array_action, array_state
-from dashboard.api.base import AUTO, DEFAULTS, HITS, _CELL_CACHE, field, on_found, save_settings, settings
+from dashboard.api.base import AUTO, DEFAULTS, HEARD_NOW_S, HITS, _CELL_CACHE, field, on_found, save_settings, settings
 from dashboard.api.cells import cells_rows, df_cell_key
 from dashboard.api.decode import decode_action, decode_state
 from dashboard.api.files import delete_file, files_state, log_lines
@@ -46,8 +46,9 @@ def live(sup):
             jobs[k] = dict(v, remote=True, running=bool(v.get("running")) and pi_state()["ok"])
     rows = _CELL_CACHE["rows"] if time.time() - _CELL_CACHE["t"] < 10 else cells_rows(sup, light=True)
     counts = {}
-    for r in rows:
-        counts[r["tech"]] = counts.get(r["tech"], 0) + 1
+    for r in rows:                                   # cells heard NOW (last 3 min): the badge and the Modems pill
+        if r.get("t") and time.time() - r["t"] <= HEARD_NOW_S:
+            counts[r["tech"]] = counts.get(r["tech"], 0) + 1
     alerts = dec.get("alerts") or []
     return {"time": time.strftime("%H:%M:%S"), "now": time.time(), "jobs": jobs, "host": os.uname().nodename,
             "sys": {"cpu": (snap.get("total") or {}).get("total"), "temp": snap.get("cpu_temp"),
@@ -61,7 +62,8 @@ def live(sup):
                        "alerts": len(alerts), "last_alert": alerts[-1] if alerts else None,
                        "round_s": dec.get("round_s"), "stale": dec.get("stale", False)},
             "cells": counts, "targets": len(read_targets()),
-            "targets_hit": len({i for r in rows for i in r.get("target_ids", [])}),
+            "targets_hit": len({i for r in rows if r.get("t") and time.time() - r["t"] <= HEARD_NOW_S
+                                for i in r.get("target_ids", [])}),
             "rec": {"on": REC["on"], "label": REC["label"], "rows": REC["rows"]},
             "hw": hw_present(), "blades": len(C.list_blades()), "auto": AUTO["log"][-5:],
             "rig": RC.summary(sup), "gps": gbrief, "array_page": bool(settings()["array"].get("show")),

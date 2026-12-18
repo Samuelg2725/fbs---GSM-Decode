@@ -4,7 +4,7 @@ import time
 
 import core.common as C
 import modems.plan as MP
-from dashboard.api.base import AUTO, TSEEN, _CELL_CACHE, _LOCK, _read_json, _write_json, fpath, settings
+from dashboard.api.base import AUTO, HEARD_NOW_S, TSEEN, _CELL_CACHE, _LOCK, _read_json, _write_json, fpath, settings
 from dashboard.api.cells import cells_rows
 from dashboard.api.channels import _mhz
 from dashboard.api.decode import decode_action
@@ -160,7 +160,8 @@ def targets_state(sup, sel=""):
     out = []
     now = time.time()
     for t in read_targets():
-        hits = [r for r in rows if t["id"] in r.get("target_ids", [])]
+        hits = [r for r in rows if t["id"] in r.get("target_ids", [])
+                and r.get("t") and now - r["t"] <= HEARD_NOW_S]         # heard NOW; older = "last heard ... ago"
         keys = [r["key"] for r in hits]
         best = max((r for r in hits if r.get("rsrp") is not None), key=lambda r: r["rsrp"], default=None)
         sdr = max((r for r in hits if r.get("sdr_dbm") is not None), key=lambda r: r["sdr_dbm"], default=None)
@@ -190,7 +191,7 @@ def targets_state(sup, sel=""):
     pick = next((t for t in out if t["id"] == sel), None) or (out[0] if out else None)
     if pick:
         focus = target_focus(sup, pick, rows, dec)
-    return {"focus": focus,"targets": out, "rows": [r for r in rows if r.get("target_ids")], "feeds": feeds, "sources": srcs,
+    return {"focus": focus,"targets": out, "rows": [r for r in rows if r.get("target_ids") and r.get("t") and now - r["t"] <= HEARD_NOW_S], "feeds": feeds, "sources": srcs,
             "plan": plan_state(),
             "auto": AUTO["log"][::-1], "auto_enabled": settings()["auto"].get("enabled", True),
             "updated": doc.get("updated"), "heard": sum(1 for t in out if t["heard"]), "total": len(out)}

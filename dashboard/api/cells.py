@@ -3,7 +3,7 @@ import time
 
 import core.gain_learn as G
 import dashboard.terminal as DB
-from dashboard.api.base import HIT_GAP_S, HITS, TSEEN, _CELL_CACHE, fpath, target_auto
+from dashboard.api.base import HEARD_NOW_S, HIT_GAP_S, HITS, TSEEN, _CELL_CACHE, fpath, target_auto
 from dashboard.api.channels import _ident_text, _mhz, umts_band
 from dashboard.api.lists import _wkey, decode_status, match_targets, read_targets, read_watch
 
@@ -127,7 +127,7 @@ def cells_rows(sup, light=False):
             if b:
                 b.update(kind="RSRP", gain=d["rsrp_gain"], level=d["rsrp_dbfs"], sinr=d.get("rsrp_sinr"))
         if (b is None or b["dbm"] is None) and model is not None and d and d.get("level") is not None \
-                and d.get("gain") is not None:
+                and d.get("gain") is not None and time.time() - (d.get("last_seen") or 0) < 120:   # blade idle: none
             b2 = G.modem_scale(tech, chan, d["gain"], d["level"], _model=model)
             if b2 and (b is None or b2["dbm"] is not None):
                 b = dict(b2, kind="channel level", gain=d["gain"], level=d["level"])
@@ -143,7 +143,7 @@ def cells_rows(sup, light=False):
             if r["t"] and r["t"] > TSEEN.get(t["id"], 0):
                 prev = TSEEN.get(t["id"], 0)
                 TSEEN[t["id"]] = r["t"]
-                if r["t"] - prev > HIT_GAP_S and time.time() - r["t"] < 600:
+                if r["t"] - prev > HIT_GAP_S and time.time() - r["t"] < HEARD_NOW_S:   # old hearings: no pop-up
                     note_hit(t, r, first=not prev)
         r["target"] = ", ".join(t.get("label") or t["id"] for t in m)
         r["target_ids"] = [t["id"] for t in m]

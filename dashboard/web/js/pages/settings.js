@@ -44,7 +44,7 @@ P.targets = {
       sig: r => [r.heard, r.cells, r.best_level, r.sdr_dbm, r.search, r.decode, r.df, r.n_alerts, r.auto_decode, r.auto_df, r.label, r.id === this.sel].join("|"),
       empty: "no targets yet - open Add targets below, or press the flag on a cell in Cells",
       cols: [
-        {k: "heard", l: "Heard", f: (v, r) => v ? `<span class="st bad">heard ${r.n_cells > 1 ? "x" + r.n_cells : ""}</span>` : `<span class="faint">not heard</span>`, v: r => r.heard ? 1 : 0},
+        {k: "heard", l: "Heard", f: (v, r) => v ? `<span class="st bad">heard ${r.n_cells > 1 ? "x" + r.n_cells : ""}</span>` : (r.last_heard ? `<span class="faint">earlier</span>` : `<span class="faint">not heard</span>`), v: r => r.heard ? 1 : 0, title: "heard = a modem or the SDR heard it in the last 3 minutes; earlier = heard before that (see Last heard)"},
         {k: "label", l: "Label", f: (v, r) => `${r.id === this.sel ? "&#9656; " : ""}<b>${esc(v || r.id)}</b>`},
         {k: "tech", l: "Kind", f: v => v ? techTag(v) : "any", v: r => TECH[r.tech] || "any"},
         {k: "chan", l: "Channel", num: 1}, {k: "cid", l: "PCI / BSIC / PSC", num: 1}, {k: "cell_id", l: "Cell ID", num: 1, hide: 1}, {k: "tac", l: "TAC / LAC", num: 1, hide: 1}, {k: "operator", l: "Operator"},

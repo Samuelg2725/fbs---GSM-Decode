@@ -241,7 +241,8 @@ def dashboard():
         json.dump({"entries": [{"tech": "LTE", "chan": 6300, "id": 268}]}, fh)
     with open(os.path.join(FIELD, "decode_status.json"), "w") as fh:
         json.dump({"t": time.time(), "rows": [{"key": "LTE:6300:268", "tech": "LTE", "chan": 6300, "id": 268,
-                                              "status": "decoded", "gain": 30, "level": -25.0}]}, fh)
+                                              "status": "decoded", "gain": 30, "level": -25.0,
+                                              "last_seen": time.time()}]}, fh)
     with open(os.path.join(FIELD, "gain_pairs.csv"), "w") as fh:      # band 20: level - gain - modem = 35 dB
         fh.write("utc,tech,band,chan,id,modem_dbm,gain,level_dbfs,peak\n")
         for g, lvl, m in ((20, -35, -90), (40, -14, -89), (30, -25, -90)):

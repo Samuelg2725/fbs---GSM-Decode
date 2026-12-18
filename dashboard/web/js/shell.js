@@ -94,22 +94,34 @@ async function pollLive() {
 // ---- target heard: a pop-up on every page (stays until dismissed) and a beep
 const HIT_SEEN = new Set(store.get("hits-seen", []));
 let HIT_FIRST = true;
+const HIT_MAX = 3;          // pop-up cards on screen; more targets at once go into one "N more" card
+let HIT_MORE = [];
 function showHits(d) {
+  let n = 0;
   for (const h of d.hits || []) {
     if (HIT_SEEN.has(h.id)) continue;
     HIT_SEEN.add(h.id);
     if (HIT_FIRST && isNum(d.now) && d.now - h.t > 180) continue;   // old news when the page opened
     hitPopup(h);
+    n++;
   }
+  if (n) beep();                                                     // one beep per batch, not one per target
   HIT_FIRST = false;
   store.set("hits-seen", Array.from(HIT_SEEN).slice(-200));
 }
 function hitPopup(h) {
   const box = $("#hitpops");
   if (!box) return;
-  while (box.children.length >= 4) box.lastElementChild.remove();
+  const cards = Array.from(box.querySelectorAll(".hitpop:not(.hp-more)"));
+  if (cards.length >= HIT_MAX) {                                      // the oldest card folds into the "more" card
+    const old = cards[cards.length - 1];
+    HIT_MORE.unshift(old._hit);
+    old.remove();
+    moreCard(box);
+  }
   const el = document.createElement("div");
   el.className = "hitpop flash";
+  el._hit = h;
   el.innerHTML = `<div class="hp-head">&#9873; Target ${h.again ? "heard again" : "found"}<span class="spacer"></span><span class="faint" style="text-transform:none;font-weight:400">${hms(h.t)}</span><button class="sm ghost" data-x title="dismiss">&#10005;</button></div>
     <div class="hp-name">${esc(h.label || "target " + h.target_id)}</div>
     <div class="hp-cell">${techTag(h.tech)} <b>${esc(h.chan)}</b> / ${esc(h.cid)}${h.operator ? " &middot; " + esc(h.operator) : ""}${isNum(h.rsrp) ? ` &middot; <b>${h.rsrp} dBm</b>` : ""}${h.cell_id ? ` &middot; Cell ID ${esc(h.cell_id)}` : ""}
@@ -121,11 +133,29 @@ function hitPopup(h) {
     if (b.dataset.a === "go") { store.set("tg-sel", h.target_id); if (P.targets) P.targets.sel = h.target_id; if (location.hash === "#targets") kick(); location.hash = "targets"; el.remove(); }
     else if (b.dataset.a === "dec") { if (!bladeFor("decode")) return; v2("decode", {action: "add", tech: h.tech, chan: h.chan, id: h.cid, modem_dbm: h.rsrp, label: h.label || "target"}); b.textContent = "decoding - see Decode"; b.disabled = true; }
     else if (b.dataset.a === "df") { if (!bladeFor("df")) return; v2("df_cell", {tech: h.tech, chan: h.chan, id: h.cid, operator: h.operator, cell_id: h.cell_id}); b.textContent = "DF on it - see DF"; b.disabled = true; }
-    else if (b.dataset.a === "all") box.innerHTML = "";
+    else if (b.dataset.a === "all") { box.innerHTML = ""; HIT_MORE = []; }
     else if (b.dataset.x !== undefined) el.remove();
   };
   box.prepend(el);
-  beep();
+}
+function moreCard(box) {
+  let m = box.querySelector(".hp-more");
+  if (!HIT_MORE.length) { if (m) m.remove(); return; }
+  if (!m) {
+    m = document.createElement("div");
+    m.className = "hitpop hp-more";
+    m.onclick = e => {
+      const b = e.target.closest("button");
+      if (!b) return;
+      if (b.dataset.a === "go") { location.hash = "targets"; }
+      HIT_MORE = []; m.remove();
+    };
+    box.appendChild(m);
+  }
+  const names = HIT_MORE.slice(0, 6).map(h => esc(h.label || h.chan + "/" + h.cid)).join(", ") + (HIT_MORE.length > 6 ? " ..." : "");
+  m.innerHTML = `<div class="hp-head">&#9873; ${HIT_MORE.length} more target${HIT_MORE.length > 1 ? "s" : ""} found</div>
+    <div class="hp-cell faint">${names}</div>
+    <div class="row"><button class="primary" data-a="go">Open Targets</button><button class="sm ghost" data-a="x">Dismiss these</button></div>`;
 }
 function hitNote(h) {
   const d = LIVE.d || {}, df = d.df || {};
@@ -196,7 +226,7 @@ function renderPills(d) {
   if (bs) bs.onclick = () => { if (confirm("Stop " + users.map(bladeName).join(" + ") + "?")) users.forEach(n => post("/api/control", {action: "stop", job: n}, true)); };
   const nb = (k, v, cls) => { const e = $("#nb-" + k); if (!e) return; e.style.display = v ? "" : "none"; e.textContent = v || ""; e.className = "badge " + (cls || ""); };
   nb("decode", dc.alerts, "bad");
-  nb("cells", (c.GSM || 0) + (c.UMTS || 0) + (c.LTE || 0) + (c.NR || 0));
+  nb("cells", (c.GSM || 0) + (c.UMTS || 0) + (c.LTE || 0) + (c.NR || 0));            // heard in the last 3 min
   nb("modems", mods ? mods + "/" + (d.modems_used || 3) : "", "ok");
   nb("df", df.running ? "on" : "", "ok");
   const rc = d.rig || {};
