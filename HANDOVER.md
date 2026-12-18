@@ -673,3 +673,14 @@ the service runs per 4G channel) and `dashboard/decode_service.py`:
 saved (the power test box came back unticked), and every later decode, target or settings save hung until the
 dashboard was restarted. `_LOCK` is now an `RLock`. The "restart the service" note now shows only when the gain or
 the antennas actually change. Test: `tests/modem_plan.py` decode_save (52 checks).
+
+**Per-cell offsets (18 Dec).** The first real power test (902 pairs, cells 347 / 3725 / 6300 / 6225) gave SDR vs
+modem a median of 2.4 dB apart, with 90% within 6.1 dB. Within one cell the offset barely moved with the gain
+(B1 flat across 30-50 dB, B20 6300 flat; B8 looked ~8 dB off, but that compared older readings against newer
+ones). Two B20 cells sat ~6.6 dB apart at every gain, which is the cell (the modem and blade antennas see each
+mast differently), not the gain. So `core/gain_learn.model()` now also keeps an offset per cell (`cells`,
+"chan:id"), and `offset_for(m, gain, chan, cid)` uses a cell's own offset once it has `CELL_MIN_PAIRS` (10) pairs,
+else the band's per gain step, else the band's median. `modem_scale(..., cid=)` returns `own`; the Cells page hover
+says "pairs for this cell (its own offset)". `tools/power_match.py` lists the offsets per cell, gives the gain
+verdict from each cell on its own (mixing cells no longer looks like "gain matters"), and shows the match with
+band-only offsets next to the match with per-cell offsets. Tests: `tests/modem_plan.py` cell_offsets (55 checks).
