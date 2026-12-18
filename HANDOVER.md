@@ -649,3 +649,7 @@ the service runs per 4G channel) and `dashboard/decode_service.py`:
   good (no "show cleared"): a row only comes back when it changes (a cell heard again). **Clear page** / **Clear
   all** in the top bar clear every table on the page / everywhere (+ decode alerts and visit log); targets, learned
   gains and pcaps are never bulk-cleared (`bulk: false`). `TABLES` / `Table.clear()` in `table.js`.
+- **Band buttons fixed:** a click now shows at once and stays (the rig's answer is only taken once it agrees, or
+  after 15 s); the save goes out ~1 s after the last click, so a running modem restarts once, not per click (the
+  page used to repaint the old bands from the Pi before it had saved - buttons flipped back). Same for 2G/3G/4G.
+- **2G bands on the Calyx:** 900 / 1800 buttons (`calyx_scan.py --gsm-bands 900 1800`; none = both).
