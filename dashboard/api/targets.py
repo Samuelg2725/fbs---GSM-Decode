@@ -8,7 +8,7 @@ from dashboard.api.base import AUTO, HEARD_NOW_S, TSEEN, _CELL_CACHE, _LOCK, _re
 from dashboard.api.cells import cells_rows
 from dashboard.api.channels import _mhz
 from dashboard.api.decode import decode_action
-from dashboard.api.lists import _same_key, decode_status, match_targets, read_targets
+from dashboard.api.lists import _same_key, cell_band, decode_status, is_scan, match_targets, read_targets
 
 
 _ID = [0]
@@ -24,6 +24,10 @@ def _norm_target(t, source):
         except ValueError:
             return None
     tech = _TECH_WORDS.get(str(t.get("tech") or "").upper(), "")
+    band = _band_num(t.get("band"))
+    chan = t.get("chan")
+    if band is None and isinstance(chan, str) and re.match(r"^\s*(band|b|n)\s*\d+\s*$", chan, re.I):
+        band, t = _band_num(chan), dict(t, chan=None)      # "b20" / "band 20" / "n28" in the channel box
     _ID[0] += 1
     out = {"id": str(t.get("id") or "t%d%03d" % (int(time.time() * 1000 % 1e10), _ID[0] % 1000)),
            "tech": tech,
@@ -33,9 +37,26 @@ def _norm_target(t, source):
            "note": str(t.get("note") or "")[:200], "auto_decode": bool(t.get("auto_decode")),
            "auto_df": bool(t.get("auto_df")), "priority": num(t.get("priority")) or 0,
            "source": t.get("source") or source, "added": t.get("added") or time.time()}
-    if out["chan"] is None and out["cell_id"] is None and out["tac"] is None and not out["operator"]:
-        return None, "give at least a channel, Cell ID, TAC / LAC or operator"
+    if band is not None:
+        out["band"] = band
+        if not tech:
+            return None, "a band needs its network (2G / 3G / 4G / 5G)"
+        if tech == "GSM" and band not in (900, 1800):
+            return None, "2G bands are 900 or 1800"
+        if not out["label"] and is_scan(out):
+            out["label"] = "Scan %s band %s%s" % ({"GSM": "2G", "UMTS": "3G", "LTE": "4G", "NR": "5G"}[tech],
+                                                 "n" if tech == "NR" else "", band)
+    if out["chan"] is None and out["cell_id"] is None and out["tac"] is None and not out["operator"] and band is None:
+        return None, "give at least a channel, band, Cell ID, TAC / LAC or operator"
     return out, None
+
+
+def _band_num(v):
+    """20 / "20" / "B20" / "band 20" / "n28" / "1800" -> int, else None."""
+    if v in (None, ""):
+        return None
+    m = re.match(r"^\s*(?:band|b|n)?\s*(\d+)\s*(?:mhz)?\s*$", str(v), re.I)
+    return int(m.group(1)) if m else None
 
 
 def _cell_targets(ts, c):
@@ -186,6 +207,12 @@ def targets_state(sup, sel=""):
     from dashboard.api.auto import PLAN                  # (auto imports this file)
     plan_now = PLAN["plan"]
     for t in read_targets():
+        if is_scan(t):                                   # a band to scan: how many cells the modems hear in it now
+            inband = [r for r in rows if r["tech"] == t.get("tech") and r.get("t") and now - r["t"] <= HEARD_NOW_S
+                      and cell_band(r["tech"], r["chan"]) == t["band"]]
+            out.append(dict(t, scan=True, heard=False, n_cells=len(inband), search=MP.covers(t, plan_now),
+                            best_level=max((r["rsrp"] for r in inband if r.get("rsrp") is not None), default=None)))
+            continue
         hits = [r for r in rows if t["id"] in r.get("target_ids", [])
                 and r.get("t") and now - r["t"] <= HEARD_NOW_S]         # heard NOW; older = "last heard ... ago"
         keys = [r["key"] for r in hits]
@@ -220,7 +247,8 @@ def targets_state(sup, sel=""):
     return {"focus": focus,"targets": out, "rows": [r for r in rows if r.get("target_ids") and r.get("t") and now - r["t"] <= HEARD_NOW_S], "feeds": feeds, "sources": srcs,
             "plan": plan_state(),
             "auto": AUTO["log"][::-1], "auto_enabled": settings()["auto"].get("enabled", True),
-            "updated": doc.get("updated"), "heard": sum(1 for t in out if t["heard"]), "total": len(out)}
+            "updated": doc.get("updated"), "heard": sum(1 for t in out if t["heard"]),
+            "total": sum(1 for t in out if not t.get("scan")), "scans": sum(1 for t in out if t.get("scan"))}
 
 
 

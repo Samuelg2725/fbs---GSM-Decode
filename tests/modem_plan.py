@@ -442,6 +442,37 @@ def target_flags():
     targets_action(None, {"action": "clear"})
 
 
+def band_scans():
+    print("band + network entries: the modems scan the band, no pop-ups")
+    import dashboard.state as S
+    S.FIELD_DIR = FIELD
+    import modems.plan as MP
+    from dashboard.api.targets import targets_action, _norm_target
+    from dashboard.api.lists import read_targets, match_targets, is_scan
+    targets_action(None, {"action": "clear"})
+    r = targets_action(None, {"action": "replace", "source": "kestrel", "targets": [
+        {"tech": "4G", "band": 20}, {"tech": "5G", "band": "n28"}, {"tech": "2G", "band": 1800}, {"tech": "4G", "chan": "b3"}]})
+    ts = read_targets()
+    check("4 band entries saved", len(ts) == 4 and all(is_scan(t) for t in ts), r["msg"])
+    check("labelled 'Scan 4G band 20' / 'Scan 5G band n28'", {"Scan 4G band 20", "Scan 5G band n28", "Scan 2G band 1800",
+                                                              "Scan 4G band 3"} == {t["label"] for t in ts},
+          [t["label"] for t in ts])
+    p = MP.build(ts, calyxes=["calyx1"], quectel=True)
+    d = MP.describe(p)
+    check("plan: Calyx 2G 1800, Quectel 5G n28 + 4G bands 3 and 20", d["calyx"] == "2G 1800"
+          and "n28" in d["quectel"] and "3, 20" in d["quectel"], d)
+    cell = {"tech": "LTE", "chan": 6300, "id": 21, "operator": "Vodafone"}
+    check("a band entry never matches a cell (no 'target found')", match_targets(cell, ts) == [])
+    t, err = _norm_target({"tech": "4G", "band": 20, "operator": "Vodafone"}, "manual")
+    check("band + operator is a real target: matches Vodafone on band 20 only",
+          match_targets(cell, [t]) == [t] and match_targets(dict(cell, chan=1300), [t]) == [])
+    t, err = _norm_target({"band": 20}, "manual")
+    check("a band without its network is refused", t is None and "network" in err, err)
+    t, err = _norm_target({"tech": "2G", "band": 20}, "manual")
+    check("2G band must be 900 or 1800", t is None, err)
+    targets_action(None, {"action": "clear"})
+
+
 def cell_offsets():
     """A cell with 10+ pairs uses its own offset; a new cell of the same band uses the band's."""
     import core.gain_learn as G
@@ -464,6 +495,7 @@ def main():
     power_test()
     decode_save()
     target_flags()
+    band_scans()
     cell_offsets()
     ok = all(RESULTS)
     print("%d/%d passed" % (sum(RESULTS), len(RESULTS)))

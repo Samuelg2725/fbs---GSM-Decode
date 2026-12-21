@@ -10,7 +10,7 @@ from dashboard.api.cells import cells_rows, df_cell_key
 from dashboard.api.decode import decode_action, decode_state
 from dashboard.api.files import delete_file, files_state, log_lines
 from dashboard.api.hardware import blades, calyx_devices, limes, quectel_devices, radio_label
-from dashboard.api.lists import decode_status, read_targets
+from dashboard.api.lists import decode_status, is_scan, read_targets
 from dashboard.api.modems import SLOTS, modems_state, slot_cmd
 import dashboard.api.rigcheck as RC
 from dashboard.api.gps import gps_action, gps_brief, gps_state, true_of
@@ -105,7 +105,7 @@ def live(sup):
             "decode": {"running": sup.running("decode"), "rows": len(dec.get("rows") or []),
                        "alerts": len(alerts), "last_alert": alerts[-1] if alerts else None,
                        "round_s": dec.get("round_s"), "stale": dec.get("stale", False)},
-            "cells": counts, "targets": len(read_targets()),
+            "cells": counts, "targets": sum(1 for t in read_targets() if not is_scan(t)),
             "targets_hit": len({i for r in rows if r.get("t") and time.time() - r["t"] <= HEARD_NOW_S
                                 for i in r.get("target_ids", [])}),
             "rec": {"on": REC["on"], "label": REC["label"], "rows": REC["rows"]},

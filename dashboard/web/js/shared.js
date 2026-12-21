@@ -10,7 +10,7 @@ function cellRow(to, attr, many, tech) {
   const inp = (f, l, w, ph) => `<label class="field"><span>${l}</span><input class="${w}" ${attr}="${f}" placeholder="${ph || ""}"></label>`;
   const dflt = tech !== undefined ? tech : (to === "target" ? "" : "LTE");
   return `<div class="row end" ${many ? `data-mrow style="border-top:1px solid var(--line);padding-top:6px;margin-top:6px"` : ""}><label class="field"><span>Kind</span><select ${attr}="tech">${CELL_KINDS.map(k => `<option value="${k[0]}" ${k[0] === dflt ? "selected" : ""}>${k[1]}</option>`).join("")}</select></label>
-    ${inp("chan", "Channel", "w90", "6400")}${inp("cid", "PCI / BSIC / PSC", "w70", "blank = all")}${inp("cell_id", "Cell ID", "w90")}${inp("tac", "TAC / LAC", "w70")}${inp("operator", "Operator", "w90", "O2")}${inp("label", "Label", "w120")}
+    ${inp("chan", "Channel", "w90", to === "target" ? "6400 / b20" : "6400")}${inp("cid", "PCI / BSIC / PSC", "w70", "blank = all")}${inp("cell_id", "Cell ID", "w90")}${inp("tac", "TAC / LAC", "w70")}${inp("operator", "Operator", "w90", "O2")}${inp("label", "Label", "w120")}
     ${to === "target" ? `<label class="chk"><input type="checkbox" ${attr}="auto_decode"> auto-decode</label><label class="chk"><input type="checkbox" ${attr}="auto_df"> auto-DF</label>` : ""}
     ${many ? `<button class="sm ghost" data-mdel title="Remove this row">&#10005;</button>` : ""}</div>`;
 }

@@ -34,7 +34,26 @@ def decode_status(raw=False):
 
 
 # ---------------------------------------------------------------------------------------------------- targets
-_SAME = ("tech", "chan", "cid", "cell_id", "tac")
+_SAME = ("tech", "chan", "cid", "cell_id", "tac", "band")
+
+
+def is_scan(t):
+    """A band-only entry (network + band, nothing about a cell): the modems scan that band and the cells they find
+    fill the Cells table - it is not one cell to look for, so it never pops up as "target found"."""
+    return (t.get("band") is not None and t.get("chan") is None and t.get("cid") is None
+            and t.get("cell_id") is None and t.get("tac") is None and not t.get("operator"))
+
+
+def cell_band(tech, chan):
+    """The band number a cell is in (4G 20, 5G 28, 2G 900 / 1800, 3G 1 / 8 ...), None if not known."""
+    import modems.plan as MP
+    if tech == "UMTS":
+        from dashboard.api.channels import umts_band
+        try:
+            return int(umts_band(chan)[0])
+        except (TypeError, ValueError, IndexError):
+            return None
+    return MP.target_band({"tech": tech, "chan": chan})
 
 
 def _same_key(t):
@@ -62,7 +81,11 @@ def read_targets():
 def match_targets(cell, targets):
     hits = []
     for t in targets:
+        if is_scan(t):
+            continue
         if t.get("tech") and t["tech"] != cell["tech"]:
+            continue
+        if t.get("band") is not None and t.get("chan") is None and cell_band(cell["tech"], cell["chan"]) != t["band"]:
             continue
         if t.get("chan") is not None and t["chan"] != cell["chan"]:
             continue

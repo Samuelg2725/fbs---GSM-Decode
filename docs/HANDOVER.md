@@ -753,3 +753,14 @@ passed to `MP.build(full_every=)` by `plan_tick`. With no targets, the modems do
   its next visit.
 - The "Every visit" log is emptied by its clear (and by Clear page), so it holds only visits since then.
 - Targets page focus cards say "Modems - this target" / "Decode (SDR) - this target".
+
+**Band + network entries (21 Dec).**
+- A target can now be just a network and a band: `{"tech":"4G","band":20}`, `{"tech":"5G","band":"n28"}`,
+  `{"tech":"2G","band":1800}` (2G is 900 or 1800). Typing `b20` / `band 20` / `n28` in the form's Channel box does
+  the same. Accepted by the JSON import, the form and the API (`targets` action `replace` with a source, for
+  Kestrel or any other program).
+- The modems' plan scans those bands (`plan.target_band`, `_gsm_for`). Cells found fill the Cells page as usual.
+- A band-only entry (`lists.is_scan`) never matches one cell, so there is no "target found" pop-up. The Targets
+  table shows it as "scan · N cells" (cells heard in that band in the last 3 minutes), and it is not counted in
+  the Targets badge. Band + operator (e.g. Vodafone 4G band 20) is a real target and matches only in that band.
+- Tests: `tests/modem_plan.py band_scans`. No Pi change (the plan file has the same shape).

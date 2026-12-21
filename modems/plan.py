@@ -74,6 +74,22 @@ def gsm_jobs(arfcn):
     return [GSM_1800] if 512 <= int(arfcn) <= 885 else [None]
 
 
+def target_band(t):
+    """The band a target names: its own "band" field, else worked out from its channel (None = not known)."""
+    tech, ch, b = (t.get("tech") or "").upper(), t.get("chan"), t.get("band")
+    if ch is not None:
+        return {"LTE": lte_band, "NR": nr_band}.get(tech, lambda c: None)(ch) if tech != "GSM" else (
+            1800 if 512 <= int(ch) <= 885 else 900)
+    return b
+
+
+def _gsm_for(t):
+    """The Calyx 2G scans for a 2G target: from its channel, or its band (900 / 1800), else both."""
+    if t.get("chan") is None and t.get("band") in (900, 1800):
+        return [GSM_1800] if t["band"] == 1800 else [None]
+    return gsm_jobs(t.get("chan"))
+
+
 COST_S = {"gsm": 45, "umts": 60, "lte": 15}     # rough seconds for one Calyx scan of each kind (for sharing out)
 
 
@@ -88,13 +104,13 @@ def build(targets, full_every=FULL_EVERY, calyxes=("calyx1",), quectel=True):
         tech = (t.get("tech") or "").upper()
         ch = t.get("chan")
         if tech == "GSM":
-            gsm |= set(gsm_jobs(ch))
+            gsm |= set(_gsm_for(t))
         elif tech == "UMTS":
             umts = True
         elif tech == "LTE":
-            lte.add(lte_band(ch) if ch is not None else None)
+            lte.add(lte_band(ch) if ch is not None else t.get("band"))
         elif tech == "NR":
-            nr.add(nr_band(ch) if ch is not None else None)
+            nr.add(nr_band(ch) if ch is not None else t.get("band"))
     plan = {"t": time.time(), "full_every": int(full_every), "n_targets": len(targets or []),
             "calyx": None, "quectel": None, "lte_on": None}
     cal_work, q_work = bool(gsm or umts), bool(nr)
@@ -227,12 +243,12 @@ def covers(t, plan=None):
     tech = (t.get("tech") or "").upper()
     ch = t.get("chan")
     if tech == "GSM":
-        js = [["gsm", b] for b in gsm_jobs(ch)]
+        js = [["gsm", b] for b in _gsm_for(t)]
         return "%s: %s" % (_calyx_names(plan, js), " + ".join(job_text(*j) for j in js))
     if tech == "UMTS":
         return "%s: all of 3G" % _calyx_names(plan, [["umts", None]])
     if tech == "LTE":
-        b = lte_band(ch) if ch is not None else None
+        b = lte_band(ch) if ch is not None else t.get("band")
         on = (plan or {}).get("lte_on") or "both"
         what = ("4G band %s" % b) if b else "all of 4G"
         parts = []
@@ -242,7 +258,7 @@ def covers(t, plan=None):
             parts.append("Quectel: %s" % what)
         return " + ".join(parts)
     if tech == "NR":
-        b = nr_band(ch) if ch is not None else None
+        b = nr_band(ch) if ch is not None else t.get("band")
         return "Quectel: 5G " + ("band n%s" % b if b else "all bands")
     return "the usual scans (no 2G / 3G / 4G / 5G given)"
 
