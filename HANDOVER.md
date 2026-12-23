@@ -764,3 +764,16 @@ passed to `MP.build(full_every=)` by `plan_tick`. With no targets, the modems do
   table shows it as "scan · N cells" (cells heard in that band in the last 3 minutes), and it is not counted in
   the Targets badge. Band + operator (e.g. Vodafone 4G band 20) is a real target and matches only in that band.
 - Tests: `tests/modem_plan.py band_scans`. No Pi change (the plan file has the same shape).
+
+**One power number per cell, with a trend (23 Dec).** `dashboard/api/power.py`
+- Cells and Targets show ONE "Power dBm": Calyx, Quectel and SDR (4G RSRP, learned offset taken off) averaged.
+  Recent readings count most (20 s), one-off jumps are held to 6 dB, a quiet source fades out over 90 s.
+- Arrow: green up = getting stronger, red down = getting weaker; none = steady or too few readings (needs 5 over
+  25 s). The slope is taken within each source, so sources a few dB apart do not look like movement.
+- The SDR is left out (a "!" after the number) while it is more than 10 dB from the modems: its offset needs
+  learning again. After moving antennas / cables: `sudo mv ~/field/gain_pairs_rsrp.csv <other name>`, power test
+  on for 10-15 minutes. On 23 Dec that took the gap from 7-14 dB to a median of 1.7 dB (90% within 3.4 dB).
+- Each reading is in the hover, and Modem dBm / SDR dBm / SDR - modem dB are under "columns" (hidden now).
+- `rsrp` in the API is still the modem's last single reading (starting gain and pop-ups use it); new fields:
+  power, trend, trend_db_min, power_parts, power_note. Not yet tried while moving.
+- Tests: `tests/modem_plan.py one_power`.
