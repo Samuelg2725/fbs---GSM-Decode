@@ -218,6 +218,10 @@ def start_auto_thread(sup):
             except Exception as e:                       # noqa: BLE001
                 _auto_note("modem plan error: %s" % e)
             try:
+                cells_rows(sup, light=True)              # keeps the power history going with no page open
+            except Exception as e:                       # noqa: BLE001
+                _auto_note("cells error: %s" % e)
+            try:
                 auto_tick(sup)
             except Exception as e:                       # noqa: BLE001
                 _auto_note("auto error: %s" % e)

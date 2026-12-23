@@ -2,6 +2,7 @@
 import time
 
 import core.gain_learn as G
+import dashboard.api.power as PW
 import dashboard.terminal as DB
 from dashboard.api.base import HEARD_NOW_S, HIT_GAP_S, HITS, TSEEN, _CELL_CACHE, fpath, target_auto
 from dashboard.api.channels import _ident_text, _mhz, umts_band
@@ -46,6 +47,8 @@ def cells_rows(sup, light=False):
         lvl = kw.pop("rsrp", None)
         src = kw.pop("source", "")
         t = kw.pop("t", None)
+        if src in ("Calyx", "Quectel"):
+            PW.note(key, src, t, lvl)
         if lvl is not None and (r["rsrp"] is None or (t or 0) >= (r["t"] or 0)):
             r["rsrp"] = lvl
         if t and (r["t"] or 0) < t:
@@ -88,6 +91,8 @@ def cells_rows(sup, light=False):
         if d.get("id") is None:
             continue
         r = put(d["tech"], d["chan"], d["id"], source="SDR decode", t=d.get("last_seen"))
+        if d.get("rsrp_ok") and d.get("rsrp_dbfs") is not None and d.get("rsrp_gain") is not None:
+            PW.note(r["key"], "SDR", d.get("rsrp_t"), d["rsrp_dbfs"] - d["rsrp_gain"])
         x = d.get("ident") or {}
         r.setdefault("operator", "")
         if not r["operator"]:
@@ -137,6 +142,13 @@ def cells_rows(sup, light=False):
             r["sdr_own"] = bool(b.get("own"))
             if b["dbm"] is not None and r["rsrp"] is not None:
                 r["sdr_vs_modem"] = round(b["dbm"] - r["rsrp"], 1)
+        if not light:                                    # the one power number: modems + SDR averaged, and its trend
+            mb = model_rs.get(r["band"])
+            off = G.offset_for(mb, d.get("rsrp_gain") if d else None, chan, cid) if mb and mb["n"] >= G.MIN_PAIRS else None
+            p = PW.combined(dk, off)
+            r["power"] = p["dbm"] if p else r["rsrp"]      # nothing in the last 90 s: the last reading there is
+            r["trend"], r["trend_db_min"] = (p["trend"], p["db_min"]) if p else ("", None)
+            r["power_parts"], r["power_note"] = (p["parts"], p["left_out"]) if p else ({}, "")
         r["df"] = dk == df_key
         m = match_targets(r, targets)
         for t in m:
@@ -155,6 +167,7 @@ def cells_rows(sup, light=False):
             r["start_gain_how"] = how or ""
         r["age_s"] = round(time.time() - r["t"]) if r["t"] else None
     out = sorted(rows.values(), key=lambda r: ({"GSM": 0, "UMTS": 1, "LTE": 2, "NR": 3}[r["tech"]], r["chan"], r["id"]))
+    PW.prune()
     _CELL_CACHE.update(t=time.time(), rows=out)
     return out
 

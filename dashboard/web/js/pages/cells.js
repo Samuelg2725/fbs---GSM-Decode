@@ -13,7 +13,7 @@ P.cells = {
     $$("#cf button, .seg [data-x]", el).forEach(b => b.onclick = () => {
       const k = b.dataset.t || b.dataset.x; f[k] = !f[k]; b.classList.toggle("on", f[k]); store.set("cells-filter", f); this.show();
     });
-    this.t = new Table($("#cells-t"), {id: "cells", title: "Cells", cols: CELL_COLS, actions: cellActions, onAction: cellAction, rowCls: cellRowCls, maxh: "calc(100vh - 190px)", empty: "no cells yet - start the modems (Modems page)", sig: r => r.seen + r.decode});
+    this.t = new Table($("#cells-t"), {id: "cells-p", title: "Cells", cols: CELL_COLS, actions: cellActions, onAction: cellAction, rowCls: cellRowCls, maxh: "calc(100vh - 190px)", empty: "no cells yet - start the modems (Modems page)", sig: r => r.seen + r.decode + r.power + r.trend});
   },
   show() {
     const f = this.f;

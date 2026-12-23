@@ -113,6 +113,15 @@ function cellAction(a, r) {
   if (a === "unwatch") return v2("decode", {action: "remove", keys: [r.key, r.tech + ":" + r.chan]});
   if (a === "target") return v2("targets", {action: "flag", target: {tech: r.tech, chan: r.chan, cid: r.id, cell_id: r.cell_id, operator: r.operator, label: (r.operator || "") + " " + (TECH[r.tech] || "") + " " + r.chan + "/" + r.id}});
 }
+// the one power number (modems + SDR averaged) with its trend; hover for each reading
+const TREND = {up: ["&#9650;", "ok", "getting stronger"], down: ["&#9660;", "bad", "getting weaker"], steady: ["", "", "steady"]};
+function powerTag(r, words) {
+  if (!isNum(r.power)) return "";
+  const t = TREND[r.trend], parts = Object.entries(r.power_parts || {}).map(([k, v]) => `${k} ${v}`).join(", ");
+  const tip = [parts ? "average of: " + parts : "the last single reading", t ? t[2] + (isNum(r.trend_db_min) && r.trend !== "steady" ? ` (${r.trend_db_min > 0 ? "+" : ""}${r.trend_db_min} dB a minute)` : "") : "", r.power_note || ""].filter(Boolean).join(" - ");
+  return `<span title="${esc(tip)}"><b>${r.power}</b>${words ? " dBm" : ""}${r.power_note ? "<span class='faint'>!</span>" : ""}${t && t[0] ? ` <span class="st ${t[1]}">${t[0]}${words ? " " + t[2] : ""}</span>` : words && t ? ` <span class="faint">${t[2]}</span>` : ""}</span>`;
+}
+const POWER_TIP = "modems and SDR averaged together (recent readings count most). Closer to 0 = stronger. Green up arrow = getting stronger, red down arrow = getting weaker. Hover for each reading; ! = the SDR was left out because it is too far from the modems";
 const CELL_COLS = [
   {k: "tech", l: "Tech", f: v => techTag(v), v: r => TECH[r.tech]},
   {k: "band", l: "Band"},
@@ -122,8 +131,10 @@ const CELL_COLS = [
   {k: "operator", l: "Operator"},
   {k: "cell_id", l: "Cell ID", num: 1},
   {k: "tac", l: "TAC / LAC", num: 1, hide: 1},
-  {k: "rsrp", l: "Power dBm", num: 1, title: "RSRP (4G/5G) or RxLev (2G) from the modem"},
-  {k: "sdr_dbm", l: "SDR dBm", num: 1, title: "the blade's reading on the modem's dBm scale: this cell's own RSRP from the blade, minus the gain, minus the learned offset - this cell's own once it has 10 readings, else the band's (like for like with the modem). * = from the whole channel's level instead (RSRP not learned yet in this band). Empty until the decode service has a few readings in this band", f: (v, r) => isNum(v) ? `<span title="from the blade's ${r.sdr_kind === "RSRP" ? "own RSRP of this cell" : "whole-channel level"}: ${r.sdr_level} dBFS at gain ${r.sdr_gain} dB${isNum(r.sdr_sinr) ? ", SINR " + r.sdr_sinr + " dB" : ""}, ${r.sdr_own ? r.sdr_pairs + " pairs for this cell (its own offset)" : r.sdr_pairs + " pairs in this band"}">${v}${r.sdr_kind === "RSRP" ? "" : "<span class='faint'>*</span>"}</span>` : ""},
+  {k: "power", l: "Power dBm", num: 1, title: POWER_TIP, f: (v, r) => powerTag(r)},
+  {k: "trend", l: "Trend", hide: 1},
+  {k: "rsrp", l: "Modem dBm", num: 1, hide: 1, title: "the modem's last single reading: RSRP (4G/5G) or RxLev (2G)"},
+  {k: "sdr_dbm", l: "SDR dBm", num: 1, hide: 1, title: "the blade's reading on the modem's dBm scale: this cell's own RSRP from the blade, minus the gain, minus the learned offset - this cell's own once it has 10 readings, else the band's (like for like with the modem). * = from the whole channel's level instead (RSRP not learned yet in this band). Empty until the decode service has a few readings in this band", f: (v, r) => isNum(v) ? `<span title="from the blade's ${r.sdr_kind === "RSRP" ? "own RSRP of this cell" : "whole-channel level"}: ${r.sdr_level} dBFS at gain ${r.sdr_gain} dB${isNum(r.sdr_sinr) ? ", SINR " + r.sdr_sinr + " dB" : ""}, ${r.sdr_own ? r.sdr_pairs + " pairs for this cell (its own offset)" : r.sdr_pairs + " pairs in this band"}">${v}${r.sdr_kind === "RSRP" ? "" : "<span class='faint'>*</span>"}</span>` : ""},
   {k: "sdr_vs_modem", l: "SDR - modem dB", num: 1, hide: 1, title: "how far the SDR's reading is from the modem's (0 = they agree)"},
   {k: "sdr_rel", l: "SDR dBFS at 0 dB gain", num: 1, hide: 1, title: "the blade's level with its gain taken off"},
   {k: "rsrq", l: "RSRQ", num: 1, hide: 1},

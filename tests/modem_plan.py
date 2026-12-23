@@ -303,6 +303,8 @@ def dashboard():
     r = next((x for x in cells_rows(sup) if x["key"] == "LTE:6300:268"), {})
     check("SDR RSRP preferred, gain taken off: -58 - 20 - 3 = -81 dBm", r.get("sdr_dbm") == -81.0
           and r.get("sdr_kind") == "RSRP", (r.get("sdr_dbm"), r.get("sdr_kind")))
+    check("one power number: modem -88 and SDR -81 averaged", r.get("power") in (-85, -84)
+          and set(r["power_parts"]) == {"Calyx", "SDR"}, (r.get("power"), r.get("power_parts")))
     st0["rows"][0]["rsrp_ok"] = False
     json.dump(st0, open(os.path.join(FIELD, "decode_status.json"), "w"))
     B._CELL_CACHE["t"] = 0
@@ -473,6 +475,50 @@ def band_scans():
     targets_action(None, {"action": "clear"})
 
 
+def one_power():
+    print("one power number per cell: modems + SDR averaged, rising / falling")
+    import random
+    import dashboard.api.power as PW
+    now = time.time()
+
+    def feed(f, srcs, noise=2.0, secs=85, seed=1):
+        PW._H.clear()
+        rnd = random.Random(seed)
+        for name, every, bias in srcs:
+            t = now - secs
+            while t <= now:
+                PW.note("k", name, t, f(t - now) + bias + rnd.gauss(0, noise))
+                t += every
+        return PW.combined("k", 0.0, now)
+    three = (("Calyx", 8, 0), ("Quectel", 20, 4), ("SDR", 12, -3))
+    c = feed(lambda x: -75, three)
+    check("three sources a few dB apart: one number near the middle", abs(c["dbm"] + 75) <= 2, c)
+    wrong = sum(feed(lambda x: -75, three, 2.5, seed=i)["trend"] in ("up", "down") for i in range(300))
+    check("standing still: almost never an arrow", wrong <= 9, "%d of 300" % wrong)
+    up = sum(feed(lambda x: -75 + x * 10 / 60, three, 2.5, seed=i)["trend"] == "up" for i in range(300))
+    dn = sum(feed(lambda x: -75 - x * 10 / 60, three, 2.5, seed=i)["trend"] == "down" for i in range(300))
+    check("10 dB a minute stronger / weaker: arrow up / down", up >= 285 and dn >= 285, (up, dn))
+    PW._H.clear()
+    for i in range(6):
+        PW.note("k", "Calyx", now - 60 + i * 10, -75)
+    PW.note("k", "Calyx", now, -95)
+    c = PW.combined("k", None, now)
+    check("one bad reading moves it only a little", c["dbm"] >= -78, c)
+    PW._H.clear()
+    for i in range(6):
+        PW.note("k", "Calyx", now - 50 + i * 10, -75)
+        PW.note("k", "SDR", now - 50 + i * 10, -59)
+    c = PW.combined("k", 0.0, now)
+    check("SDR 16 dB out: left out, and it says so", c["dbm"] == -75 and "+16" in c["left_out"], c)
+    c = PW.combined("k", 16.0, now)
+    check("SDR offset learned: used again", c["dbm"] == -75 and not c["left_out"], c)
+    check("SDR not learned yet: modems only", "SDR" not in PW.combined("k", None, now)["parts"])
+    PW.note("k", "Calyx", now, -10)
+    check("the same reading twice counts once", len(PW._H["k"]["Calyx"]) == 6)
+    PW.prune(now + 200)
+    check("old readings forgotten", PW.combined("k", 0.0, now) is None and not PW._H)
+
+
 def cell_offsets():
     """A cell with 10+ pairs uses its own offset; a new cell of the same band uses the band's."""
     import core.gain_learn as G
@@ -496,6 +542,7 @@ def main():
     decode_save()
     target_flags()
     band_scans()
+    one_power()
     cell_offsets()
     ok = all(RESULTS)
     print("%d/%d passed" % (sum(RESULTS), len(RESULTS)))

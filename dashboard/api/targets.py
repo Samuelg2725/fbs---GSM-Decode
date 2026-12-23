@@ -211,12 +211,14 @@ def targets_state(sup, sel=""):
             inband = [r for r in rows if r["tech"] == t.get("tech") and r.get("t") and now - r["t"] <= HEARD_NOW_S
                       and cell_band(r["tech"], r["chan"]) == t["band"]]
             out.append(dict(t, scan=True, heard=False, n_cells=len(inband), search=MP.covers(t, plan_now),
+                            power=max((r["power"] for r in inband if r.get("power") is not None), default=None),
                             best_level=max((r["rsrp"] for r in inband if r.get("rsrp") is not None), default=None)))
             continue
         hits = [r for r in rows if t["id"] in r.get("target_ids", [])
                 and r.get("t") and now - r["t"] <= HEARD_NOW_S]         # heard NOW; older = "last heard ... ago"
         keys = [r["key"] for r in hits]
         best = max((r for r in hits if r.get("rsrp") is not None), key=lambda r: r["rsrp"], default=None)
+        pw = max((r for r in hits if r.get("power") is not None), key=lambda r: r["power"], default={})
         sdr = max((r for r in hits if r.get("sdr_dbm") is not None), key=lambda r: r["sdr_dbm"], default=None)
         al = [a for a in alerts if a.get("key") in keys or any(a.get("key") == "%s:%s" % (r["tech"], r["chan"])
                                                                 for r in hits)]
@@ -231,6 +233,7 @@ def targets_state(sup, sel=""):
                  decode=", ".join(dstat), df=any(r.get("df") for r in hits), n_alerts=len(al),
                  last_alert=("%s: %s" % (al[-1]["kind"], al[-1]["text"])) if al else "",
                  mismatch="; ".join(mism), search=MP.covers(t, plan_now),
+                 **{k: pw.get(k) for k in ("power", "trend", "trend_db_min", "power_parts", "power_note")},
                  sdr_dbm=sdr["sdr_dbm"] if sdr else None, sdr_vs_modem=sdr.get("sdr_vs_modem") if sdr else None)
         out.append(x)
     out.sort(key=lambda x: (not x["heard"], -(x.get("priority") or 0), x.get("label") or ""))

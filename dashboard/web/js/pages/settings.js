@@ -43,8 +43,8 @@ P.targets = {
     for (const [a, l] of [[0, "0"], [90, "+90"], [-90, "-90"], [180, "180"]]) s += `<text class="lbl" x="${Math.sin(a * Math.PI / 180) * 70}" y="${-Math.cos(a * Math.PI / 180) * 70}">${l}</text>`;
     s += `<line class="needle" id="tf-needle" x1="0" y1="0" x2="0" y2="-84" style="opacity:.15"/><circle r="4" fill="var(--accent)"/>`;
     $("#tf-compass").innerHTML = s;
-    this.list = new Table($("#tg-list"), {id: "tg-list", title: "Targets - click one to see everything about it above", maxh: "40vh", key: r => r.id,
-      sig: r => [r.heard, r.cells, r.best_level, r.sdr_dbm, r.search, r.decode, r.df, r.n_alerts, r.auto_decode, r.auto_df, r.label, r.id === this.sel].join("|"),
+    this.list = new Table($("#tg-list"), {id: "tg-list-p", title: "Targets - click one to see everything about it above", maxh: "40vh", key: r => r.id,
+      sig: r => [r.heard, r.cells, r.best_level, r.sdr_dbm, r.power, r.trend, r.search, r.decode, r.df, r.n_alerts, r.auto_decode, r.auto_df, r.label, r.id === this.sel].join("|"),
       empty: "no targets yet - open Add targets below, or press the flag on a cell in Cells",
       cols: [
         {k: "heard", l: "Heard", f: (v, r) => r.scan ? `<span class="st info" title="a band to scan - the cells found fill the Cells page">scan &middot; ${r.n_cells} cell${r.n_cells === 1 ? "" : "s"}</span>` : v ? `<span class="st bad">heard ${r.n_cells > 1 ? "x" + r.n_cells : ""}</span>` : (r.last_heard ? `<span class="faint">earlier</span>` : `<span class="faint">not heard</span>`), v: r => r.heard ? 1 : 0, title: "heard = a modem or the SDR heard it in the last 3 minutes; earlier = heard before that (see Last heard)"},
@@ -52,7 +52,8 @@ P.targets = {
         {k: "tech", l: "Kind", f: v => v ? techTag(v) : "any", v: r => TECH[r.tech] || "any"},
         {k: "chan", l: "Channel", num: 1, f: (v, r) => v === null || v === undefined ? (r.band ? `<span class="faint">band ${r.tech === "NR" ? "n" : ""}${r.band}</span>` : "") : esc(v)}, {k: "cid", l: "PCI / BSIC / PSC", num: 1}, {k: "cell_id", l: "Cell ID", num: 1, hide: 1}, {k: "tac", l: "TAC / LAC", num: 1, hide: 1}, {k: "operator", l: "Operator"},
         {k: "search", l: "Searched by", hide: 1},
-        {k: "best_level", l: "Modem dBm", num: 1}, {k: "sdr_dbm", l: "SDR dBm", num: 1},
+        {k: "power", l: "Power dBm", num: 1, title: POWER_TIP, f: (v, r) => powerTag(r)},
+        {k: "best_level", l: "Modem dBm", num: 1, hide: 1}, {k: "sdr_dbm", l: "SDR dBm", num: 1, hide: 1},
         {k: "last_heard", l: "Last heard", f: (v, r) => v ? `${hms(v)} <span class="faint">${fage(r.ago_s)} ago</span>` : "", v: r => r.last_heard},
         {k: "decode", l: "Decode", f: v => v ? stTag(v) : ""},
         {k: "df", l: "DF", f: v => v ? `<span class="st ok">DF on it</span>` : "", v: r => r.df ? 1 : 0},
@@ -70,7 +71,7 @@ P.targets = {
       },
       rowCls: r => (r.heard ? "target" : "") + (r.id === this.sel ? " sel" : ""),
       bulk: false, onClear: () => confirm("Remove every target (all sources)?") && v2("targets", {action: "clear"})});
-    this.cells = new Table($("#tg-cells"), {id: "tg-cells", title: "Cells matching any target now", maxh: "40vh", collapsed: true, cols: CELL_COLS, actions: cellActions, onAction: cellAction, rowCls: cellRowCls, empty: "no target is heard right now", sig: r => r.seen + r.decode + r.sdr_dbm});
+    this.cells = new Table($("#tg-cells"), {id: "tg-cells-p", title: "Cells matching any target now", maxh: "40vh", collapsed: true, cols: CELL_COLS, actions: cellActions, onAction: cellAction, rowCls: cellRowCls, empty: "no target is heard right now", sig: r => r.seen + r.decode + r.power + r.trend});
     this.log = new Table($("#tg-log"), {id: "tg-log", title: "Automatic actions", maxh: "30vh", collapsed: true, key: r => r.t + r.text, sig: () => 1, empty: "nothing done automatically yet",
       cols: [{k: "t", l: "Time"}, {k: "text", l: "What"}]});
   },
@@ -100,7 +101,7 @@ P.targets = {
       <div class="row" style="align-items:center;gap:14px;margin:0"><span style="font-size:20px">&#9873;</span><div><div style="font-size:18px;font-weight:700">${esc(t.label || t.id)} ${t.tech ? techTag(t.tech) : ""}</div>
         <div class="muted">${fields.map(x => `${x[0]} <b>${esc(x[1])}</b>`).join(" &middot; ") || "any cell"}${ts_count(j)}</div></div>
       <span class="spacer"></span>
-      <div style="text-align:right">${t.heard ? `<div class="st bad" style="font-size:14px">HEARD${f.cells.length > 1 ? " - " + f.cells.length + " cells" : ""}</div><div class="muted">${best && isNum(best.rsrp) ? `modem <b>${best.rsrp} dBm</b>` : ""}${isNum(t.sdr_dbm) ? ` &middot; SDR <b>${t.sdr_dbm} dBm</b>` : ""} &middot; ${esc(best ? best.source : "")} &middot; ${fage(t.ago_s)} ago</div>` :
+      <div style="text-align:right">${t.heard ? `<div class="st bad" style="font-size:14px">HEARD${f.cells.length > 1 ? " - " + f.cells.length + " cells" : ""}</div><div class="muted"><span style="font-size:18px">${powerTag(t, true)}</span> &middot; ${esc(best ? best.source : "")} &middot; ${fage(t.ago_s)} ago</div>` :
         `<div class="faint" style="font-size:14px">not heard yet</div><div class="muted">${t.last_heard ? "last heard " + hms(t.last_heard) : "the modems are looking"}</div>`}</div>
       <div class="row" style="gap:6px;margin:0"><button class="primary" data-f="df" ${cell ? "" : "disabled title='not heard yet (needs a cell with a PCI / BSIC / PSC)'"}>&#10148; ${f.df.on ? "DF on it" : "DF it"}</button>
         <button class="primary" data-f="dec" ${t.tech && t.chan !== null ? "" : (f.cells.length ? "" : "disabled title='not heard yet'")}>&#9851; Decode it</button>
@@ -121,7 +122,7 @@ P.targets = {
     h += f.modems.map(m => `<div class="tf-mod"><span class="dot ${m.running ? "on" : m.error ? "warn" : ""}"></span><b>${esc(m.label)}</b> <span class="muted">${m.running ? "running" : esc(m.error || "off")}</span>${m.for_this ? ` <span class="st info">${esc(m.for_this)}</span>` : ""}<div class="faint mono tf-last" title="${esc(m.last)}">${esc(m.last)}</div></div>`).join("") || `<div class="faint">no modem set up</div>`;
     if (!run) h += `<div class="row" style="margin-top:6px"><button class="sm primary" id="tf-mstart">Start the modems</button></div>`;
     h += `<div style="margin-top:8px"><b>Heard</b> ${f.cells.length ? "" : `<span class="faint">- nothing matching yet</span>`}</div>` + f.cells.map(c =>
-      `<div class="tf-cell">${techTag(c.tech)} <b>${esc(c.chan)}</b> / ${esc(c.id)} ${esc(c.operator || "")} ${isNum(c.rsrp) ? `<b>${c.rsrp} dBm</b>` : ""} <span class="faint">${esc(c.source)} &middot; ${esc(c.seen || "")}${c.cell_id ? " &middot; Cell ID " + esc(c.cell_id) : ""}${c.tac ? " &middot; TAC " + esc(c.tac) : ""}</span></div>`).join("");
+      `<div class="tf-cell">${techTag(c.tech)} <b>${esc(c.chan)}</b> / ${esc(c.id)} ${esc(c.operator || "")} ${powerTag(c, true)} <span class="faint">${esc(c.source)} &middot; ${esc(c.seen || "")}${c.cell_id ? " &middot; Cell ID " + esc(c.cell_id) : ""}${c.tac ? " &middot; TAC " + esc(c.tac) : ""}</span></div>`).join("");
     $("#tf-mod").innerHTML = h;
     if ($("#tf-mstart")) $("#tf-mstart").onclick = () => v2("modems", {action: "start", default: true});
   },
